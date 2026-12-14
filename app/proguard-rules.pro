@@ -21,3 +21,7 @@
 -dontwarn com.netease.nimlib.**
 -dontwarn com.netease.nim.**
 -renamesourcefileattribute SourceFile
+
+# LSPosed 模块入口和状态探针：类名写在 assets/xposed_init 里，方法会被 LSPosed 按名字钩住
+-keep class com.olbyine.music.xposed.** { *; }
+-dontwarn de.robv.android.xposed.**

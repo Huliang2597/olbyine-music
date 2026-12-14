@@ -24,6 +24,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -45,6 +52,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.CloudDownload
@@ -61,6 +69,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -119,6 +128,8 @@ internal fun LyricsPage(
     externalStatus: String? = null,
     split: Boolean = false,
     lineBlur: Boolean = false,
+    playedOpacity: Float = .85f,
+    wordByWord: Boolean = true,
     showTranslation: Boolean = true,
     showRoman: Boolean = true,
     onShowTranslation: ((Boolean) -> Unit)? = null,
@@ -131,7 +142,11 @@ internal fun LyricsPage(
     artworkColors: List<Int> = emptyList(),
 ) {
     var mvMenu by remember { mutableStateOf(false) }
+    var lyricPicker by remember(track.id) { mutableStateOf(false) }
+    var lyricPickIndex by remember(track.id) { mutableStateOf<Int?>(null) }
     val listening = externalStatus != null
+    val togetherState = LocalListenTogether.current?.state?.collectAsStateWithLifecycle()?.value
+    val seekEnabled = togetherState?.room == null
     var queueVisible by remember { mutableStateOf(false) }
     val openQueue = LocalQueuePanel.current
     val popupOpen = LocalGlassPopupHost.current?.current != null
@@ -141,6 +156,8 @@ internal fun LyricsPage(
     val rawTtml = if (current) document.rawTtml else null
     var controlsVisible by remember(track.id) { mutableStateOf(true) }
     var pointerHeld by remember { mutableStateOf(false) }
+    // 手指按下那一刻播控是否已经在显示：按下时会先把播控叫出来，点空白处要按这个值决定是收起还是保持显示
+    var shownAtDown by remember { mutableStateOf(true) }
     var interactionRevision by remember { mutableIntStateOf(0) }
     val accessibility = LocalAccessibilityManager.current
     val idleTimeout = accessibility?.calculateRecommendedTimeoutMillis(
@@ -178,7 +195,7 @@ internal fun LyricsPage(
     val navBottomDp = with(density) { WindowInsets.navigationBars.getBottom(this).toDp().value }
     var controlsHeightDp by remember { mutableIntStateOf(210) }
 
-    Box(
+    BoxWithConstraints(
         Modifier
             .fillMaxSize()
             .pointerInput(track.id) {
@@ -187,6 +204,7 @@ internal fun LyricsPage(
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val nextHeld = event.changes.any { it.pressed }
                         if (pointerHeld != nextHeld) {
+                            if (nextHeld) shownAtDown = controlsVisible
                             pointerHeld = nextHeld
                             interactionRevision++
                             if (nextHeld) controlsVisible = true
@@ -195,12 +213,44 @@ internal fun LyricsPage(
                 }
             },
     ) {
+        // 手机横屏：左侧固定一栏放封面、标题、进度和播控，右侧整列都给歌词，顶栏只留图标
+        val landscape = !split && maxWidth > maxHeight && maxHeight < 500.dp
+        val mvOn = mvStyle != null && hasLyrics && document.isSynchronized && document.lines.isNotEmpty()
+        // MV 歌词的横屏：不要左边那栏，画面固定成 16:9（1920×1080 的比例）居中，两边留黑，播控点一下才浮出来
+        val mvWide = landscape && mvOn
+        val panelWidth = if (landscape && !mvWide) minOf(maxWidth * .40f, 380.dp) else 0.dp
+        val mvFrameWidth = minOf(maxWidth, maxHeight * 16f / 9f)
+        val lyricArea = when {
+            mvWide -> Modifier.align(Alignment.Center).width(mvFrameWidth).height(mvFrameWidth * 9f / 16f)
+            landscape -> Modifier.fillMaxSize().padding(start = panelWidth)
+            else -> Modifier.fillMaxSize()
+        }
+        if (mvWide) Box(Modifier.fillMaxSize().background(Color.Black))
+        val emptyPadTop = if (landscape) 56.dp else 64.dp
+        val emptyPadBottom = if (landscape) 24.dp else 200.dp
+        if (landscape && !mvWide) {
+            LandscapeLyricsPanel(
+                track = track,
+                playback = playback,
+                width = panelWidth,
+                height = maxHeight,
+                glassButtons = glassButtons,
+                listening = listening,
+                queueAvailable = queue.isNotEmpty(),
+                onSeek = { revealControls(); onSeek(it) },
+                onTogglePlay = { revealControls(); onTogglePlay() },
+                onPrevious = { revealControls(); onPrevious() },
+                onNext = { revealControls(); onNext() },
+                onModeButton = { button -> revealControls(); openModeMenu(button) },
+                onQueue = { revealControls(); openQueue?.invoke() ?: run { queueVisible = true } },
+            )
+        }
         if (!hasLyrics && listening) {
             EmptyState(
                 icon = Icons.Rounded.Lyrics,
                 title = externalStatus ?: "暂无歌词",
                 message = "${track.title} · ${track.artist}",
-                modifier = Modifier.fillMaxSize().statusBarsPadding().padding(top = 64.dp, bottom = 200.dp)
+                modifier = lyricArea.statusBarsPadding().padding(top = emptyPadTop, bottom = emptyPadBottom)
                     .pointerInput(track.id) { detectTapGestures(onTap = { revealControls() }) },
             )
         } else if (!hasLyrics) {
@@ -208,7 +258,7 @@ internal fun LyricsPage(
                 icon = Icons.Rounded.Lyrics,
                 title = if (track.lyricsInstrumental) "纯音乐，请静心聆听" else "这首歌还没有歌词",
                 message = if (track.lyricsInstrumental) "歌词源将这首歌标记为纯音乐" else "导入 LRC / TTML 文件，或从在线歌词库匹配",
-                modifier = Modifier.fillMaxSize().statusBarsPadding().padding(top = 64.dp, bottom = 200.dp)
+                modifier = lyricArea.statusBarsPadding().padding(top = emptyPadTop, bottom = emptyPadBottom)
                     .pointerInput(track.id) { detectTapGestures(onTap = { revealControls() }) },
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -229,12 +279,28 @@ internal fun LyricsPage(
                 active = visible,
                 showTranslation = showTranslation,
                 style = mvStyle,
-                modifier = Modifier.fillMaxSize(),
+                modifier = lyricArea,
                 lineGap = lineGap,
-                onTap = { if (controlsVisible) controlsVisible = false else revealControls() },
+                onTap = { if (shownAtDown) controlsVisible = false else revealControls() },
+                onLongPress = { index -> lyricPickIndex = index; revealControls(); lyricPicker = true },
+                onSeek = { position -> if (seekEnabled) onSeek(position); revealControls() },
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                coverPath = track.coverPath,
+                artworkUrl = track.artworkUrl,
+                artworkColors = artworkColors,
+                // 顶栏一直占着位置，样式排字要让开；横屏和分屏右下角还有“A文”按钮
+                // 16:9 画面不贴窗口边，顶栏和播控都是浮层，只留一点边距
+                insetTopPx = with(density) { (if (mvWide) 14f else statusTopDp + if (landscape) 52f else 64f).dp.toPx() },
+                insetBottomPx = with(density) { (if (mvWide) 14f else if (split || landscape) navBottomDp + 52f else navBottomDp).dp.toPx() },
+                windowInsets = !mvWide,
+                chromeBottomPx = with(density) {
+                    (if (mvWide) 14f else if (controlsVisible && !split && !landscape) navBottomDp + controlsHeightDp else navBottomDp).dp.toPx()
+                },
             )
         } else {
-            AmllLyricsView(
+            LyricKtLyricsView(
                 document = document,
                 rawTtml = rawTtml,
                 playback = playback,
@@ -245,9 +311,10 @@ internal fun LyricsPage(
                 lineGap = lineGap,
                 offsetMs = offsetMs,
                 onLineTap = { position ->
-                    if (position != null) onSeek(position)
+                    if (seekEnabled && position != null) onSeek(position)
                     revealControls()
                 },
+                onLongPress = { index -> lyricPickIndex = index; revealControls(); lyricPicker = true },
                 onTouching = { touching ->
                     if (pointerHeld != touching) {
                         pointerHeld = touching
@@ -255,26 +322,29 @@ internal fun LyricsPage(
                         if (touching) controlsVisible = true
                     }
                 },
-                modifier = Modifier.fillMaxSize(),
+                modifier = lyricArea,
                 active = visible,
-                fadeTopDp = statusTopDp + 64f,
-                fadeBottomDp = if (controlsVisible && !split) navBottomDp + controlsHeightDp else navBottomDp + 12f,
+                fadeTopDp = statusTopDp + if (landscape) 52f else 64f,
+                fadeBottomDp = if (controlsVisible && !split && !landscape) navBottomDp + controlsHeightDp else navBottomDp + 12f,
                 lineBlur = lineBlur,
+                playedOpacity = playedOpacity,
+                wordByWord = wordByWord,
                 showTranslation = showTranslation,
                 showRoman = showRoman,
                 subScale = subScale,
-                doubleTapSeek = doubleTapSeek,
+                doubleTapSeek = doubleTapSeek && seekEnabled,
                 alignPosition = alignPosition,
             )
         }
 
-        Box(Modifier.fillMaxWidth().statusBarsPadding().height(64.dp)) {
+        Box(Modifier.fillMaxWidth().padding(start = panelWidth).statusBarsPadding().height(if (landscape) 52.dp else 64.dp)) {
             androidx.compose.animation.AnimatedVisibility(
                 visible = controlsVisible,
                 enter = fadeIn(tween(200, easing = OlbyineTokens.Motion.easeOut)),
                 exit = fadeOut(tween(180, easing = OlbyineTokens.Motion.easeOut)),
             ) {
                 LyricsTopBar(
+                    compact = landscape,
                     track = track,
                     lyricKind = lyricKind,
                     onBack = onBack,
@@ -286,31 +356,88 @@ internal fun LyricsPage(
                     onQueue = { revealControls(); openQueue?.invoke() ?: run { queueVisible = true } },
                     lyricTools = !listening,
                     subToggles = {
-                        if (onShowTranslation != null && hasTranslation) {
-                            LyricSubToggle("译", "翻译", showTranslation) { revealControls(); onShowTranslation(!showTranslation) }
-                        }
-                        if (onShowRoman != null && hasRoman) {
-                            LyricSubToggle("音", "罗马音", showRoman) { revealControls(); onShowRoman(!showRoman) }
-                        }
                         if (onMvStyle != null && document.isSynchronized && document.lines.isNotEmpty()) {
-                            Box {
-                                LyricSubToggle("MV", "MV 歌词", mvStyle != null) { revealControls(); mvMenu = true }
-                                OlbyineDropdownMenu(expanded = mvMenu, onDismissRequest = { mvMenu = false }) {
-                                    GlassMenuItem("普通歌词", { mvMenu = false; onMvStyle(null) }, selected = mvStyle == null)
-                                    MvStyle.entries.forEach { option ->
-                                        GlassMenuItem("MV 歌词 · ${option.label}", { mvMenu = false; onMvStyle(option) }, selected = mvStyle == option)
-                                    }
-                                }
-                            }
+                            LyricSubToggle("MV", "控制", mvStyle != null) { revealControls(); mvMenu = true }
                         }
                     },
                 )
             }
         }
 
-        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()) {
+        if (mvMenu && onMvStyle != null) {
+            LyricFxPanel(
+                current = mvStyle,
+                onSelect = { option -> revealControls(); onMvStyle(option) },
+                artworkColors = artworkColors,
+                onDismiss = { mvMenu = false },
+            )
+        }
+        if ((onShowTranslation != null && hasTranslation) || (onShowRoman != null && hasRoman)) {
+            val subBottom by androidx.compose.animation.core.animateDpAsState(
+                targetValue = when {
+                    split || (landscape && !mvWide) -> (navBottomDp + 14f).dp
+                    controlsVisible -> (navBottomDp + controlsHeightDp + 10f).dp
+                    else -> (navBottomDp + 14f).dp
+                },
+                animationSpec = tween(240, easing = OlbyineTokens.Motion.easeOut),
+                label = "lyric-sub-bottom",
+            )
             androidx.compose.animation.AnimatedVisibility(
-                visible = controlsVisible && !split,
+                visible = split || controlsVisible,
+                enter = fadeIn(tween(200, easing = OlbyineTokens.Motion.easeOut)),
+                exit = fadeOut(tween(180, easing = OlbyineTokens.Motion.easeOut)),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = subBottom),
+            ) {
+                var subMenu by remember { mutableStateOf(false) }
+                Box {
+                    val subActive = (hasTranslation && showTranslation) || (hasRoman && showRoman)
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.onBackground.copy(alpha = if (subActive) .16f else .07f))
+                            .pressable(label = "翻译与罗马音") { revealControls(); subMenu = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "A文",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (subActive) .95f else .7f),
+                        )
+                    }
+                    OlbyineDropdownMenu(expanded = subMenu, onDismissRequest = { subMenu = false }) {
+                        if (onShowTranslation != null && hasTranslation) {
+                            val mark: (@Composable () -> Unit)? = if (showTranslation) (
+                                { StyledIcon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = .75f)) }
+                            ) else null
+                            GlassMenuItem("翻译", { onShowTranslation(!showTranslation) }, trailing = mark)
+                        }
+                        if (onShowRoman != null && hasRoman) {
+                            val mark: (@Composable () -> Unit)? = if (showRoman) (
+                                { StyledIcon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = .75f)) }
+                            ) else null
+                            GlassMenuItem("罗马音", { onShowRoman(!showRoman) }, trailing = mark)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (mvWide) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = controlsVisible,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                enter = fadeIn(tween(220, easing = OlbyineTokens.Motion.easeOut)),
+                exit = fadeOut(tween(180, easing = OlbyineTokens.Motion.easeOut)),
+            ) {
+                // 横屏 MV 的播控浮在画面上，底下垫一层渐暗，免得压在字上看不清
+                Box(Modifier.fillMaxWidth().height(maxHeight * .45f).background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .7f)))))
+            }
+        }
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
+                .then(if (mvWide) Modifier.padding(horizontal = ((maxWidth - 620.dp) / 2).coerceAtLeast(0.dp)) else Modifier),
+        ) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = controlsVisible && !split && (!landscape || mvWide),
                 enter = fadeIn(tween(220, easing = OlbyineTokens.Motion.easeOut)) +
                     slideInVertically(tween(260, easing = OlbyineTokens.Motion.easeOut)) { it / 6 },
                 exit = fadeOut(tween(180, easing = OlbyineTokens.Motion.easeOut)) +
@@ -338,6 +465,14 @@ internal fun LyricsPage(
             }
         }
     }
+    if (lyricPicker && hasLyrics && document.lines.isNotEmpty()) {
+        LyricSelectionSheet(
+            track = track,
+            lines = document.lines,
+            activeIndex = lyricPickIndex ?: document.lineIndexAt(playback.estimatedPosition() - offsetMs),
+            onDismiss = { lyricPicker = false },
+        )
+    }
     if (queueVisible) {
         QueueSheet(
             queue = queue,
@@ -349,8 +484,77 @@ internal fun LyricsPage(
     }
 }
 
+/** 横屏歌词页左栏：封面、歌名、进度条和紧凑播控常驻，右侧整列显示歌词。 */
+@Composable
+private fun LandscapeLyricsPanel(
+    track: Track,
+    playback: PlaybackState,
+    width: androidx.compose.ui.unit.Dp,
+    height: androidx.compose.ui.unit.Dp,
+    glassButtons: Boolean,
+    listening: Boolean,
+    queueAvailable: Boolean,
+    onSeek: (Long) -> Unit,
+    onTogglePlay: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onModeButton: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit,
+    onQueue: () -> Unit,
+) {
+    val ink = MaterialTheme.colorScheme.onBackground
+    Box(
+        Modifier
+            .width(width)
+            .fillMaxHeight()
+            .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.navigationBars).only(WindowInsetsSides.Start))
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(start = 22.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val cover = (height - 250.dp).coerceIn(56.dp, (width - 60.dp).coerceAtLeast(56.dp))
+            TrackArtwork(track, Modifier.size(cover), OlbyineTokens.Corner.thumb * 1.6f)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                track.title,
+                Modifier.fillMaxWidth().unlessReducedMotion { basicMarquee() },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                color = ink,
+                maxLines = 1,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            Text(
+                track.artist,
+                Modifier.fillMaxWidth(),
+                style = MaterialTheme.typography.bodySmall,
+                color = ink.copy(alpha = .62f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            Spacer(Modifier.height(6.dp))
+            SeekBar(playback, track.durationMs, onSeek = onSeek)
+            TransportControls(
+                playback = playback,
+                onToggle = onTogglePlay,
+                onPrevious = onPrevious,
+                onNext = onNext,
+                onModeButton = onModeButton,
+                glass = glassButtons,
+                modeEnabled = !listening,
+                playSize = if (height > 360.dp) 54.dp else 48.dp,
+            ) {
+                SideGlyph(Icons.AutoMirrored.Rounded.QueueMusic, "播放队列", onQueue, glassButtons, enabled = queueAvailable)
+            }
+        }
+    }
+}
+
 @Composable
 private fun LyricsTopBar(
+    compact: Boolean = false,
     track: Track?,
     lyricKind: String?,
     onBack: () -> Unit,
@@ -369,7 +573,12 @@ private fun LyricsTopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         GhostIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "返回播放页", onBack, size = 46.dp, iconSize = 32.dp, tint = ink)
-        if (track != null) {
+        if (track != null && compact) {
+            // 横屏左栏已经显示封面和歌名，这里只留按钮
+            Spacer(Modifier.weight(1f))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { subToggles() }
+            if (onFavorite != null) FavoriteButton(track.favorite, onFavorite, tint = ink, size = 44.dp)
+        } else if (track != null) {
             TrackArtwork(track, Modifier.size(42.dp), OlbyineTokens.Corner.thumb)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {

@@ -16,6 +16,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileDownloadDone
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,7 +43,8 @@ import java.util.Locale
 internal fun DownloadManagerPage(viewModel: MainViewModel) {
     val records by viewModel.downloadRecords.collectAsState()
     val active by viewModel.neteaseDownloads.collectAsState()
-    val running = active.values.filter { !it.done && !it.failed }
+    val running = active.values.filter { !it.done && !it.failed && !it.paused }
+    val paused = active.values.filter { it.paused && !it.done && !it.failed }
     var target by remember { mutableStateOf<DownloadRecord?>(null) }
     var clearDialog by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
@@ -67,11 +71,47 @@ internal fun DownloadManagerPage(viewModel: MainViewModel) {
                     }
                 }
             }
-        running.forEach { state ->
-            DownloadProgressRow(state)
+        if (running.isNotEmpty() || paused.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GlassTextButton(
+                    onClick = {
+                        haptics.tick(com.olbyine.music.data.HapticArea.MENUS)
+                        viewModel.pauseAllDownloads()
+                    },
+                    enabled = running.isNotEmpty(),
+                ) { Text("全部暂停") }
+                GlassTextButton(
+                    onClick = {
+                        haptics.tick(com.olbyine.music.data.HapticArea.MENUS)
+                        viewModel.resumeAllDownloads()
+                    },
+                    enabled = paused.isNotEmpty(),
+                ) { Text("全部继续") }
+            }
+            Spacer(Modifier.height(4.dp))
         }
-        if (running.isNotEmpty()) Spacer(Modifier.height(6.dp))
-        if (records.isEmpty() && running.isEmpty()) {
+        running.forEach { state ->
+            DownloadProgressRow(
+                state,
+                onPause = { viewModel.pauseDownload(state.songId) },
+                onResume = null,
+                onCancel = { viewModel.cancelDownload(state.songId) },
+            )
+        }
+        paused.forEach { state ->
+            DownloadProgressRow(
+                state,
+                onPause = null,
+                onResume = { viewModel.resumeDownload(state.songId) },
+                onCancel = { viewModel.cancelDownload(state.songId) },
+            )
+        }
+        if (running.isNotEmpty() || paused.isNotEmpty()) Spacer(Modifier.height(6.dp))
+        if (records.isEmpty() && running.isEmpty() && paused.isEmpty()) {
             Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
                 Text(
                     "在网易云歌单里长按爱心，或在播放页左下角菜单里选「下载」，即可保存到本地。",
@@ -159,7 +199,12 @@ internal fun DownloadManagerPage(viewModel: MainViewModel) {
 }
 
 @Composable
-private fun DownloadProgressRow(state: com.olbyine.music.NeteaseDownloadState) {
+private fun DownloadProgressRow(
+    state: com.olbyine.music.NeteaseDownloadState,
+    onPause: (() -> Unit)?,
+    onResume: (() -> Unit)?,
+    onCancel: () -> Unit,
+) {
     Column(
         Modifier.fillMaxWidth()
             .padding(vertical = 2.dp)
@@ -185,6 +230,7 @@ private fun DownloadProgressRow(state: com.olbyine.music.NeteaseDownloadState) {
                 Text(state.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     buildString {
+                        if (state.paused) append("已暂停 · ")
                         append(NeteaseClient.qualityBadge(state.level))
                         append(" · ")
                         if (state.totalBytes > 0L) {
@@ -203,6 +249,12 @@ private fun DownloadProgressRow(state: com.olbyine.music.NeteaseDownloadState) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (onPause != null) {
+                GhostIconButton(Icons.Rounded.Pause, "暂停", onPause, size = 36.dp, iconSize = 18.dp)
+            } else if (onResume != null) {
+                GhostIconButton(Icons.Rounded.PlayArrow, "继续", onResume, size = 36.dp, iconSize = 18.dp)
+            }
+            GhostIconButton(Icons.Rounded.Close, "取消", onCancel, size = 36.dp, iconSize = 18.dp)
         }
         Spacer(Modifier.height(8.dp))
         androidx.compose.material3.LinearProgressIndicator(

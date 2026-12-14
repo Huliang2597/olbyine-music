@@ -18,10 +18,17 @@ data class KuwoSong(
     val durationMs: Long,
     val coverUrl: String?,
     val albumId: Long = 0L,
+    val original: LxEntry? = null,
+    val matchFailure: String = "",
+    val source: String = "kw",
 ) {
+    val isMatched: Boolean get() = id > 0L
+    val mediaId: String get() = if (source == "wy") "ncm:$id" else trackId(id)
+    val storageId: Long get() = if (source == "wy") -id else id
+
     fun toTrack(): Track = Track(
-        id = trackId(id),
-        uri = "kw://song/$id",
+        id = mediaId,
+        uri = if (source == "wy") "ncm://song/$id?lx=1" else "kw://song/$id",
         title = title.ifBlank { "未知歌曲" },
         artist = artist.ifBlank { "未知艺术家" },
         album = album.ifBlank { "未知专辑" },
@@ -83,13 +90,56 @@ class KuwoClient(private val context: Context) {
         .followRedirects(true)
         .build()
 
+    private val importClient = client.newBuilder()
+        .callTimeout(8, TimeUnit.SECONDS)
+        .dispatcher(okhttp3.Dispatcher().apply { maxRequestsPerHost = 10 })
+        .build()
+
     suspend fun search(query: String, page: Int = 0, limit: Int = 40): List<KuwoSong> = withContext(Dispatchers.IO) {
         val url = "http://search.kuwo.cn/r.s?client=kt&all=${encode(query)}&pn=$page&rn=$limit" +
             "&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&newver=1&ft=music" +
             "&cluster=0&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1"
         val body = get(url)
-        val rows = runCatching { JSONObject(body).optJSONArray("abslist") }.getOrNull() ?: return@withContext emptyList()
-        rows.songs()
+        parseSearch(body)
+    }
+
+    private fun parseSearch(body: String): List<KuwoSong> {
+        val rows = JSONObject(body).optJSONArray("abslist") ?: return emptyList()
+        return rows.songs()
+    }
+
+    private suspend fun searchForImport(query: String, limit: Int): List<KuwoSong> {
+        val encoded = encode(query)
+        val url = "http://search.kuwo.cn/r.s?client=kt&all=$encoded&pn=0&rn=$limit" +
+            "&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&newver=1&ft=music" +
+            "&cluster=0&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1"
+        return kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+            val call = importClient.newCall(Request.Builder().url(url).header("User-Agent", UA).header("Referer", "http://www.kuwo.cn/").build())
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, error: java.io.IOException) {
+                    continuation.resumeWith(Result.failure(error))
+                }
+
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    val result = runCatching {
+                        response.use {
+                            check(it.isSuccessful) { "HTTP ${it.code}" }
+                            parseSearch(it.body?.string().orEmpty())
+                        }
+                    }
+                    continuation.resumeWith(result)
+                }
+            })
+        }
+    }
+
+    suspend fun coverFor(id: Long, title: String, artist: String): String? = withContext(Dispatchers.IO) {
+        known[id]?.coverUrl?.takeIf { it.isNotBlank() }?.let { return@withContext it }
+        runCatching {
+            val results = search(listOf(title, artist).filter(String::isNotBlank).joinToString(" "), 0, 10)
+            results.firstOrNull { it.id == id }?.coverUrl ?: results.firstOrNull()?.coverUrl
+        }.getOrNull()
     }
 
     suspend fun hotSearch(): List<String> = withContext(Dispatchers.IO) {
@@ -137,31 +187,19 @@ class KuwoClient(private val context: Context) {
         }
 
     /** 把导入歌单里的一条曲目映射成可播放的酷我曲目：能直连就直连，否则按歌名+歌手搜索兜底。 */
-    suspend fun resolveEntry(entry: LxEntry): KuwoSong? = withContext(Dispatchers.IO) {
-        if (entry.source.equals("kw", ignoreCase = true)) {
-            val direct = entry.songmid.toLongOrNull()
-            if (direct != null && direct > 0L) {
-                val song = KuwoSong(
-                    id = direct,
-                    title = entry.name.ifBlank { "未知歌曲" },
-                    artist = entry.singer.ifBlank { "未知艺术家" },
-                    album = entry.albumName.ifBlank { "未知专辑" },
-                    durationMs = LxPlaylistParser.intervalToMs(entry.interval),
-                    coverUrl = entry.cover,
-                    albumId = entry.albumId,
-                )
-                known[direct] = song
-                return@withContext song
-            }
+    suspend fun resolveEntry(entry: LxEntry): KuwoSong? =
+        matchEntries(listOf(entry)).singleOrNull()?.takeIf { it.isMatched }
+
+    suspend fun matchEntries(
+        entries: List<LxEntry>,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ): List<KuwoSong> = withContext(Dispatchers.IO) {
+        val cached = LxPlaylistStore(context).all().flatMap { it.songs }.mapNotNull { song ->
+            song.original?.takeIf { song.isMatched }?.let { it to song }
+        }.toMap()
+        LxPlaylistMatcher(::searchForImport, cachedMatches = cached).match(entries, onProgress).also { songs ->
+            songs.filter { it.isMatched && it.source == "kw" }.forEach { known[it.id] = it }
         }
-        val query = listOf(entry.name, entry.singer).filter(String::isNotBlank).joinToString(" ")
-        if (query.isBlank()) return@withContext null
-        val hits = runCatching { search(query, limit = 5) }.getOrDefault(emptyList())
-        val leadSinger = entry.singer.split("/", "、", "&").firstOrNull()?.trim().orEmpty()
-        hits.firstOrNull { hit ->
-            hit.title.equals(entry.name, ignoreCase = true) &&
-                (leadSinger.isBlank() || hit.artist.contains(leadSinger, ignoreCase = true))
-        } ?: hits.firstOrNull()
     }
 
     suspend fun boards(): List<KuwoBoard> = BOARDS
@@ -270,13 +308,14 @@ class KuwoClient(private val context: Context) {
         val raw = getBytes("http://mlyric.kuwo.cn/mobi.s?f=web&type=lyric&lrcx=1&rid=$id&encode=utf8")
             ?: return@withContext null
         val text = decodeLyric(raw) ?: return@withContext null
-        val word = convertToYrc(text)
-        val lines = stripWordTags(text)
+        val split = KuwoLyrics.split(text)
+        val word = convertToYrc(split.lyrics)
+        val lines = stripWordTags(split.lyrics)
         if (lines.isBlank()) return@withContext null
         StoredLyrics(
             lyrics = lines,
             wordLyrics = word,
-            translationLyrics = "",
+            translationLyrics = stripWordTags(split.translation),
             romanLyrics = "",
             source = "kuwo",
             format = if (word.isNotBlank()) "yrc" else "lrc-line",
@@ -332,21 +371,11 @@ class KuwoClient(private val context: Context) {
         .joinToString("\n")
 
     private fun convertToYrc(text: String): String {
-        // [kuwo:113] 决定逐字时间戳的换算系数：高位 /10 为 offset，个位为 offset2
-        var factorA = 1
-        var factorB = 1
-        text.lineSequence().forEach { line ->
-            KUWO_TAG.matchEntire(line.trim())?.let { match ->
-                val value = match.groupValues[1].toIntOrNull() ?: 0
-                val a = value / 10
-                val b = value % 10
-                if (a > 0 && b > 0) {
-                    factorA = a
-                    factorB = b
-                }
-            }
-        }
-        val out = StringBuilder()
+        val tagValue = text.lineSequence()
+            .firstNotNullOfOrNull { KUWO_TAG.matchEntire(it.trim())?.groupValues?.get(1)?.toIntOrNull() }
+            ?: 0
+        val tagDivisor = maxOf(1L, tagValue / 10L)
+        val parsed = ArrayList<Triple<Long, String, List<MatchResult>>>()
         text.lineSequence().forEach { line ->
             val trimmed = line.trim()
             val stamp = LINE_STAMP.find(trimmed) ?: return@forEach
@@ -354,24 +383,43 @@ class KuwoClient(private val context: Context) {
             val body = trimmed.substring(stamp.range.last + 1)
             val words = WORD_TAG.findAll(body).toList()
             if (words.isEmpty()) return@forEach
+            parsed += Triple(lineStart, body, words)
+        }
+        if (parsed.isEmpty()) return ""
+        val out = StringBuilder()
+        text.lineSequence().firstOrNull { it.trim().matches(Regex("\\[offset:[+-]?\\d+]", RegexOption.IGNORE_CASE)) }
+            ?.let { out.append(it.trim()).append('\n') }
+        parsed.forEachIndexed { index, (lineStart, body, words) ->
+            val nextStart = parsed.getOrNull(index + 1)?.first
+            val span = ((nextStart ?: (lineStart + 8_000L)) - lineStart).coerceAtLeast(400L)
+            val offsets = words.map { kotlin.math.abs(it.groupValues[1].toLongOrNull() ?: 0L) }
+            var divisor = tagDivisor
+            while (divisor < 1_000L && offsets.max() / divisor > span * 2) divisor *= 10L
+            val raw = offsets.map { it.toDouble() / divisor }
+            val widest = raw.maxOrNull() ?: 0.0
+            val scale = if (widest > 0.0) span.toDouble() / widest else 1.0
+            var previous = -1L
+            val starts = raw.map { value ->
+                val at = lineStart + (value * scale).toLong()
+                val fixed = if (at <= previous) previous + 1L else at
+                previous = fixed
+                fixed.coerceAtMost(lineStart + span - 1L)
+            }
             val builder = StringBuilder()
-            var end = lineStart
-            words.forEachIndexed { index, word ->
-                val offset = word.groupValues[1].toLongOrNull() ?: 0L
-                val span = word.groupValues[2].toLongOrNull() ?: 0L
-                val start = kotlin.math.abs((offset + span) / (factorA * 2L))
-                val stop = kotlin.math.abs((offset - span) / (factorB * 2L)) + start
+            words.forEachIndexed { wordIndex, word ->
+                val start = starts[wordIndex].coerceAtMost(lineStart + span - 1L)
+                val stop = starts.getOrNull(wordIndex + 1)
+                    ?.coerceAtMost(lineStart + span)
+                    ?: (lineStart + span)
                 val textStart = word.range.last + 1
-                val textEnd = words.getOrNull(index + 1)?.range?.first ?: body.length
+                val textEnd = words.getOrNull(wordIndex + 1)?.range?.first ?: body.length
                 val content = body.substring(textStart, textEnd)
                 if (content.isEmpty()) return@forEachIndexed
-                builder.append('(').append(lineStart + start).append(',')
+                builder.append('(').append(start).append(',')
                     .append((stop - start).coerceAtLeast(1L)).append(')').append(content)
-                end = maxOf(end, lineStart + stop)
             }
-            if (builder.isEmpty()) return@forEach
-            out.append('[').append(lineStart).append(',').append((end - lineStart).coerceAtLeast(1L)).append(']')
-                .append(builder).append('\n')
+            if (builder.isEmpty()) return@forEachIndexed
+            out.append('[').append(lineStart).append(',').append(span).append(']').append(builder).append('\n')
         }
         return out.toString().trim()
     }

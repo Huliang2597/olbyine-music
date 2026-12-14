@@ -33,6 +33,7 @@ import com.olbyine.music.playback.PlaybackState
 import com.olbyine.music.playback.UsbBitPerfectState
 import com.olbyine.music.playback.UsbBitPerfectStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -44,8 +45,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -82,12 +85,12 @@ fun com.olbyine.music.data.UserSettings.outputMode(): OutputMode = when {
 }
 enum class LibraryFilter { ALL, FAVORITES }
 enum class LibraryViewMode { LIST, GRID, TILES }
-enum class LibrarySortMode(val label: String) {
+enum class LibrarySortMode(val label: String, val defaultDescending: Boolean = false) {
     TITLE("歌曲名"),
     ARTIST("艺术家"),
     ALBUM("专辑"),
-    RECENT("最近导入"),
-    PLAYS("播放次数"),
+    RECENT("最近导入", true),
+    PLAYS("播放次数", true),
     TRACK_NUMBER("曲目编号"),
 }
 
@@ -193,6 +196,7 @@ data class MainUiState(
     val visibleTracks: List<Track> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val currentTrack: Track? = null,
+    val lxFavorites: Set<Long> = emptySet(),
     val queue: List<Track> = emptyList(),
     val playback: PlaybackState = PlaybackState(),
     val usbBitPerfectState: UsbBitPerfectState = UsbBitPerfectState(UsbBitPerfectStatus.NO_DEVICE),
@@ -202,6 +206,7 @@ data class MainUiState(
     val libraryFilter: LibraryFilter = LibraryFilter.ALL,
     val libraryViewMode: LibraryViewMode = LibraryViewMode.LIST,
     val librarySortMode: LibrarySortMode = LibrarySortMode.TITLE,
+    val librarySortDescending: Boolean = false,
     val libraryFolderId: String? = null,
     val activePlaylistId: String? = null,
     val search: String = "",
@@ -309,6 +314,7 @@ data class NeteaseDownloadState(
     val progress: Float = 0f,
     val done: Boolean = false,
     val failed: Boolean = false,
+    val paused: Boolean = false,
     val fileName: String = "",
     val bytes: Long = 0L,
     val totalBytes: Long = 0L,
@@ -344,6 +350,7 @@ object SortKeys {
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as OlbyineApplication
+    val listenTogether: com.olbyine.music.data.ListenTogetherController get() = app.listenTogether
     private val library = app.musicLibrary
     private val playback = app.playback
     private val settingsRepository = app.settings
@@ -360,6 +367,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val downloadRecords: StateFlow<List<com.olbyine.music.data.DownloadRecord>> = _downloadRecords
     private val _neteaseDownloads = MutableStateFlow<Map<Long, NeteaseDownloadState>>(emptyMap())
     val neteaseDownloads: StateFlow<Map<Long, NeteaseDownloadState>> = _neteaseDownloads
+    private val _netease = MutableStateFlow(NeteaseUiState(account = app.netease.account.value))
+    val neteaseState: StateFlow<NeteaseUiState> = _netease
     private val _kuwo = MutableStateFlow(KuwoUiState())
     val kuwoState: StateFlow<KuwoUiState> = _kuwo
     private var kuwoJob: Job? = null
@@ -389,6 +398,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val search = MutableStateFlow("")
     private val viewMode = MutableStateFlow(enumPreference(KEY_VIEW_MODE, LibraryViewMode.LIST))
     private val sortMode = MutableStateFlow(enumPreference(KEY_SORT_MODE, LibrarySortMode.TITLE))
+    private val sortDescending = MutableStateFlow(libraryPreferences.getBoolean(KEY_SORT_DESC, false))
     private val folderId = MutableStateFlow<String?>(null)
     private val playlistId = MutableStateFlow<String?>(null)
     private val lyricsVisible = MutableStateFlow(false)
@@ -406,6 +416,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var manualLyricsRequest = 0L
     private var fontImportJob: Job? = null
     private val onlineTracks = MutableStateFlow<Map<String, Track>>(emptyMap())
+
+    private val _lxFavorites = MutableStateFlow(runCatching { app.lxPlaylists.favoriteIds() }.getOrDefault(emptySet()))
+
+    val lxFavorites: StateFlow<Set<Long>> = _lxFavorites
+    val lxPlaylists: com.olbyine.music.data.LxPlaylistStore get() = app.lxPlaylists
+
+    /** 启用了洛雪自定义源且它没声明不支持网易云（wy）：网易云无版权/未开在线播放的歌可以交给洛雪取地址。 */
+    fun lxCanPlayNetease(): Boolean = runCatching {
+        app.lxScripts.enabled().any { script -> !script.initialized || script.sources.isEmpty() || script.sources.any { it.key == "wy" } }
+    }.getOrDefault(false)
+
+    private fun com.olbyine.music.data.NeteaseSong.lxTrack(): Track = toTrack().copy(uri = "ncm://song/$id?lx=1")
 
     private val indexedTracks = combine(library.tracks, library.loaded, library.streamedTracks, onlineTracks) { tracks, loaded, streamed, online ->
         val all = tracks + streamed
@@ -425,12 +447,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         library.tracks,
         library.playlists,
         combine(filter, search) { selectedFilter, query -> selectedFilter to query.trim() },
-        combine(sortMode, folderId, playlistId) { sort, folder, playlist ->
-            Triple(sort, folder, playlist)
+        combine(sortMode, folderId, playlistId, sortDescending) { sort, folder, playlist, desc ->
+            SortSelection(sort, folder, playlist, desc)
         },
     ) { tracks, playlists, query, selection ->
         val (selectedFilter, normalizedQuery) = query
-        val (sort, folder, playlist) = selection
+        val (sort, folder, playlist, desc) = selection
         val chosen = playlists.firstOrNull { it.id == playlist }
         val positions = chosen?.trackIds?.withIndex()?.associate { it.value to it.index }.orEmpty()
         tracks.filter { track ->
@@ -441,7 +463,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .any { it.contains(normalizedQuery, ignoreCase = true) })
         }.let { filtered ->
             if (chosen != null) filtered.sortedBy { positions[it.id] ?: Int.MAX_VALUE }
-            else sortTracks(filtered, sort)
+            else sortTracks(filtered, sort, desc)
         }
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
@@ -460,8 +482,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         combine(destination, filter, search) { destination, filter, search ->
             Triple(destination, filter, search)
         },
-        combine(viewMode, sortMode, folderId, playlistId) { view, sort, folder, playlist ->
-            LibrarySelection(view, sort, folder, playlist)
+        combine(viewMode, sortMode, folderId, playlistId, sortDescending) { view, sort, folder, playlist, desc ->
+            LibrarySelection(view, sort, folder, playlist, desc)
         },
         combine(lyricsVisible, importing, onlineLyrics, message, artworkColors) { lyrics, importing, online, message, colors ->
             TransientState(lyrics, importing, online, message, colors)
@@ -478,8 +500,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             streamedTracks = core.streamed,
             visibleTracks = visible,
             playlists = core.playlists,
-            currentTrack = player.currentMediaId?.let { id -> tracksById[id] ?: playerTrack(id, player) },
-            queue = player.queueIds.mapNotNull(tracksById::get),
+            currentTrack = player.currentMediaId?.let { id ->
+                val track = tracksById[id] ?: playerTrack(id, player)
+                if (id.startsWith("ncm:") && !player.currentUri.isNullOrBlank()) track?.copy(uri = player.currentUri) else track
+            },
+            // 曲库里查不到的歌用播放器记的元数据补上，保证队列和播放器下标一一对应（拖动、移除、插播都按下标走）
+            queue = player.queueIds.mapIndexed { i, id -> tracksById[id] ?: queueTrack(id, player.queueMeta.getOrNull(i)) },
             playback = player,
             usbBitPerfectState = core.usb,
             settings = settings,
@@ -488,6 +514,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             libraryFilter = currentFilter,
             libraryViewMode = selection.view,
             librarySortMode = selection.sort,
+            librarySortDescending = selection.desc,
             libraryFolderId = selection.folder,
             activePlaylistId = selection.playlist,
             search = query,
@@ -499,6 +526,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             libraryLoaded = core.loaded,
         )
     }.flowOn(Dispatchers.Default)
+        .combine(_lxFavorites) { snapshot, favorites ->
+            if (snapshot.lxFavorites == favorites) snapshot else snapshot.copy(lxFavorites = favorites)
+        }
         .stateIn(
             viewModelScope,
             SharingStarted.WhileSubscribed(5_000L),
@@ -507,6 +537,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 destination = destination.value,
                 libraryViewMode = viewMode.value,
                 librarySortMode = sortMode.value,
+                librarySortDescending = sortDescending.value,
             ),
         )
 
@@ -514,6 +545,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         _collectionResume.value = readResumePoints()
+        viewModelScope.launch { app.neteaseDownloader.clearPending() }
         readActiveCollection()
         if (settingsRepository.settings.value.autoUpdateCheck) checkForUpdates()
         restorePlaybackQueue()
@@ -604,8 +636,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setLibrarySortMode(value: LibrarySortMode) {
+        if (sortMode.value == value) {
+            setLibrarySortDescending(!sortDescending.value)
+            return
+        }
         sortMode.value = value
         libraryPreferences.edit().putString(KEY_SORT_MODE, value.name).apply()
+        setLibrarySortDescending(value.defaultDescending)
+    }
+
+    fun setLibrarySortDescending(value: Boolean) {
+        sortDescending.value = value
+        libraryPreferences.edit().putBoolean(KEY_SORT_DESC, value).apply()
     }
 
     fun setPlayOrigin(origin: PlayOrigin?) {
@@ -855,7 +897,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         StreamedSource.NETEASE -> app.netease.playlistSongs(item.key.removePrefix("ncm:").toLong())
                             .map { it.toTrack() }
                         StreamedSource.LX -> app.lxPlaylists.find(item.key.removePrefix("lx:"))
-                            ?.songs?.map { it.toTrack() }.orEmpty()
+                            ?.songs?.filter { it.isMatched }?.map { it.toTrack() }.orEmpty()
                         StreamedSource.SOUNDCLOUD -> {
                             val id = item.key.removePrefix("sc:").toLong()
                             app.soundCloud.playlist(
@@ -928,6 +970,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .getOrDefault(default)
 
     fun setLyricPreviewEnabled(value: Boolean) = settingsRepository.setLyricPreviewEnabled(value)
+    fun setFullScreenCover(value: Boolean) = settingsRepository.setFullScreenCover(value)
+    fun setFullCoverTopFade(value: Float) = settingsRepository.setFullCoverTopFade(value)
+    fun setFullCoverBottomFade(value: Float) = settingsRepository.setFullCoverBottomFade(value)
 
     fun setLyricFontWeight(value: Int) = settingsRepository.setLyricFontWeight(value)
 
@@ -944,9 +989,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setGlassTuning(highlight: Float, blur: Float, opacity: Float, refraction: Float, gyro: Boolean) =
         settingsRepository.setGlassTuning(highlight, blur, opacity, refraction, gyro)
 
+    fun setGlassBlur(value: Float) {
+        val current = settingsRepository.settings.value
+        settingsRepository.setGlassTuning(current.glassHighlight, value, current.glassOpacity, current.glassRefraction, current.glassGyro)
+    }
+
     fun setCustomBackgroundBlur(value: Float) = settingsRepository.setCustomBackgroundBlur(value)
 
     fun setCustomBackgroundDim(value: Float) = settingsRepository.setCustomBackgroundDim(value)
+    fun setAnimeTheme(value: String) = settingsRepository.setAnimeTheme(value)
+    fun setExpressiveBeta(value: Boolean) = settingsRepository.setExpressiveBeta(value)
+    fun setPlayerDesign(id: String) = settingsRepository.setPlayerDesign(id)
+    fun setThemeDesign(id: String, accent: Long) = settingsRepository.setThemeDesign(id, accent)
 
     fun setCustomBackgroundOnPlayer(value: Boolean) = settingsRepository.setCustomBackgroundOnPlayer(value)
 
@@ -1001,13 +1055,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setBeatPulse(value: Boolean) = settingsRepository.setBeatPulse(value)
 
     fun setLyricBlur(value: Boolean) = settingsRepository.setLyricBlur(value)
+    fun setLyricPlayedOpacity(value: Float) = settingsRepository.setLyricPlayedOpacity(value)
+    fun setLyricWordByWord(value: Boolean) = settingsRepository.setLyricWordByWord(value)
     fun setLyricTranslation(value: Boolean) = settingsRepository.setLyricTranslation(value)
     fun setLyricRomanization(value: Boolean) = settingsRepository.setLyricRomanization(value)
     fun setLyricSubScale(value: Float) = settingsRepository.setLyricSubScale(value)
     fun setFloatingLyrics(value: Boolean) = settingsRepository.setFloatingLyrics(value)
+    fun setLockScreenPlayer(value: Boolean) = settingsRepository.setLockScreenPlayer(value)
+    fun setAodPlayer(value: Boolean) = settingsRepository.setAodPlayer(value)
+    fun setAodOverSystem(value: Boolean) = settingsRepository.setAodOverSystem(value)
+    fun setLockScreenStyle(value: String) = settingsRepository.setLockScreenStyle(value)
+    fun setResumeAfterOtherApp(value: Boolean) = settingsRepository.setResumeAfterOtherApp(value)
     fun setFloatingLyricsMode(value: String) = settingsRepository.setFloatingLyricsMode(value)
     fun setFloatingLyricsLocked(value: Boolean) = settingsRepository.setFloatingLyricsLocked(value)
     fun setFloatingLyricsColor(value: Int) = settingsRepository.setFloatingLyricsColor(value)
+    fun setWidgetStyle(value: Int) = settingsRepository.setWidgetStyle(value)
+    fun setWidgetFps(value: Float) = settingsRepository.setWidgetFps(value)
     fun setLyricDoubleTapSeek(value: Boolean) = settingsRepository.setLyricDoubleTapSeek(value)
     fun setLyricMvStyle(value: String) = settingsRepository.setLyricMvStyle(value)
     fun setShowSourceSwitch(value: Boolean) = settingsRepository.setShowSourceSwitch(value)
@@ -1031,7 +1094,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setNotificationLyrics(value: Boolean) = settingsRepository.setNotificationLyrics(value)
     fun setBluetoothLyrics(value: Boolean) = settingsRepository.setBluetoothLyrics(value)
     fun setTransitionMode(value: com.olbyine.music.data.TransitionMode) = settingsRepository.setTransitionMode(value)
-    fun setCrossfadeSeconds(value: Int) = settingsRepository.setCrossfadeSeconds(value)
+    fun setCrossfadeSeconds(value: Float) = settingsRepository.setCrossfadeSeconds(value)
     fun setFloatOutput(value: Boolean) = settingsRepository.setFloatOutput(value)
     fun setEqEnabled(value: Boolean) = settingsRepository.setEqEnabled(value)
     fun setEqPreset(value: String) = settingsRepository.setEqPreset(value)
@@ -1045,7 +1108,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setUsbVolumeMode(value: com.olbyine.music.data.UsbVolumeMode) = settingsRepository.setUsbVolumeMode(value)
     fun setUsbMaxVolume(value: Int) = settingsRepository.setUsbMaxVolume(value)
     fun setNeteaseOnline(value: Boolean) = settingsRepository.setNeteaseOnline(value)
-    fun setNeteaseQuality(value: String) = settingsRepository.setNeteaseQuality(value)
+    fun setNeteaseQualityWifi(value: String) = settingsRepository.setNeteaseQualityWifi(value)
+
+    fun setNeteaseQualityMobile(value: String) = settingsRepository.setNeteaseQualityMobile(value)
 
     fun setPlayerFullscreen(value: String) = settingsRepository.setPlayerFullscreen(value)
 
@@ -1136,11 +1201,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteDownload(record: com.olbyine.music.data.DownloadRecord, removeFile: Boolean) {
-        if (removeFile) {
-            listOfNotNull(record.audioUri.takeIf(String::isNotBlank), record.lyricsUri, record.coverUri).forEach { uri ->
-                runCatching { app.contentResolver.delete(android.net.Uri.parse(uri), null, null) }
+        if (!removeFile) {
+            app.downloadRecords.remove(record.songId)
+            _downloadRecords.value = app.downloadRecords.all()
+            _neteaseDownloads.value = _neteaseDownloads.value - record.songId
+            message.value = "已移除「${record.title}」的下载记录"
+            return
+        }
+        viewModelScope.launch {
+            val folderGone = withContext(Dispatchers.IO) {
+                listOfNotNull(record.audioUri.takeIf(String::isNotBlank), record.lyricsUri, record.coverUri).forEach { uri ->
+                    runCatching { app.contentResolver.delete(android.net.Uri.parse(uri), null, null) }
+                }
+                purgeDownloadFolder(record.folder)
             }
-            val folderGone = purgeDownloadFolder(record.folder)
             app.downloadRecords.remove(record.songId)
             _downloadRecords.value = app.downloadRecords.all()
             _neteaseDownloads.value = _neteaseDownloads.value - record.songId
@@ -1149,32 +1223,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 "已删除文件，但文件夹需要「所有文件访问权限」才能移除，可在设置 → 下载里授权"
             }
-            return
         }
-        app.downloadRecords.remove(record.songId)
-        _downloadRecords.value = app.downloadRecords.all()
-        _neteaseDownloads.value = _neteaseDownloads.value - record.songId
-        message.value = "已移除「${record.title}」的下载记录"
     }
 
     fun clearDownloadRecords(removeFiles: Boolean) {
         val records = app.downloadRecords.all()
-        var foldersLeft = 0
-        if (removeFiles) {
-            records.forEach { record ->
-                listOfNotNull(record.audioUri.takeIf(String::isNotBlank), record.lyricsUri, record.coverUri).forEach { uri ->
-                    runCatching { app.contentResolver.delete(android.net.Uri.parse(uri), null, null) }
+        viewModelScope.launch {
+            var foldersLeft = 0
+            if (removeFiles) {
+                withContext(Dispatchers.IO) {
+                    records.forEach { record ->
+                        listOfNotNull(record.audioUri.takeIf(String::isNotBlank), record.lyricsUri, record.coverUri).forEach { uri ->
+                            runCatching { app.contentResolver.delete(android.net.Uri.parse(uri), null, null) }
+                        }
+                        if (!purgeDownloadFolder(record.folder)) foldersLeft++
+                    }
                 }
-                if (!purgeDownloadFolder(record.folder)) foldersLeft++
             }
-        }
-        app.downloadRecords.clear()
-        _downloadRecords.value = emptyList()
-        _neteaseDownloads.value = emptyMap()
-        message.value = when {
-            !removeFiles -> "已清空下载记录（文件保留）"
-            foldersLeft > 0 -> "已删除 ${records.size} 个文件，$foldersLeft 个空文件夹需要「所有文件访问权限」才能移除"
-            else -> "已清空下载记录并删除 ${records.size} 个文件"
+            app.downloadRecords.clear()
+            _downloadRecords.value = emptyList()
+            _neteaseDownloads.value = emptyMap()
+            message.value = when {
+                !removeFiles -> "已清空下载记录（文件保留）"
+                foldersLeft > 0 -> "已删除 ${records.size} 个文件，$foldersLeft 个空文件夹需要「所有文件访问权限」才能移除"
+                else -> "已清空下载记录并删除 ${records.size} 个文件"
+            }
         }
     }
 
@@ -1238,14 +1311,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun hasFolderPermission(): Boolean = canManageAllFiles()
 
+    private val downloadJobs = java.util.concurrent.ConcurrentHashMap<Long, kotlinx.coroutines.Job>()
+    private val downloadSongs = java.util.concurrent.ConcurrentHashMap<Long, com.olbyine.music.data.NeteaseSong>()
+
+    fun pauseDownload(songId: Long) {
+        downloadJobs.remove(songId)?.cancel()
+        _neteaseDownloads.update { map ->
+            val current = map[songId] ?: return@update map
+            if (current.done || current.failed) return@update map
+            map + (songId to current.copy(paused = true))
+        }
+        val state = _neteaseDownloads.value[songId] ?: return
+        app.downloadNotifier.paused(songId, state.title, state.bytes)
+        message.value = "已暂停「${state.title}」"
+    }
+
+    fun resumeDownload(songId: Long) {
+        val state = _neteaseDownloads.value[songId] ?: return
+        if (state.done || state.failed || !state.paused) return
+        val song = downloadSongs[songId] ?: return
+        startNeteaseDownload(song, state.level)
+        message.value = "继续下载「${state.title}」"
+    }
+
+    fun cancelDownload(songId: Long) {
+        val job = downloadJobs.remove(songId)
+        downloadSongs.remove(songId)
+        val state = _neteaseDownloads.value[songId]
+        _neteaseDownloads.update { it - songId }
+        app.downloadNotifier.cancel(songId)
+        viewModelScope.launch {
+            runCatching { job?.cancelAndJoin() }
+            app.neteaseDownloader.discard(songId)
+        }
+        if (state != null) message.value = "已取消「${state.title}」"
+    }
+
+    fun pauseAllDownloads() {
+        val running = _neteaseDownloads.value.values.filter { !it.done && !it.failed && !it.paused }
+        running.forEach { pauseDownload(it.songId) }
+        if (running.isNotEmpty()) message.value = "已暂停 ${running.size} 个下载"
+    }
+
+    fun resumeAllDownloads() {
+        val paused = _neteaseDownloads.value.values.filter { it.paused && !it.done && !it.failed }
+        paused.forEach { resumeDownload(it.songId) }
+        if (paused.isNotEmpty()) message.value = "继续 ${paused.size} 个下载"
+    }
+
     fun downloadNeteaseSong(song: com.olbyine.music.data.NeteaseSong, level: String) {
-        if (_neteaseDownloads.value[song.id]?.let { !it.done && !it.failed } == true) return
+        if (_neteaseDownloads.value[song.id]?.let { !it.done && !it.failed && !it.paused } == true) return
+        startNeteaseDownload(song, level)
+    }
+
+    private fun startNeteaseDownload(song: com.olbyine.music.data.NeteaseSong, level: String) {
+        downloadSongs[song.id] = song
         val settings = settingsRepository.settings.value
         val saveLyrics = settings.neteaseDownloadLyrics
         val saveCover = settings.neteaseDownloadCover
-        _neteaseDownloads.value = _neteaseDownloads.value + (song.id to NeteaseDownloadState(song.id, song.title, level))
-        app.downloadNotifier.progress(song.title, 0L, 0L)
-        viewModelScope.launch {
+        val existing = _neteaseDownloads.value[song.id]
+        val resumeBytes = if (existing?.paused == true) existing.bytes else 0L
+        _neteaseDownloads.update {
+            it + (song.id to NeteaseDownloadState(
+                songId = song.id,
+                title = song.title,
+                level = level,
+                bytes = resumeBytes,
+            ))
+        }
+        app.downloadNotifier.progress(song.id, song.title, resumeBytes, 0L)
+        val job = viewModelScope.launch {
             try {
                 val info = netease.downloadInfo(song.id, level)
                 val lyrics = if (saveLyrics) runCatching { netease.lyrics(song.id) }.getOrNull() else null
@@ -1255,11 +1390,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (now - lastReport < 350L && (total <= 0L || written < total)) return@download
                     lastReport = now
                     val fraction = if (total > 0L) (written.toFloat() / total).coerceIn(0f, 1f) else 0f
-                    val current = _neteaseDownloads.value[song.id] ?: return@download
-                    _neteaseDownloads.value = _neteaseDownloads.value + (
-                        song.id to current.copy(progress = fraction, bytes = written, totalBytes = total)
-                        )
-                    app.downloadNotifier.progress(song.title, written, total)
+                    _neteaseDownloads.update { map ->
+                        val current = map[song.id] ?: return@update map
+                        map + (song.id to current.copy(progress = fraction, bytes = written, totalBytes = total, paused = false))
+                    }
+                    app.downloadNotifier.progress(song.id, song.title, written, total)
                 }
                 app.downloadRecords.add(
                     com.olbyine.music.data.DownloadRecord(
@@ -1280,10 +1415,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ),
                 )
                 _downloadRecords.value = app.downloadRecords.all()
-                val current = _neteaseDownloads.value[song.id] ?: NeteaseDownloadState(song.id, song.title, level)
-                _neteaseDownloads.value = _neteaseDownloads.value + (
-                    song.id to current.copy(progress = 1f, done = true, fileName = result.fileName, bytes = result.bytes)
-                    )
+                _neteaseDownloads.update { map ->
+                    val current = map[song.id] ?: NeteaseDownloadState(song.id, song.title, level)
+                    map + (song.id to current.copy(progress = 1f, done = true, fileName = result.fileName, bytes = result.bytes))
+                }
                 val summary = buildString {
                     append(com.olbyine.music.data.NeteaseClient.qualityBadge(result.level))
                     if (result.tagged) append(" · 已写入标签")
@@ -1291,19 +1426,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (result.coverUri != null) append(" · 封面已单独保存")
                     if (result.lyricsSaved) append(" · 含歌词")
                 }
-                app.downloadNotifier.done(song.title, summary)
+                app.downloadNotifier.done(song.id, song.title, summary)
                 message.value = "已下载「${song.title}」· $summary · ${result.folder}"
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                val current = _neteaseDownloads.value[song.id] ?: NeteaseDownloadState(song.id, song.title, level)
-                _neteaseDownloads.value = _neteaseDownloads.value + (
-                    song.id to current.copy(failed = true)
-                    )
+                _neteaseDownloads.update { map ->
+                    val current = map[song.id] ?: NeteaseDownloadState(song.id, song.title, level)
+                    map + (song.id to current.copy(failed = true))
+                }
                 val reason = error.message ?: "下载失败"
-                app.downloadNotifier.failed(song.title, reason)
+                app.downloadNotifier.failed(song.id, song.title, reason)
                 message.value = reason
+            } finally {
+                downloadJobs.remove(song.id)
             }
         }
+        downloadJobs[song.id] = job
     }
 
     fun searchKuwo(query: String) {
@@ -1413,8 +1551,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun refreshLxFavorites() {
+        _lxFavorites.value = runCatching { app.lxPlaylists.favoriteIds() }.getOrDefault(emptySet())
+    }
+
+    private val kuwoCoverCache = HashMap<Long, String?>()
+
+    init {
+        viewModelScope.launch {
+            app.lxPlaylists.revision.drop(1).collect {                refreshLxFavorites()
+                loadLxPlaylists()
+            }
+        }
+    }
+
+    suspend fun kuwoCover(songId: Long, title: String, artist: String): String? {
+        if (songId <= 0L) return null
+        kuwoCoverCache[songId]?.let { return it.ifBlank { null } }
+        val url = runCatching { app.kuwo.coverFor(songId, title, artist) }.getOrNull()
+        kuwoCoverCache[songId] = url.orEmpty()
+        return url
+    }
+
+    fun toggleLxFavorite(song: com.olbyine.music.data.KuwoSong) {
+        if (song.id <= 0L) return
+        viewModelScope.launch {
+            val enriched = if (song.source == "kw" && song.coverUrl.isNullOrBlank()) {
+                val url = kuwoCover(song.id, song.title, song.artist)
+                if (url.isNullOrBlank()) song else song.copy(coverUrl = url)
+            } else {
+                song
+            }
+            val added = runCatching { app.lxPlaylists.toggleFavorite(enriched) }.getOrNull() ?: return@launch
+            message.value = if (added) "已加入「我的收藏」" else "已从「我的收藏」移除"
+        }
+    }
+
     fun loadLxPlaylists() {
-        _kuwo.value = _kuwo.value.copy(mine = app.lxPlaylists.all().sortedByDescending { it.createdAt })
+        runCatching { app.lxPlaylists.ensureFavorites() }
+        val playlists = app.lxPlaylists.all().sortedWith(
+            compareByDescending<com.olbyine.music.data.LxPlaylist> { it.id == com.olbyine.music.data.LxPlaylistStore.FAVORITES_ID }
+                .thenByDescending { it.createdAt },
+        )
+        _kuwo.value = _kuwo.value.copy(mine = playlists)
+        refreshLxFavorites()
     }
 
     fun openLxMinePage() {
@@ -1429,9 +1609,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openLxPlaylist(id: String) {
         val playlist = app.lxPlaylists.find(id) ?: return
         _kuwo.value = _kuwo.value.copy(collection = playlist.toCollection(), collectionId = "lx:$id")
+        backfillLxCovers(id)
+    }
+
+    private fun backfillLxCovers(id: String) {
+        val playlist = app.lxPlaylists.find(id) ?: return
+        val missing = playlist.songs.count { it.coverUrl.isNullOrBlank() }
+        if (missing == 0 || missing > 40) return
+        viewModelScope.launch {
+            var changed = false
+            val patched = playlist.songs.map { song ->
+                if (!song.isMatched || song.source != "kw" || !song.coverUrl.isNullOrBlank()) return@map song
+                kotlinx.coroutines.delay(120L)
+                val url = kuwoCover(song.id, song.title, song.artist)
+                if (url.isNullOrBlank()) song else {
+                    changed = true
+                    song.copy(coverUrl = url)
+                }
+            }
+            if (!changed) return@launch
+            val covers = patched.filter { it.isMatched && !it.coverUrl.isNullOrBlank() }.associate { it.mediaId to it.coverUrl }
+            val current = app.lxPlaylists.find(id) ?: return@launch
+            app.lxPlaylists.add(current.copy(songs = current.songs.map { song ->
+                if (song.coverUrl.isNullOrBlank()) song.copy(coverUrl = covers[song.mediaId]) else song
+            }))
+            loadLxPlaylists()
+            if (_kuwo.value.collectionId == "lx:$id") {
+                app.lxPlaylists.find(id)?.let { fresh -> _kuwo.value = _kuwo.value.copy(collection = fresh.toCollection()) }
+            }
+        }
     }
 
     fun deleteLxPlaylist(id: String) {
+        if (id == com.olbyine.music.data.LxPlaylistStore.FAVORITES_ID) {
+            message.value = "「我的收藏」不能删除"
+            return
+        }
         app.lxPlaylists.remove(id)
         loadLxPlaylists()
         if (_kuwo.value.collectionId == "lx:$id") {
@@ -1469,27 +1682,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 播放页「加入歌单」对洛雪曲目走这里：把 Track 还原成 KuwoSong 再入库。 */
     fun addTrackToLxPlaylist(playlistId: String, track: Track) {
-        val songId = track.id.removePrefix("kw:").toLongOrNull() ?: return
-        val song = app.kuwo.song(songId) ?: com.olbyine.music.data.KuwoSong(
+        val identity = com.olbyine.music.data.LxTrackRouting.favoriteId(track.id, track.uri) ?: return
+        val songId = if (identity < 0L) -identity else identity
+        val song = app.lxPlaylists.all().asSequence().flatMap { it.songs.asSequence() }.firstOrNull { it.mediaId == track.id }
+            ?: (if (identity > 0L) app.kuwo.song(songId) else null) ?: com.olbyine.music.data.KuwoSong(
             id = songId,
             title = track.title,
             artist = track.artist,
             album = track.album,
             durationMs = track.durationMs,
             coverUrl = track.artworkUrl,
+            source = if (identity < 0L) "wy" else "kw",
         )
         addSongsToLxPlaylist(playlistId, listOf(song))
     }
 
     fun createLxPlaylistWithTrack(name: String, track: Track) {
-        val songId = track.id.removePrefix("kw:").toLongOrNull() ?: return
-        val song = app.kuwo.song(songId) ?: com.olbyine.music.data.KuwoSong(
+        val identity = com.olbyine.music.data.LxTrackRouting.favoriteId(track.id, track.uri) ?: return
+        val songId = if (identity < 0L) -identity else identity
+        val song = app.lxPlaylists.all().asSequence().flatMap { it.songs.asSequence() }.firstOrNull { it.mediaId == track.id }
+            ?: (if (identity > 0L) app.kuwo.song(songId) else null) ?: com.olbyine.music.data.KuwoSong(
             id = songId,
             title = track.title,
             artist = track.artist,
             album = track.album,
             durationMs = track.durationMs,
             coverUrl = track.artworkUrl,
+            source = if (identity < 0L) "wy" else "kw",
         )
         createLxPlaylistWithSongs(name, listOf(song))
     }
@@ -1500,6 +1719,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loadLxPlaylists()
         val name = app.lxPlaylists.find(id)?.name.orEmpty()
         message.value = if (added == 0) "这些歌已经在「$name」里了" else "已添加 $added 首到「$name」"
+    }
+
+    fun removeSongFromLxPlaylistAt(id: String, index: Int) {
+        val removed = app.lxPlaylists.removeSongAt(id, index)
+        val playlist = app.lxPlaylists.find(id)
+        loadLxPlaylists()
+        if (playlist != null && _kuwo.value.collectionId == "lx:$id") {
+            _kuwo.value = _kuwo.value.copy(collection = playlist.toCollection())
+        }
+        message.value = if (removed != null) "已从歌单移除「${removed.title}」" else "移除失败"
     }
 
     fun removeSongFromLxPlaylist(id: String, songId: Long) {
@@ -1530,22 +1759,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val parsed = com.olbyine.music.data.LxPlaylistParser.parse(text, fallbackName)
                 var total = 0
                 var imported = 0
+                var matched = 0
                 parsed.forEach { playlist ->
-                    val songs = ArrayList<com.olbyine.music.data.KuwoSong>()
                     val entries = playlist.entries
-                    var index = 0
-                    while (index < entries.size) {
-                        val chunk = entries.subList(index, minOf(index + 3, entries.size))
-                        val resolved = kotlinx.coroutines.coroutineScope {
-                            chunk.map { entry ->
-                                async { runCatching { app.kuwo.resolveEntry(entry) }.getOrNull() }
-                            }.awaitAll()
-                        }
-                        songs += resolved.filterNotNull()
-                        index += chunk.size
-                        _kuwo.value = _kuwo.value.copy(
-                            importing = "正在匹配曲目 $index/${entries.size}",
-                        )
+                    val songs = app.kuwo.matchEntries(entries) { completed, count ->
+                        _kuwo.update { it.copy(importing = "正在匹配曲目 $completed/$count") }
                     }
                     if (songs.isNotEmpty()) {
                         app.lxPlaylists.add(
@@ -1562,13 +1780,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         imported++
                     }
                     total += songs.size
+                    matched += songs.count { it.isMatched }
                 }
                 loadLxPlaylists()
                 _kuwo.value = _kuwo.value.copy(importing = null)
                 message.value = if (imported == 0) {
                     "没有可播放的曲目（非酷我音源需要在酷我搜到同名歌曲）"
                 } else {
-                    "已导入 $imported 个歌单，共 $total 首"
+                    "已导入 $imported 个歌单，共 $total 首 · 已匹配 $matched 首 · 待匹配 ${total - matched} 首"
                 }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
@@ -1578,16 +1797,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun retryLxMatches(id: String) {
+        if (_kuwo.value.importing != null) return
+        val playlist = app.lxPlaylists.find(id) ?: return
+        val pending = playlist.songs.filter { !it.isMatched && it.original != null }
+        if (pending.isEmpty()) return
+        _kuwo.update { it.copy(importing = "正在重新匹配 0/${pending.size}") }
+        viewModelScope.launch {
+            try {
+                val results = app.kuwo.matchEntries(pending.mapNotNull { it.original }) { completed, count ->
+                    _kuwo.update { it.copy(importing = "正在重新匹配 $completed/$count") }
+                }
+                val current = app.lxPlaylists.find(id) ?: return@launch
+                app.lxPlaylists.add(current.copy(songs = com.olbyine.music.data.LxPlaylistUpdates.applyMatches(current.songs, pending, results)))
+                loadLxPlaylists()
+                if (_kuwo.value.collectionId == "lx:$id") {
+                    app.lxPlaylists.find(id)?.let { fresh -> _kuwo.update { it.copy(collection = fresh.toCollection()) } }
+                }
+                val matched = results.count { it.isMatched }
+                message.value = "本次匹配 $matched 首 · 仍待匹配 ${results.size - matched} 首"
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                message.value = "重新匹配失败，原曲目已保留"
+            } finally {
+                _kuwo.update { it.copy(importing = null) }
+            }
+        }
+    }
+
     fun playKuwo(songs: List<com.olbyine.music.data.KuwoSong>, index: Int, shuffle: Boolean = false) {
         if (songs.isEmpty()) return
-        val queue = songs.map { it.toTrack() }
-        onlineTracks.value = onlineTracks.value + queue.associateBy(Track::id)
-        val start = index.coerceIn(0, queue.lastIndex)
-        if (!shuffle && openPlayerIfCurrent(queue[start].id)) return
-        if (needsListenTogetherGuard()) {
-            askLeaveListenTogether { playKuwo(songs, index, shuffle) }
+        val selected = index.coerceIn(0, songs.lastIndex)
+        if (!shuffle && !songs[selected].isMatched) {
+            message.value = "这首歌尚未匹配，点击「重新匹配」重试"
             return
         }
+        val playable = songs.filter { it.isMatched }
+        if (playable.isEmpty()) {
+            message.value = "暂无已匹配曲目，请先重新匹配"
+            return
+        }
+        val queue = playable.map { it.toTrack() }
+        onlineTracks.value = onlineTracks.value + queue.associateBy(Track::id)
+        val start = songs.take(selected).count { it.isMatched }.coerceIn(0, queue.lastIndex)
+        if (!shuffle && openPlayerIfCurrent(queue[start])) return
         if (shuffle && !uiState.value.playback.shuffleEnabled) playback.toggleShuffle()
         val key = _kuwo.value.collectionId
         setPlayOrigin(
@@ -1604,10 +1857,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             },
         )
         playback.playQueue(queue, if (shuffle) queue.indices.random() else start)
-        navigateTo(AppDestination.NOW_PLAYING)
+        openPlayerForPlayback()
     }
 
-    fun setKuwoQuality(value: String) = settingsRepository.setKuwoQuality(value)
+    fun setKuwoQualityWifi(value: String) = settingsRepository.setKuwoQualityWifi(value)
+
+    fun setKuwoQualityMobile(value: String) = settingsRepository.setKuwoQualityMobile(value)
 
     fun setAutoUpdateCheck(value: Boolean) {
         settingsRepository.setAutoUpdateCheck(value)
@@ -1635,9 +1890,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun switchNeteaseQuality(value: String) {
-        settingsRepository.setNeteaseQuality(value)
+        if (com.olbyine.music.data.NetworkState.onCellular()) settingsRepository.setNeteaseQualityMobile(value)
+        else settingsRepository.setNeteaseQualityWifi(value)
         if (uiState.value.currentTrack?.id?.startsWith("ncm:") == true) playback.reloadCurrent(value)
         message.value = "已切换为${com.olbyine.music.data.NeteaseClient.QUALITIES.firstOrNull { it.first == value }?.second ?: value}"
+    }
+
+    fun switchKuwoQuality(value: String) {
+        if (com.olbyine.music.data.NetworkState.onCellular()) settingsRepository.setKuwoQualityMobile(value)
+        else settingsRepository.setKuwoQualityWifi(value)
+        if (uiState.value.currentTrack?.id?.startsWith("kw:") == true) playback.reloadCurrent(value)
+        message.value = "洛雪音质已切换为" + (com.olbyine.music.data.KuwoClient.QUALITIES.firstOrNull { it.first == value }?.second ?: value)
     }
 
     fun setOutputMode(mode: OutputMode) {
@@ -1647,7 +1910,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setUsbVolume(value: Int) = com.olbyine.music.playback.usb.UsbAudioDriver.setVolume(value)
 
-    fun retryUsbDriver() = com.olbyine.music.playback.usb.UsbAudioDriver.attach()
+    fun retryUsbDriver() = com.olbyine.music.playback.usb.UsbAudioDriver.retry()
 
     val appleMusicSettings: StateFlow<AppleMusicSettings> = app.appleMusic.settings
 
@@ -1667,19 +1930,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private data class MotionQuery(val title: String, val artist: String, val album: String, val durationMs: Long)
 
+    private data class MotionNow(val mediaId: String?, val title: String, val artist: String, val album: String, val durationMs: Long)
+
     @OptIn(ExperimentalCoroutinesApi::class)
     val motionArtwork: StateFlow<MotionArtwork?> = combine(
         library.tracks,
-        playback.state.map { it.currentMediaId }.distinctUntilChanged(),
+        playback.state
+            .map { state ->
+                // 切歌瞬间播放器里的时长可能还是上一首的，拿去匹配会把对的结果筛掉，所以这里不用（曲库里的歌仍用曲库时长）
+                MotionNow(state.currentMediaId, state.currentTitle.orEmpty(), state.currentArtist.orEmpty(), state.currentAlbum.orEmpty(), 0L)
+            }
+            .distinctUntilChanged(),
         _externalLyrics,
         settingsRepository.settings,
-    ) { tracks, currentId, external, settings ->
+    ) { tracks, now, external, settings ->
         if (!settings.motionCover && !settings.motionBackground) return@combine null
         if (external.visible) {
             external.nowPlaying?.let { MotionQuery(it.title, it.artist, it.album, it.durationMs) }
         } else {
-            tracks.firstOrNull { it.id == currentId }?.let {
-                MotionQuery(it.title, it.artist.takeUnless { a -> a == "未知艺术家" }.orEmpty(), it.album.takeUnless { a -> a == "未知专辑" }.orEmpty(), it.durationMs)
+            val fromLibrary = tracks.firstOrNull { it.id == now.mediaId }
+            when {
+                fromLibrary != null -> MotionQuery(
+                    fromLibrary.title,
+                    fromLibrary.artist.takeUnless { a -> a == "未知艺术家" }.orEmpty(),
+                    fromLibrary.album.takeUnless { a -> a == "未知专辑" }.orEmpty(),
+                    fromLibrary.durationMs,
+                )
+                now.title.isNotBlank() -> MotionQuery(
+                    now.title,
+                    now.artist.takeUnless { a -> a == "未知艺术家" }.orEmpty(),
+                    now.album.takeUnless { a -> a == "未知专辑" }.orEmpty(),
+                    now.durationMs,
+                )
+                else -> null
             }
         }
     }
@@ -2215,53 +2498,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (show && destination.value != AppDestination.NOW_PLAYING) navigateTo(AppDestination.NOW_PLAYING)
     }
 
-    data class ListenTogetherGuard(val summary: String?, val pending: (() -> Unit)? = null)
 
-    private val _listenGuard = MutableStateFlow<ListenTogetherGuard?>(null)
-    val listenGuard: StateFlow<ListenTogetherGuard?> = _listenGuard
-
-    fun dismissListenGuard() {
-        _listenGuard.value = null
-    }
-
-    fun confirmListenGuard() {
-        val pending = _listenGuard.value?.pending
-        _listenGuard.value = null
-        leaveListenTogether()
-        pending?.invoke()
-    }
-
-    private fun inListenTogether(): Boolean =
-        listenJob?.isActive == true && _listenTogether.value.room != null
-
-    private fun needsListenTogetherGuard(): Boolean = inListenTogether()
-
-    private fun askLeaveListenTogether(pending: () -> Unit) {
-        val partner = _listenTogether.value.room?.users
-            ?.firstOrNull { it.userId != netease.account.value?.userId }
-            ?.nickname
-        _listenGuard.value = ListenTogetherGuard(
-            summary = if (partner.isNullOrBlank()) {
-                "您现在正在网易云一起听。如果继续播放，将退出一起听。"
-            } else {
-                "您现在正在和 $partner 一起听。如果继续播放，将退出一起听。"
-            },
-            pending = pending,
-        )
-    }
-
-    private fun openPlayerIfCurrent(trackId: String): Boolean {
-        if (trackId.isBlank() || uiState.value.currentTrack?.id != trackId) return false
-        navigateTo(AppDestination.NOW_PLAYING)
+    private fun openPlayerIfCurrent(track: Track): Boolean {
+        if (listenTogether.state.value.room != null) return false
+        val current = playback.state.value
+        if (!com.olbyine.music.data.LxTrackRouting.sameRoute(track.id, track.uri, current.currentMediaId, current.currentUri)) return false
+        if (settingsRepository.settings.value.openPlayerOnPlay) navigateTo(AppDestination.NOW_PLAYING)
         return true
     }
 
+    private fun openPlayerForPlayback() {
+        if (settingsRepository.settings.value.openPlayerOnPlay) navigateTo(AppDestination.NOW_PLAYING)
+    }
+
+    fun setOpenPlayerOnPlay(value: Boolean) = settingsRepository.setOpenPlayerOnPlay(value)
+
     fun playTrack(track: Track) {
-        if (openPlayerIfCurrent(track.id)) return
-        if (needsListenTogetherGuard()) {
-            askLeaveListenTogether { playTrackUnchecked(track) }
-            return
+        if (listenTogether.state.value.room != null) {
+            val visible = uiState.value.visibleTracks.ifEmpty { uiState.value.tracks }.toList()
+            val queue = visible.takeIf { items -> items.any { it.id == track.id && it.uri == track.uri } } ?: listOf(track)
+            val index = queue.indexOfFirst { it.id == track.id && it.uri == track.uri }
+            val origin = _playOrigin.value
+            if (listenTogether.requestPlayback(track) { playTracksUnchecked(queue, index, origin) }) return
         }
+        if (openPlayerIfCurrent(track)) return
         playTrackUnchecked(track)
     }
 
@@ -2269,18 +2529,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val queue = uiState.value.visibleTracks.ifEmpty { uiState.value.tracks }
         val index = queue.indexOfFirst { it.id == track.id }.takeIf { it >= 0 } ?: 0
         playback.playQueue(queue, index)
-        navigateTo(AppDestination.NOW_PLAYING)
+        openPlayerForPlayback()
     }
 
     fun playTracks(tracks: List<Track>, index: Int, origin: PlayOrigin? = null) {
         if (tracks.isEmpty() || index !in tracks.indices) return
-        if (openPlayerIfCurrent(tracks[index].id)) return
-        if (needsListenTogetherGuard()) {
-            val snapshot = tracks
-            val at = index
-            askLeaveListenTogether { playTracksUnchecked(snapshot, at, origin) }
-            return
-        }
+        val snapshot = tracks.toList()
+        if (listenTogether.requestPlayback(snapshot[index]) { playTracksUnchecked(snapshot, index, origin) }) return
+        if (openPlayerIfCurrent(tracks[index])) return
         playTracksUnchecked(tracks, index, origin)
     }
 
@@ -2290,7 +2546,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             setPlayOrigin(origin)
         }
         playback.playQueue(tracks, index)
-        navigateTo(AppDestination.NOW_PLAYING)
+        openPlayerForPlayback()
     }
 
     fun togglePlayPause() = playback.togglePlayPause()
@@ -2300,13 +2556,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removeQueueIndex(index: Int) = playback.removeQueueIndex(index)
     fun moveQueueItem(from: Int, to: Int) = playback.moveQueueItem(from, to)
 
+    /** 队列面板拖动排序：位置按「播放顺序」计（随机模式下只改随机顺序）。 */
+    fun moveQueueInPlayOrder(from: Int, to: Int) = playback.moveInPlayOrder(from, to)
+
     fun playNext(tracks: List<Track>) {
+        if (listenTogether.state.value.room != null && tracks.firstOrNull()?.let { selected -> listenTogether.requestPlayback(selected) { playNext(tracks) } } == true) return
         onlineTracks.value = onlineTracks.value + tracks.filter(Track::isOnline).associateBy(Track::id)
         playback.insertNext(tracks)
         showMessage(if (tracks.size == 1) "将在下一首播放" else "${tracks.size} 首将在接下来播放")
     }
 
     fun enqueue(tracks: List<Track>) {
+        if (listenTogether.state.value.room != null && tracks.firstOrNull()?.let { selected -> listenTogether.requestPlayback(selected) { enqueue(tracks) } } == true) return
         onlineTracks.value = onlineTracks.value + tracks.filter(Track::isOnline).associateBy(Track::id)
         playback.enqueue(tracks)
         showMessage(if (tracks.size == 1) "已加入播放列表" else "已加入 ${tracks.size} 首")
@@ -2330,13 +2591,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             importing.value = true
             library.loaded.first { it }
             val existingTrackIds = library.tracks.value.mapTo(mutableSetOf()) { it.id }
-            val report = library.importAudio(uris, importOptions())
+            val app = getApplication<Application>()
+            val names = uris.associateWith { displayNameOf(it) }
+            val ncm = uris.filter { names[it].orEmpty().endsWith(".ncm", ignoreCase = true) }
+            val plain = uris.filterNot { names[it].orEmpty().endsWith(".ncm", ignoreCase = true) }
+            val converted = mutableListOf<Uri>()
+            var failed = 0
+            ncm.forEachIndexed { index, uri ->
+                message.value = "正在转换 NCM ${index + 1}/${ncm.size}"
+                val produced = withContext(Dispatchers.IO) { convertNcm(app, uri) }
+                if (produced == null) failed += 1 else converted += produced
+            }
+            val report = library.importAudio(plain + converted, importOptions())
             importing.value = false
-            message.value = report.message + report.errors.firstOrNull()?.let { "：$it" }.orEmpty()
+            message.value = when {
+                ncm.isEmpty() -> report.message + report.errors.firstOrNull()?.let { "：$it" }.orEmpty()
+                failed > 0 -> "已转换 ${converted.size} 首 NCM（$failed 首失败）· ${report.message}"
+                else -> "已转换 ${converted.size} 首 NCM 到 Download/Olbyine · ${report.message}"
+            }
             viewModelScope.launch { enqueueAutomaticLyrics(existingTrackIds) }
             completeMetadata(report.importedIds)
         }
     }
+
+    private fun displayNameOf(uri: Uri): String = runCatching {
+        getApplication<Application>().contentResolver
+            .query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+    }.getOrNull().orEmpty()
 
     fun importFolder(uri: Uri?) {
         if (uri == null || importing.value) return
@@ -2884,16 +3166,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         onlineTracks.value = onlineTracks.value + tracks.associateBy(Track::id)
-        if (!shuffle && openPlayerIfCurrent(tracks.getOrNull(index)?.id.orEmpty())) return
-        if (needsListenTogetherGuard()) {
-            askLeaveListenTogether { playNavidrome(songs, index, shuffle, origin) }
-            return
-        }
+        if (!shuffle && tracks.getOrNull(index)?.let { openPlayerIfCurrent(it) } == true) return
         if (shuffle) playback.setPlayMode(true, playback.state.value.repeatMode)
         playback.playQueue(tracks, if (shuffle) tracks.indices.random() else index)
     }
 
     fun toggleFavorite(track: Track) {
+        val lxFavoriteId = com.olbyine.music.data.LxTrackRouting.favoriteId(track.id, track.uri)
+        if (lxFavoriteId != null) {
+            val source = if (lxFavoriteId < 0L) "wy" else "kw"
+            val songId = if (lxFavoriteId < 0L) -lxFavoriteId else lxFavoriteId
+            val known = _kuwo.value.results.firstOrNull { it.mediaId == track.id }
+                ?: _kuwo.value.collection?.songs?.firstOrNull { it.mediaId == track.id }
+                ?: _kuwo.value.mine.asSequence().flatMap { it.songs.asSequence() }.firstOrNull { it.mediaId == track.id }
+            val song = known ?: com.olbyine.music.data.KuwoSong(
+                id = songId,
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                durationMs = track.durationMs,
+                coverUrl = track.artworkUrl ?: track.coverPath,
+                albumId = 0L,
+                source = source,
+            )
+            toggleLxFavorite(song)
+            return
+        }
         if (track.id.startsWith("nd:")) {
             val flipped = track.copy(favorite = !track.favorite)
             onlineTracks.value = onlineTracks.value + (track.id to flipped)
@@ -2905,6 +3203,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
+        if (track.id.startsWith("sc:")) {
+            track.id.removePrefix("sc:").toLongOrNull()?.let { id -> toggleSoundCloudLike(id) }
+            return
+        }
         if (track.isOnline) {
             track.id.removePrefix("ncm:").toLongOrNull()?.let { id -> toggleNeteaseLike(id) }
             return
@@ -2913,14 +3215,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val netease get() = app.netease
-    private val _netease = MutableStateFlow(NeteaseUiState(account = app.netease.account.value))
-    val neteaseState: StateFlow<NeteaseUiState> = _netease
     private var neteaseJob: Job? = null
     private var loginJob: Job? = null
 
     init {
         viewModelScope.launch {
             netease.account.collect { account -> _netease.value = _netease.value.copy(account = account) }
+        }
+        viewModelScope.launch {
+            netease.liked.collect { liked -> _netease.value = _netease.value.copy(liked = liked) }
         }
         if (netease.signedIn) viewModelScope.launch {
             runCatching { netease.refreshAccount() }
@@ -3028,6 +3331,156 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pausePlayback() = playback.pause()
 
+    private fun convertNcm(app: Application, source: Uri): Uri? {
+        val resolver = app.contentResolver
+        val temp = File(app.cacheDir, "ncm-${UUID.randomUUID()}.tmp")
+        val display = runCatching {
+            resolver.query(source, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull().orEmpty()
+        return try {
+            val result = temp.outputStream().use { out ->
+                resolver.openInputStream(source)?.use { input -> com.olbyine.music.data.NcmDecoder.decode(input, out) }
+                    ?: return null
+            }
+            val extension = if (result.format == "mp3") "mp3" else "flac"
+            val mime = if (extension == "mp3") "audio/mpeg" else "audio/flac"
+            com.olbyine.music.data.AudioTagWriter.write(
+                temp,
+                extension,
+                com.olbyine.music.data.AudioTags(
+                    title = result.title,
+                    artist = result.artist,
+                    album = result.album,
+                    albumArtist = result.albumArtist,
+                    trackNumber = result.trackNumber,
+                    year = result.year,
+                    cover = result.cover,
+                ),
+            )
+            val baseName = buildString {
+                val title = result.title.trim()
+                val artist = result.artist.trim()
+                if (title.isNotEmpty()) {
+                    append(title)
+                    if (artist.isNotEmpty()) append(" - ").append(artist)
+                } else {
+                    append(display.removeSuffix(".ncm").ifBlank { "Olbyine" })
+                }
+            }.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(120).ifBlank { "Olbyine" }
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, "$baseName.$extension")
+                put(android.provider.MediaStore.Downloads.MIME_TYPE, mime)
+                put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "Download/Olbyine")
+                put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val expectedBytes = temp.length()
+            val target = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+            val written = runCatching {
+                resolver.openOutputStream(target)?.use { out -> temp.inputStream().use { it.copyTo(out, 128 * 1024) } } ?: 0L
+            }.getOrDefault(0L)
+            values.clear()
+            values.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(target, values, null, null)
+            if (written <= 0L || written != expectedBytes) {
+                runCatching { resolver.delete(target, null, null) }
+                null
+            } else {
+                target
+            }
+        } catch (error: Throwable) {
+            null
+        } finally {
+            temp.delete()
+        }
+    }
+
+    data class SleepTimerUiState(
+        val open: Boolean = false,
+        val remainingMs: Long = 0L,
+        val minutes: Int = 0,
+        val customSeconds: Long = 0L,
+        val endOfTrack: Boolean = false,
+    ) {
+        val active: Boolean get() = remainingMs > 0L || endOfTrack
+    }
+
+    private val _sleepTimer = MutableStateFlow(SleepTimerUiState())
+    val sleepTimer: StateFlow<SleepTimerUiState> = _sleepTimer
+    private var sleepJob: Job? = null
+
+    fun openSleepTimer() {
+        _sleepTimer.value = _sleepTimer.value.copy(open = true)
+    }
+
+    fun closeSleepTimer() {
+        _sleepTimer.value = _sleepTimer.value.copy(open = false)
+    }
+
+    fun setSleepTimer(minutes: Int) = setSleepTimer(minutes * 60L)
+
+    fun setSleepTimer(totalSeconds: Long) {
+        val seconds = totalSeconds.coerceAtLeast(1L)
+        sleepJob?.cancel()
+        val total = seconds * 1000L
+        val endsAt = System.currentTimeMillis() + total
+        val preset = if (seconds % 60L == 0L) (seconds / 60L).toInt() else 0
+        _sleepTimer.value = SleepTimerUiState(
+            open = true,
+            remainingMs = total,
+            minutes = preset.takeIf { it in listOf(15, 30, 45, 60, 90) } ?: 0,
+            customSeconds = if (preset == 0) seconds else 0L,
+        )
+        sleepJob = viewModelScope.launch {
+            while (true) {
+                val left = endsAt - System.currentTimeMillis()
+                if (left <= 0L) break
+                _sleepTimer.value = _sleepTimer.value.copy(remainingMs = left)
+                delay(1000L)
+            }
+            _sleepTimer.value = SleepTimerUiState()
+            playback.pause()
+            message.value = "定时关闭：已暂停播放"
+        }
+        message.value = "将在 ${sleepLabel(seconds)} 后暂停播放"
+    }
+
+    private fun sleepLabel(seconds: Long): String {
+        val h = seconds / 3600L
+        val m = seconds % 3600L / 60L
+        val s = seconds % 60L
+        return buildList {
+            if (h > 0L) add("$h 小时")
+            if (m > 0L) add("$m 分钟")
+            if (s > 0L) add("$s 秒")
+        }.joinToString(" ")
+    }
+
+    fun setSleepTimerEndOfTrack() {
+        sleepJob?.cancel()
+        val startId = uiState.value.currentTrack?.id
+        _sleepTimer.value = SleepTimerUiState(open = true, endOfTrack = true)
+        message.value = "本曲结束后暂停播放"
+        sleepJob = viewModelScope.launch {
+            playback.state.map { it.currentMediaId }.distinctUntilChanged().collect { mediaId ->
+                if (mediaId != null && mediaId != startId) {
+                    playback.pause()
+                    _sleepTimer.value = SleepTimerUiState()
+                    message.value = "定时关闭：本曲已结束，已暂停播放"
+                    sleepJob?.cancel()
+                }
+            }
+        }
+    }
+
+    fun clearSleepTimer() {
+        sleepJob?.cancel()
+        sleepJob = null
+        _sleepTimer.value = SleepTimerUiState()
+        message.value = "已关闭定时关闭"
+    }
+
     fun addNeteaseSongToPlaylist(playlist: com.olbyine.music.data.NeteasePlaylistSummary, songId: Long) {
         viewModelScope.launch {
             try {
@@ -3093,51 +3546,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         openPlayer: Boolean,
         guardCurrent: Boolean,
     ) {
+
         val state = _netease.value
         val online = settingsRepository.settings.value.neteaseOnline
         val local = library.tracks.value.associateBy(Track::id)
-        val chosen = songs.getOrNull(index)
-        val queue = songs.mapNotNull { song ->
+        val chosen = songs.getOrNull(index) ?: return
+        val lx = lxCanPlayNetease()
+        fun route(song: com.olbyine.music.data.NeteaseSong): Track? =
             state.localMatches[song.id]?.let(local::get)
                 ?: song.takeIf { online && !it.unavailable }?.toTrack()
+                ?: song.takeIf { lx }?.lxTrack()
+        val selectedRoute = route(chosen)
+        if (selectedRoute == null) {
+            message.value = "这首歌曲暂时无法播放"
+            return
         }
+        val queue = songs.mapNotNull(::route)
         if (queue.isEmpty()) {
             message.value = if (online) "这些歌曲都无法播放" else "在线播放已关闭，本地曲库里也没有这些歌曲"
             return
         }
-        onlineTracks.value = onlineTracks.value + queue.filter(Track::isOnline).associateBy(Track::id)
-        val start = chosen?.let { song ->
-            queue.indexOfFirst { it.id == (state.localMatches[song.id] ?: com.olbyine.music.data.NeteaseSong.trackId(song.id)) }
-        }?.takeIf { it >= 0 } ?: 0
-        if (guardCurrent && !shuffle && openPlayerIfCurrent(queue[start].id)) return
-        if (shuffle && !uiState.value.playback.shuffleEnabled) playback.toggleShuffle()
-        _activeCollection.value = source
-        setPlayOrigin(
-            source?.let { key ->
-                val parts = key.split(":")
-                if (parts.size >= 3) {
-                    val open = _netease.value.openPlaylist
-                    PlayOrigin(
-                        kind = parts[0] + ":" + parts[1],
-                        id = parts[2],
-                        title = open?.name.orEmpty(),
-                        cover = open?.coverUrl,
-                    )
-                } else null
-            },
-        )
-        activeQueueIds = if (source == null) emptySet() else queue.map(Track::id).toSet()
-        activeSongByTrack = if (source == null) emptyMap() else songs.mapNotNull { song ->
-            (state.localMatches[song.id] ?: com.olbyine.music.data.NeteaseSong.trackId(song.id)).let { it to song.id }
-        }.toMap()
-        activeCollectionAt = System.currentTimeMillis()
-        persistActiveCollection()
-        playback.playQueue(queue, if (shuffle) queue.indices.random() else start)
-        if (startMs > 1_000L) viewModelScope.launch {
-            delay(700)
-            playback.seekTo(startMs)
+        val start = queue.indexOfFirst { it.id == selectedRoute.id }.takeIf { it >= 0 } ?: return
+        fun playResolved() {
+            onlineTracks.value = onlineTracks.value + queue.filter(Track::isOnline).associateBy(Track::id)
+            if (guardCurrent && !shuffle && openPlayerIfCurrent(queue[start])) return
+            if (shuffle && !uiState.value.playback.shuffleEnabled) playback.toggleShuffle()
+            _activeCollection.value = source
+            setPlayOrigin(
+                source?.let { key ->
+                    val parts = key.split(":")
+                    if (parts.size >= 3) {
+                        val open = _netease.value.openPlaylist
+                        PlayOrigin(
+                            kind = parts[0] + ":" + parts[1],
+                            id = parts[2],
+                            title = open?.name.orEmpty(),
+                            cover = open?.coverUrl,
+                        )
+                    } else null
+                },
+            )
+            activeQueueIds = if (source == null) emptySet() else queue.map(Track::id).toSet()
+            activeSongByTrack = if (source == null) emptyMap() else songs.mapNotNull { song ->
+                (state.localMatches[song.id] ?: com.olbyine.music.data.NeteaseSong.trackId(song.id)).let { it to song.id }
+            }.toMap()
+            activeCollectionAt = System.currentTimeMillis()
+            persistActiveCollection()
+            playback.playQueue(queue, if (shuffle) queue.indices.random() else start)
+            if (startMs > 1_000L) viewModelScope.launch {
+                delay(700)
+                playback.seekTo(startMs)
+            }
+            if (openPlayer) openPlayerForPlayback()
         }
-        if (openPlayer) navigateTo(AppDestination.NOW_PLAYING)
+        val push = queue[start].takeIf { com.olbyine.music.data.ListenTogetherProtocol.isNeteaseStream(it.id, it.uri) }
+            ?: chosen.takeIf { !it.unavailable }?.toTrack()
+        if (listenTogether.requestPlayback(push ?: queue[start], ::playResolved)) return
+        playResolved()
     }
 
     fun resumeNeteaseCollection(key: String, songs: List<com.olbyine.music.data.NeteaseSong>) {
@@ -3163,13 +3628,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _soundCloudLiked = MutableStateFlow<Set<Long>>(emptySet())
+    val soundCloudLiked: StateFlow<Set<Long>> = _soundCloudLiked
+    private var soundCloudLikedLoaded = false
+
+    fun loadSoundCloudLiked() {
+        if (soundCloudLikedLoaded || !app.soundCloud.signedIn) return
+        soundCloudLikedLoaded = true
+        viewModelScope.launch {
+            runCatching { app.soundCloud.likedIds() }
+                .onSuccess { _soundCloudLiked.value = it }
+                .onFailure { soundCloudLikedLoaded = false }
+        }
+    }
+
+    fun toggleSoundCloudLike(id: Long) {
+        if (!app.soundCloud.signedIn) {
+            message.value = "请先登录 SoundCloud"
+            return
+        }
+        val liked = id in _soundCloudLiked.value
+        _soundCloudLiked.value = if (liked) _soundCloudLiked.value - id else _soundCloudLiked.value + id
+        viewModelScope.launch {
+            try {
+                app.soundCloud.setLiked(id, !liked)
+                message.value = if (liked) "已取消 SoundCloud 喜欢" else "已添加到 SoundCloud 喜欢"
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                _soundCloudLiked.value = if (liked) _soundCloudLiked.value + id else _soundCloudLiked.value - id
+                message.value = error.message ?: "操作失败"
+            }
+        }
+    }
+
     fun playNeteaseSong(id: Long, startMs: Long = 0L) {
         viewModelScope.launch {
             try {
                 val songs = netease.songDetails(listOf(id))
                 if (songs.isEmpty()) error("找不到这首歌")
                 playNeteaseSongs(songs, 0)
-                if (startMs > 1_000) {
+                if (startMs > 1_000 && listenTogether.state.value.room == null) {
                     delay(600)
                     playback.seekTo(startMs)
                 }
@@ -3189,7 +3687,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             is com.olbyine.music.data.NeteaseTarget.Album -> openNeteasePlaylist(
                 com.olbyine.music.data.NeteasePlaylistSummary(target.id, "专辑", null, 0, "", liked = false, own = false, kind = com.olbyine.music.data.NeteaseCollectionKind.ALBUM),
             )
-            is com.olbyine.music.data.NeteaseTarget.ListenTogether -> joinListenTogether(target.roomId, target.inviterId)
             else -> Unit
         }
     }
@@ -3222,482 +3719,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val neteaseIdCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
-    data class ListenTogetherUiState(
-        val room: com.olbyine.music.data.NeteaseListenRoom? = null,
-        val busy: Boolean = false,
-        val message: String? = null,
-        val startedAt: Long = 0L,
-        val summary: ListenTogetherSummary? = null,
-    )
-
-    data class ListenTogetherSummary(
-        val songs: Int,
-        val minutes: Long,
-        val messages: List<com.olbyine.music.data.ListenTogetherIm.Chat>,
-        val selfLeft: Boolean = false,
-    )
-
-    private val listenSessionSongs = java.util.Collections.synchronizedSet(LinkedHashSet<Long>())
-
-    fun dismissListenSummary() {
-        _listenTogether.value = _listenTogether.value.copy(summary = null)
-    }
-
-    private val _listenTogether = MutableStateFlow(ListenTogetherUiState())
-    val listenTogether: StateFlow<ListenTogetherUiState> = _listenTogether
-    private var listenJob: Job? = null
-
-    fun refreshListenTogether() {
-        if (!netease.signedIn || listenJob?.isActive == true) return
-        viewModelScope.launch {
-            val room = runCatching { netease.listenStatus() }.getOrNull()
-            if (room != null && room.roomId.isNotBlank()) startListenLoop(room)
-        }
-    }
-
-    fun createListenTogether() {
-        if (_listenTogether.value.busy) return
-        _listenTogether.value = ListenTogetherUiState(busy = true)
-        viewModelScope.launch {
-            try {
-                startListenLoop(netease.listenCreate())
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                _listenTogether.value = ListenTogetherUiState(message = error.message ?: "无法创建房间")
-            }
-        }
-    }
-
-    fun joinListenTogether(link: String) {
-        val extracted = com.olbyine.music.data.NeteaseLinks.extractUrl(link)
-        val target = com.olbyine.music.data.NeteaseLinks.resolve(extracted.let { if (it.startsWith("http")) it else "https://$it" })
-        if (target !is com.olbyine.music.data.NeteaseTarget.ListenTogether) {
-            _listenTogether.value = _listenTogether.value.copy(message = "没有识别到一起听邀请链接")
-            return
-        }
-        joinListenTogether(target.roomId, target.inviterId)
-    }
-
-    fun joinListenTogether(roomId: String, inviterId: Long) {
-        if (_listenTogether.value.busy) return
-        _listenTogether.value = ListenTogetherUiState(busy = true)
-        viewModelScope.launch {
-            try {
-                val joined = netease.listenAccept(roomId, inviterId)
-                val freshest = runCatching { netease.listenStatus() }.getOrNull()?.takeIf { it.roomId == roomId }
-                startListenLoop(freshest ?: joined)
-                message.value = "已加入一起听"
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                _listenTogether.value = ListenTogetherUiState(message = error.message ?: "无法加入房间")
-            }
-        }
-    }
-
-    fun leaveListenTogether() {
-        val room = _listenTogether.value.room
-        val state = _listenTogether.value
-        val summary = if (room != null) {
-            ListenTogetherSummary(
-                songs = listenSessionSongs.size,
-                minutes = ((System.currentTimeMillis() - (state.startedAt.takeIf { it > 0L } ?: System.currentTimeMillis())) / 60_000L).coerceAtLeast(1L),
-                messages = com.olbyine.music.data.ListenTogetherIm.messages.value,
-                selfLeft = true,
-            )
-        } else {
-            null
-        }
-        com.olbyine.music.data.ListenTogetherIm.disconnect()
-        listenJob?.cancel()
-        listenJob = null
-        _listenTogether.value = ListenTogetherUiState(summary = summary)
-        if (room != null) viewModelScope.launch { netease.listenEnd(room.roomId) }
-    }
-
-    private fun ncmIdOf(mediaId: String?): Long =
-        mediaId?.takeIf { it.startsWith("ncm:") }?.removePrefix("ncm:")?.toLongOrNull() ?: 0L
-
-    private fun listenQueueIds(): List<Long> =
-        uiState.value.queue.mapNotNull { track -> ncmIdOf(track.id).takeIf { it > 0L } }
-
-    private fun startListenLoop(room: com.olbyine.music.data.NeteaseListenRoom) {
-        listenJob?.cancel()
-        listenSessionSongs.clear()
-        _listenTogether.value = ListenTogetherUiState(room = room, startedAt = room.startedAt.takeIf { it > 0L } ?: System.currentTimeMillis())
-        listenJob = viewModelScope.launch {
-            val sessionStart = room.startedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
-            val sessionSongs = listenSessionSongs
-            var pushSeq = 0
-            var pushVersion = 0
-            var pushedInFlight = false
-            var pushedAt = 0L
-            var synced = false
-            var deferPushUntil = 0L
-            var lastImRetry = 0L
-            var localHoldUntil = 0L
-            var lastPushPlaying: Boolean? = null
-            var lastPushSongId = 0L
-            var remotePlayingMirror: Boolean? = null
-            var roomCursor: Long = 0L
-            var reportedSong = 0L
-            var reportedPlaying: Boolean? = null
-            var reportedPosition = 0L
-            var reportedIds: List<Long> = emptyList()
-            var roomIds: List<Long> = emptyList()
-            var quietUntil = 0L
-            var remoteAppliedAt = 0L
-            var lastBeat = 0L
-            var lastRemoteProgress: Long? = null
-            var lastRemotePlaying: Boolean? = null
-            var tick = 0
-            val details = HashMap<Long, com.olbyine.music.data.NeteaseSong>()
-            val pendingRemote = java.util.concurrent.atomic.AtomicReference<com.olbyine.music.data.NeteaseClient.NeteaseListenSync?>(null)
-            val lastAppliedSeq = java.util.concurrent.atomic.AtomicLong(0L)
-            launch {
-                com.olbyine.music.data.ListenTogetherIm.commands.collect { command ->
-                    val merged = runCatching { netease.mergeListenCommand(command) }.getOrNull()
-                    if (merged != null && merged.seq > lastAppliedSeq.get()) {
-                        val queued = pendingRemote.get()
-                        if (queued == null || merged.seq >= queued.seq) pendingRemote.set(merged)
-                    }
-                }
-            }
-            val roomEnded = java.util.concurrent.atomic.AtomicBoolean(false)
-            val brokenListenRoom = java.util.concurrent.atomic.AtomicBoolean(false)
-            val peerLeftEvent = java.util.concurrent.atomic.AtomicBoolean(false)
-            val remoteListenCount = java.util.concurrent.atomic.AtomicInteger(-1)
-            val meForEvents = netease.account.value?.userId ?: 0L
-            launch {
-                com.olbyine.music.data.ListenTogetherIm.events.collect { event ->
-                    when (event.type) {
-                        20_009 -> {
-                            if (meForEvents != 0L && event.unopenedUserIds.contains(meForEvents)) brokenListenRoom.set(true)
-                        }
-                        20_010 -> {
-                            if (event.listenCount > 0) remoteListenCount.set(event.listenCount)
-                            else if (event.roomId.isNotBlank()) peerLeftEvent.set(true)
-                        }
-                        else -> Unit
-                    }
-                }
-            }
-            launch {
-                val chatRoom = room.chatRoomId?.takeIf { it.isNotBlank() }
-                    ?: runCatching { netease.listenStatus() }.getOrNull()?.takeIf { it.roomId == room.roomId }?.chatRoomId
-                if (chatRoom.isNullOrBlank()) return@launch
-                val im = runCatching { netease.listenImAccount() }.getOrNull() ?: return@launch
-                val me = netease.account.value
-                com.olbyine.music.data.ListenTogetherIm.connect(im, chatRoom, room.roomId, me)
-            }
-            suspend fun songsOf(ids: List<Long>): List<com.olbyine.music.data.NeteaseSong> {
-                val missing = ids.filterNot(details::containsKey)
-                if (missing.isNotEmpty()) {
-                    runCatching { netease.songDetails(missing) }.getOrNull()?.forEach { details[it.id] = it }
-                }
-                return ids.mapNotNull { details[it] }
-            }
-            while (true) {
-                val current = _listenTogether.value.room ?: break
-                val state = playback.state.value
-                val now = android.os.SystemClock.elapsedRealtime()
-                val songId = ncmIdOf(state.currentMediaId)
-                val position = state.estimatedPosition()
-                val playing = state.isPlaying
-                if (songId != 0L) sessionSongs.add(songId)
-                val localHold = now < localHoldUntil
-                pendingRemote.getAndSet(null)?.let { remotePush ->
-                    if (remotePush.seq > lastAppliedSeq.get()) {
-                        lastAppliedSeq.set(remotePush.seq)
-                        remoteAppliedAt = now
-                        quietUntil = now + 3_000L
-                        val target = remotePush.songId?.takeIf { it != 0L }
-                        val cursor = target ?: (remotePush.roomSongId?.takeIf { it != 0L })
-                        val remotePaused = remotePush.playing == false
-                        val switchingTrack = cursor != null && cursor != songId && (roomIds.contains(cursor) || roomIds.isEmpty())
-                        if (remotePaused && playing && !switchingTrack) {
-                            playback.pause()
-                            reportedPlaying = false
-                            quietUntil = now + 1_500
-                        }
-                        if (switchingTrack && cursor != null) {
-                            val songs = songsOf(if (roomIds.contains(cursor)) roomIds else listOf(cursor))
-                            if (songs.isNotEmpty()) {
-                                val index = songs.indexOfFirst { it.id == cursor }.coerceAtLeast(0)
-                                playNeteaseQueue(
-                                    songs, index, shuffle = false, source = null,
-                                    startMs = if (songs[index].id == cursor) remotePush.progress ?: 0L else 0L,
-                                    openPlayer = false, guardCurrent = false,
-                                )
-                                reportedIds = listenQueueIds()
-                                reportedSong = cursor
-                                playback.play()
-                                reportedPlaying = true
-                                localHoldUntil = now + 2_000L
-                                reportedPosition = remotePush.progress ?: 0L
-                                quietUntil = now + 2_000
-                            }
-                        } else if (!localHold && target != null && target == songId && remotePush.progress != null &&
-                            kotlin.math.abs((remotePush.progress) - position) > 2_500L
-                        ) {
-                            playback.seekTo(remotePush.progress)
-                            reportedPosition = remotePush.progress
-                            quietUntil = now + 1_500
-                        }
-                        if (localHold) Unit else if (remotePush.playing == false && playing) {
-                            playback.pause()
-                            reportedPlaying = false
-                            reportedPosition = remotePush.progress ?: position
-                            quietUntil = now + 1_500
-                        } else if (!localHold && remotePush.playing == true && !playing && (cursor == null || cursor == songId)) {
-                            playback.play()
-                            reportedPlaying = true
-                            quietUntil = now + 1_500
-                        }
-                    }
-                }
-                if (tick % 2 == 0) {
-                    val remote = runCatching { netease.listenSync(current.roomId) }.getOrNull()
-                    if (remote != null) {
-                        val remoteIds = remote.ids
-                        val cursor = remote.roomSongId?.takeIf { it > 0L } ?: remote.songId?.takeIf { it > 0L }
-                        val listDiffers = remoteIds.isNotEmpty() && remoteIds != roomIds
-                        if (!synced) {
-                            synced = true
-                            roomIds = remoteIds
-                            if (remoteIds != listenQueueIds() && cursor != null) {
-                                val songs = songsOf(remoteIds)
-                                val index = songs.indexOfFirst { it.id == cursor }.coerceAtLeast(0)
-                                if (songs.isNotEmpty()) {
-                                    playNeteaseQueue(
-                                        songs, index, shuffle = false, source = null,
-                                        startMs = if (songs[index].id == songId) position else remote.progress ?: 0L,
-                                        openPlayer = false, guardCurrent = false,
-                                    )
-                                }
-                            }
-                            reportedIds = listenQueueIds().ifEmpty { remoteIds }
-                            reportedSong = cursor ?: songId
-                            reportedPlaying = playback.state.value.isPlaying
-                            reportedPosition = playback.state.value.estimatedPosition()
-                            if (remote.seq > 0L) {
-                                if (remote.fromMe) netease.markListenSeq(remote.seq) else {
-                                    lastAppliedSeq.set(remote.seq - 1)
-                                }
-                            }
-                            quietUntil = now + 2_000
-                            deferPushUntil = now + 1_500
-                        } else if (listDiffers) {
-                            val wasPlaying = playing
-                            roomIds = remoteIds
-                            if (remoteIds != listenQueueIds()) {
-                                val songs = songsOf(remoteIds)
-                                if (songs.isNotEmpty()) {
-                                    val focus = cursor ?: songId
-                                    val index = songs.indexOfFirst { it.id == focus }.coerceAtLeast(0)
-                                    playNeteaseQueue(
-                                        songs, index, shuffle = false, source = null,
-                                        startMs = if (songs[index].id == songId) position else 0L,
-                                        openPlayer = false, guardCurrent = false,
-                                    )
-                                    if (!wasPlaying) playback.pause()
-                                    reportedIds = listenQueueIds().ifEmpty { remoteIds }
-                                    reportedSong = songs[index].id
-                                    reportedPlaying = playback.state.value.isPlaying
-                                    reportedPosition = playback.state.value.estimatedPosition()
-                                    deferPushUntil = now + 2_000
-                                    quietUntil = now + 2_500
-                                }
-                            } else {
-                                reportedIds = remoteIds
-                            }
-                        }
-                        if (remote.seq > 0L && remote.seq > lastAppliedSeq.get()) {
-                            if (remote.fromMe) {
-                                lastAppliedSeq.set(remote.seq)
-                            } else {
-                                val queued = pendingRemote.get()
-                                if (queued == null || remote.seq > queued.seq) pendingRemote.set(remote)
-                            }
-                        }
-                        if (remote.progress != null) lastRemoteProgress = remote.progress
-                        if (remote.playing != null) {
-                            lastRemotePlaying = remote.playing
-                            remotePlayingMirror = remote.playing
-                        }
-                        if (cursor != null && cursor > 0L) roomCursor = cursor
-                    }
-                }
-                val songChanged = songId != 0L && songId != reportedSong
-                var playToggled = songId != 0L && playing != reportedPlaying
-                val adoptedRemoteSong = songChanged && songId == roomCursor
-                val remoteAppliedRecently = remoteAppliedAt > 0L && now - remoteAppliedAt < 6_000L
-                val remoteEcho = playToggled && (remoteAppliedRecently || (remotePlayingMirror != null && playing == remotePlayingMirror))
-                if (remoteEcho) {
-                    reportedPlaying = playing
-                    reportedPosition = position
-                    lastRemotePlaying = playing
-                    remotePlayingMirror = playing
-                    playToggled = false
-                }
-                val pausedSongSwitch = songChanged && !playing && !adoptedRemoteSong
-                val pendingLocal = (songChanged || playToggled) && !adoptedRemoteSong && !remoteEcho
-                if ((now > quietUntil || (pendingLocal && !remoteAppliedRecently)) && synced && now > deferPushUntil) {
-                    var pushed = false
-                    val mine = listenQueueIds()
-                    val listChanged = mine.isNotEmpty() && mine != reportedIds
-                    if (listChanged || songChanged) {
-                        runCatching { netease.listenSyncList(current.roomId, mine, ++pushVersion, songId, position, netease.account.value?.userId ?: 0L) }
-                        reportedIds = mine
-                        if (roomIds.isEmpty()) roomIds = mine
-                        roomIds = mine
-                        pushed = true
-                    }
-                    if (pendingLocal) {
-                        localHoldUntil = now + 3_000L
-                        val nextSeq = ++pushSeq
-                        val previousSong = reportedSong
-                        reportedSong = songId
-                        reportedPlaying = playing
-                        reportedPosition = position
-                        if (songChanged) {
-                            roomCursor = songId
-                            runCatching { netease.listenCommand(current.roomId, "GOTO", 0L, true, previousSong, songId, nextSeq) }
-                            if (pausedSongSwitch) {
-                                playback.play()
-                                reportedPlaying = true
-                                localHoldUntil = now + 2_000L
-                            }
-                        } else {
-                            runCatching { netease.listenCommand(current.roomId, if (playing) "PLAY" else "PAUSE", position, playing, songId, songId, nextSeq) }
-                        }
-                        pushedInFlight = true
-                        pushedAt = now
-                        remotePlayingMirror = null
-                        lastPushPlaying = reportedPlaying
-                        lastPushSongId = songId
-                        quietUntil = now + 1_500
-                        pushed = true
-                    } else if (songId != 0L && playing && kotlin.math.abs(position - (reportedPosition + 3_000L)) > 8_000L) {
-                        runCatching { netease.listenCommand(current.roomId, "SEEK", position, true, songId, songId, ++pushSeq) }
-                        reportedPosition = position
-                        pushed = true
-                    }
-                    if (pushed) quietUntil = now + 2_500
-                }
-                if (pushedInFlight && now - pushedAt > 3_500L) {
-                    pushedInFlight = false
-                    val expectedPlaying = lastPushPlaying
-                    val expectedSong = lastPushSongId
-                    val remoteNow = runCatching { netease.listenSync(current.roomId) }.getOrNull()
-                    if (remoteNow != null) {
-                        val matchesIntent = remoteNow.fromMe &&
-                            (expectedPlaying == null || remoteNow.playing == expectedPlaying) &&
-                            (expectedSong == 0L || remoteNow.songId == expectedSong)
-                        if (matchesIntent) {
-                            netease.markListenSeq(remoteNow.seq)
-                        } else {
-                            val target = if (expectedSong != 0L) expectedSong else songId
-                            val wantPlay = expectedPlaying ?: playing
-                            runCatching {
-                                if (target != songId || (remoteNow.songId ?: 0L) != target) {
-                                    netease.listenCommand(current.roomId, "GOTO", 0L, wantPlay, songId, target, ++pushSeq)
-                                } else {
-                                    netease.listenCommand(current.roomId, if (wantPlay) "PLAY" else "PAUSE", position, wantPlay, target, target, ++pushSeq)
-                                }
-                            }
-                            quietUntil = now + 2_000
-                        }
-                    }
-                }
-                if (songId != 0L && now - lastBeat > 25_000L) {
-                    runCatching { netease.listenHeartbeat(current.roomId, songId, playing, position) }
-                    lastBeat = now
-                }
-                if (!com.olbyine.music.data.ListenTogetherIm.connected.value && now - lastImRetry > 15_000L) {
-                    lastImRetry = now
-                    launch {
-                        val chatRoom = current.chatRoomId?.takeIf { it.isNotBlank() }
-                            ?: runCatching { netease.listenStatus() }.getOrNull()?.takeIf { it.roomId == current.roomId }?.chatRoomId
-                        if (!chatRoom.isNullOrBlank()) {
-                            val im = runCatching { netease.listenImAccount() }.getOrNull()
-                            if (im != null) {
-                                com.olbyine.music.data.ListenTogetherIm.disconnect()
-                                com.olbyine.music.data.ListenTogetherIm.connect(im, chatRoom, current.roomId, netease.account.value)
-                            }
-                        }
-                    }
-                }
-                if (brokenListenRoom.getAndSet(false)) {
-                    message.value = "一起听房间状态不同步，正在重新加入"
-                }
-                if (peerLeftEvent.getAndSet(false)) {
-                    val summary = ListenTogetherSummary(
-                        songs = listenSessionSongs.size,
-                        minutes = ((System.currentTimeMillis() - sessionStart) / 60_000L).coerceAtLeast(1L),
-                        messages = com.olbyine.music.data.ListenTogetherIm.messages.value,
-                    )
-                    com.olbyine.music.data.ListenTogetherIm.disconnect()
-                    _listenTogether.value = ListenTogetherUiState(summary = summary)
-                    listenJob = null
-                    runCatching { netease.listenEnd(current.roomId) }
-                    break
-                }
-                if (tick % 4 == 0) {
-                    val meId = netease.account.value?.userId ?: 0L
-                    var statusFailed = false
-                    val statusRoom = try {
-                        netease.listenStatus()
-                    } catch (error: Throwable) {
-                        if (error is CancellationException) throw error
-                        statusFailed = true
-                        null
-                    }
-                    val fresh = statusRoom?.takeIf { it.roomId == current.roomId } ?: try {
-                        netease.listenCheck(current.roomId)
-                    } catch (error: Throwable) {
-                        if (error is CancellationException) throw error
-                        statusFailed = true
-                        null
-                    }
-                    if (!statusFailed && statusRoom == null && runCatching { netease.signedIn }.getOrDefault(false)) {
-                        val summary = ListenTogetherSummary(
-                            songs = listenSessionSongs.size,
-                            minutes = ((System.currentTimeMillis() - sessionStart) / 60_000L).coerceAtLeast(1L),
-                            messages = com.olbyine.music.data.ListenTogetherIm.messages.value,
-                        )
-                        com.olbyine.music.data.ListenTogetherIm.disconnect()
-                        _listenTogether.value = ListenTogetherUiState(summary = summary)
-                        listenJob = null
-                        break
-                    }
-                    if (fresh != null) {
-                        val othersBefore = _listenTogether.value.room?.users?.count { it.userId != meId } ?: 0
-                        val othersNow = fresh.users.count { it.userId != meId }
-                        if (othersBefore > 0 && othersNow == 0) {
-                            message.value = "对方离开了房间"
-                            val summary = ListenTogetherSummary(
-                                songs = listenSessionSongs.size,
-                                minutes = ((System.currentTimeMillis() - sessionStart) / 60_000L).coerceAtLeast(1L),
-                                messages = com.olbyine.music.data.ListenTogetherIm.messages.value,
-                            )
-                            com.olbyine.music.data.ListenTogetherIm.disconnect()
-                            _listenTogether.value = ListenTogetherUiState(summary = summary)
-                            listenJob = null
-                            runCatching { netease.listenEnd(current.roomId) }
-                            break
-                        }
-                        if (fresh.users.isNotEmpty() && fresh.users != current.users) {
-                            val joined = fresh.users.filter { user -> current.users.none { it.userId == user.userId } && user.userId != meId }
-                            _listenTogether.value = _listenTogether.value.copy(room = current.copy(users = fresh.users))
-                            joined.firstOrNull()?.let { message.value = "${it.nickname} 加入了一起听" }
-                        }
-                    }
-                }
-                tick++
-                delay(1_000)
-            }
-        }
-    }
 
     fun saveNeteasePlaylistLocally() {
         val state = _netease.value
@@ -4161,6 +4182,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun queueTrack(id: String, meta: com.olbyine.music.playback.QueueMeta?): Track {
+        val title = meta?.title?.takeIf(String::isNotBlank) ?: id.substringAfterLast(':')
+        val artwork = meta?.artwork
+        return Track(
+            id = id,
+            uri = meta?.uri.orEmpty(),
+            title = title,
+            artist = meta?.artist?.takeIf(String::isNotBlank) ?: "未知艺术家",
+            album = meta?.album?.takeIf(String::isNotBlank) ?: "未知专辑",
+            durationMs = meta?.durationMs ?: 0L,
+            displayName = title,
+            mimeType = null,
+            sizeBytes = 0L,
+            coverPath = artwork?.takeIf { it.startsWith("file://") }?.let { Uri.parse(it).path },
+            lyrics = null,
+            wordLyrics = null,
+            translationLyrics = null,
+            romanLyrics = null,
+            lyricsSource = null,
+            lyricsFormat = null,
+            lyricsConfidence = null,
+            lyricsInstrumental = false,
+            lyricsLookupAt = 0L,
+            lyricsLookupStatus = null,
+            favorite = false,
+            addedAt = 0L,
+            artworkUrl = artwork?.takeIf { it.startsWith("http") },
+        )
+    }
+
     private fun playerTrack(id: String, player: PlaybackState): Track? {
         val title = player.currentTitle?.takeIf(String::isNotBlank) ?: return null
         val artwork = player.currentArtwork
@@ -4191,17 +4242,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun sortTracks(tracks: List<Track>, sort: LibrarySortMode): List<Track> = when (sort) {
-        LibrarySortMode.TITLE -> tracks.sortedWith(compareBy<Track> { SortKeys.of(it.title) }.thenBy { it.id })
-        LibrarySortMode.ARTIST -> tracks.sortedWith(compareBy<Track> { SortKeys.of(it.artist) }.thenBy { SortKeys.of(it.title) })
-        LibrarySortMode.ALBUM -> tracks.sortedWith(compareBy<Track> { SortKeys.of(it.album) }.then(AlbumOrder))
-        LibrarySortMode.RECENT -> tracks.sortedWith(compareByDescending<Track> { it.addedAt }.thenBy { it.id })
-        LibrarySortMode.PLAYS -> tracks.sortedWith(
-            compareByDescending<Track> { it.playCount }.thenByDescending { it.lastPlayedAt }.thenBy { SortKeys.of(it.title) },
-        )
-        LibrarySortMode.TRACK_NUMBER -> tracks.sortedWith(
-            compareBy<Track> { SortKeys.of(it.albumOwner) }.thenBy { SortKeys.of(it.album) }.then(AlbumOrder),
-        )
+    private fun sortTracks(tracks: List<Track>, sort: LibrarySortMode, descending: Boolean = sort.defaultDescending): List<Track> {
+        val comparator: Comparator<Track> = when (sort) {
+            LibrarySortMode.TITLE -> compareBy<Track> { SortKeys.of(it.title) }.thenBy { it.id }
+            LibrarySortMode.ARTIST -> compareBy<Track> { SortKeys.of(it.artist) }.thenBy { SortKeys.of(it.title) }
+            LibrarySortMode.ALBUM -> compareBy<Track> { SortKeys.of(it.album) }.then(AlbumOrder)
+            LibrarySortMode.RECENT -> compareBy<Track> { it.addedAt }.thenBy { it.id }
+            LibrarySortMode.PLAYS -> compareBy<Track> { it.playCount }.thenBy { it.lastPlayedAt }.thenBy { SortKeys.of(it.title) }
+            LibrarySortMode.TRACK_NUMBER -> compareBy<Track> { SortKeys.of(it.albumOwner) }.thenBy { SortKeys.of(it.album) }.then(AlbumOrder)
+        }
+        return tracks.sortedWith(if (descending) comparator.reversed() else comparator)
     }
 
     private fun buildAlbums(tracks: List<Track>): List<com.olbyine.music.data.Album> =
@@ -4253,6 +4303,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val sort: LibrarySortMode,
         val folder: String?,
         val playlist: String?,
+        val desc: Boolean,
+    )
+
+    private data class SortSelection(
+        val sort: LibrarySortMode,
+        val folder: String?,
+        val playlist: String?,
+        val desc: Boolean,
     )
 
     private data class ArtworkRequest(
@@ -4288,6 +4346,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     const val KEY_ACTIVE_SONG_MAP = "active_song_map"
         const val KEY_VIEW_MODE = "view_mode"
         const val KEY_SORT_MODE = "sort_mode"
+        const val KEY_SORT_DESC = "sort_desc"
         const val NOT_FOUND_RETRY_MS = 6 * 60 * 60_000L
         const val UPSTREAM_RETRY_MS = 30 * 60_000L
         const val AUTOMATIC_LYRICS_START_DELAY_MS = 2_000L

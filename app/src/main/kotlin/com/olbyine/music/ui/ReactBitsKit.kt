@@ -22,6 +22,13 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,12 +36,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Album
@@ -44,6 +54,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -56,6 +67,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,7 +86,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
@@ -96,10 +107,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -165,35 +178,26 @@ internal fun PulseHeart(
     val sparks = playerFx(PlayerFx.HEART_BURST)
     var shownLiked by remember { mutableStateOf(liked) }
     var shownCount by remember { mutableLongStateOf(count ?: 0L) }
+    var confirming by remember { mutableStateOf(false) }
     val clock = remember { Animatable(1f) }
     val burst = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(liked, count) {
-        if (liked == shownLiked) {
-            shownCount = count ?: 0L
-            return@LaunchedEffect
-        }
-        if (reduce) {
-            shownLiked = liked
-            shownCount = count ?: 0L
-            return@LaunchedEffect
-        }
-        var swapped = false
-        clock.snapTo(0f)
-        clock.animateTo(1f, tween(PULSE_MS, easing = LinearEasing)) {
-            if (!swapped && value >= PULSE_OUT) {
-                swapped = true
-                shownLiked = liked
-                shownCount = count ?: 0L
-                if (liked && sparks) scope.launch {
-                    burst.snapTo(0f)
-                    burst.animateTo(1f, tween(640, easing = LinearEasing))
-                }
+        shownCount = count ?: 0L
+        if (liked == shownLiked) return@LaunchedEffect
+        shownLiked = liked
+        if (reduce) return@LaunchedEffect
+        if (liked && sparks) {
+            scope.launch {
+                burst.snapTo(0f)
+                burst.animateTo(1f, tween(640, easing = LinearEasing))
             }
         }
-        if (!swapped) {
-            shownLiked = liked
-            shownCount = count ?: 0L
+        try {
+            clock.snapTo(0f)
+            clock.animateTo(1f, tween(PULSE_MS, easing = LinearEasing))
+        } finally {
+            clock.snapTo(1f)
         }
     }
     val tint by animateColorAsState(if (shownLiked) likedColor else idleColor, tween(160), label = "pulse-heart")
@@ -216,14 +220,14 @@ internal fun PulseHeart(
                 onLongClick = onLongPress?.let { long -> { haptics.heavy(HapticArea.PLAYBACK); long() } },
             ) {
                 haptics.click(HapticArea.PLAYBACK)
-                onToggle()
+                if (liked) confirming = true else onToggle()
             },
         contentAlignment = Alignment.Center,
     ) {
         Row(
             Modifier
                 .graphicsLayer {
-                    val s = 1f - PULSE_BEAT / 100f * pulseSwell(clock.value)
+                    val s = (1f - PULSE_BEAT / 100f * pulseSwell(clock.value)).coerceAtLeast(.97f)
                     scaleX = s
                     scaleY = s
                 }
@@ -234,9 +238,10 @@ internal fun PulseHeart(
             Box(
                 Modifier
                     .size(iconSize)
+                    .semantics { contentDescription = if (shownLiked) "已收藏" else "收藏" }
                     .drawBehind { drawHeartBurst(burst.value, likedColor) }
                     .graphicsLayer {
-                        val k = 1f - (1f - PULSE_DOT) * pulseSwell(clock.value)
+                        val k = (1f - (1f - PULSE_DOT) * pulseSwell(clock.value)).coerceAtLeast(.9f)
                         scaleX = k
                         scaleY = k
                     },
@@ -254,6 +259,15 @@ internal fun PulseHeart(
                 )
             }
         }
+    }
+    if (confirming) {
+        ConfirmDialog(
+            title = "取消收藏？",
+            message = "取消后不再计入收藏，之后可以随时重新收藏。",
+            confirmLabel = "取消收藏",
+            onConfirm = { onToggle() },
+            onDismiss = { confirming = false },
+        )
     }
 }
 
@@ -276,7 +290,10 @@ internal fun SongCopyMenu(
     title: String,
     artist: String,
     album: String,
+    albumId: Long = 0,
+    coverUrl: String? = null,
 ) {
+    val push = LocalNcmPush.current
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val context = androidx.compose.ui.platform.LocalContext.current
     fun copy(label: String, value: String) {
@@ -291,8 +308,13 @@ internal fun SongCopyMenu(
         GlassMenuItem("复制歌曲名", { onDismiss(); copy("歌曲名", title) }, icon = Icons.Rounded.ContentCopy)
         GlassMenuItem("复制艺人名", { onDismiss(); copy("艺人名", artist) }, icon = Icons.Rounded.Person)
         GlassMenuItem("复制专辑名", { onDismiss(); copy("专辑名", album) }, icon = Icons.Rounded.Album)
+        if (albumId > 0 && push != null) {
+            GlassMenuItem("专辑鉴赏", { onDismiss(); push(NcmRoute.AlbumShowcase(albumId, album, coverUrl)) }, icon = Icons.Rounded.ViewInAr)
+        }
     }
 }
+
+private class HeartMenuAction(val id: String, val label: String, val icon: ImageVector, val run: () -> Unit)
 
 @Composable
 internal fun HeartWithMenu(
@@ -313,11 +335,64 @@ internal fun HeartWithMenu(
     onOpenArtistId: ((Long?, String) -> Unit)? = null,
     onOpenAlbum: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
 ) {
     val actions = LocalTrackActions.current
     var open by remember { mutableStateOf(false) }
     var choosingArtist by remember { mutableStateOf<List<Pair<Long, String>>?>(null) }
-    Box(modifier) {
+    var hoveredId by remember { mutableStateOf<String?>(null) }
+    val itemRects = remember { mutableStateMapOf<String, Rect>() }
+    val haptics = rememberHaptics()
+    val heartCoords = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+    val menuActions = remember(actions, showQueueActions, onDownload, onShare, onOpenArtist, onOpenAlbum, artistChoices, onOpenArtistId) {
+        if (actions == null || !showQueueActions) emptyList() else buildList {
+            SongSelectionHook.start?.let { startSelect ->
+                add(HeartMenuAction("select", "多选", Icons.Rounded.DoneAll) { startSelect() })
+            }
+            add(HeartMenuAction("playlist", "收藏到歌单", Icons.AutoMirrored.Rounded.PlaylistAdd) { track()?.let(actions.addToPlaylist) })
+            add(HeartMenuAction("next", "下一首播放", Icons.AutoMirrored.Rounded.PlaylistPlay) { track()?.let(actions.playNext) })
+            add(HeartMenuAction("queue", "加入播放列表", Icons.AutoMirrored.Rounded.QueueMusic) { track()?.let(actions.enqueue) })
+            onDownload?.let { download -> add(HeartMenuAction("download", "下载", Icons.Rounded.FileDownload) { download() }) }
+            onShare?.let { share -> add(HeartMenuAction("share", "分享", Icons.Rounded.Share) { share() }) }
+            onOpenArtist?.let { openArtist ->
+                add(HeartMenuAction("artist", "打开歌手页", Icons.Rounded.Mic) {
+                    val choices = artistChoices?.invoke().orEmpty().filter { it.first > 0L && it.second.isNotBlank() }
+                    if (choices.size > 1 && onOpenArtistId != null) choosingArtist = choices else openArtist()
+                })
+            }
+            onOpenAlbum?.let { album -> add(HeartMenuAction("album", "打开专辑页", Icons.Rounded.Album) { album() }) }
+        }
+    }
+    val dragModifier = if (menuActions.isEmpty()) Modifier else Modifier
+        .onGloballyPositioned { heartCoords[0] = it }
+        .pointerInput(menuActions) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    if (!open) continue
+                    val change = event.changes.firstOrNull() ?: continue
+                    val attached = heartCoords[0]?.takeIf { it.isAttached }
+                    val root = attached?.localToRoot(change.position) ?: change.position
+                    if (change.pressed) {
+                        val hit = menuActions.firstOrNull { itemRects[it.id]?.contains(root) == true }?.id
+                        if (hit != hoveredId) {
+                            hoveredId = hit
+                            if (hit != null) haptics.tick(HapticArea.MENUS)
+                        }
+                    } else {
+                        val picked = menuActions.firstOrNull { it.id == hoveredId }
+                        hoveredId = null
+                        if (picked != null) {
+                            open = false
+                            event.changes.forEach { it.consume() }
+                            haptics.click(HapticArea.MENUS)
+                            picked.run()
+                        }
+                    }
+                }
+            }
+        }
+    Box(modifier.then(dragModifier)) {
         PulseHeart(
             liked, onToggle, Modifier, count, likedColor, idleColor, pill, textColor, iconSize, minSize,
             onLongPress = if (actions != null) ({
@@ -329,20 +404,27 @@ internal fun HeartWithMenu(
             }) else null,
         )
         if (actions != null && showQueueActions) {
-            OlbyineDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                SongSelectionHook.start?.let { startSelect ->
-                    GlassMenuItem("多选", { open = false; startSelect() }, icon = Icons.Rounded.DoneAll)
-                }
-                GlassMenuItem("收藏到歌单", { open = false; track()?.let(actions.addToPlaylist) }, icon = Icons.AutoMirrored.Rounded.PlaylistAdd)
-                GlassMenuItem("下一首播放", { open = false; track()?.let(actions.playNext) }, icon = Icons.AutoMirrored.Rounded.PlaylistPlay)
-                GlassMenuItem("加入播放列表", { open = false; track()?.let(actions.enqueue) }, icon = Icons.AutoMirrored.Rounded.QueueMusic)
-                if (onDownload != null) GlassMenuItem("下载", { open = false; onDownload() }, icon = Icons.Rounded.FileDownload)
-                if (onOpenArtist != null) GlassMenuItem("打开歌手页", {
+            OlbyineDropdownMenu(
+                expanded = open,
+                onDismissRequest = {
                     open = false
-                    val choices = artistChoices?.invoke().orEmpty().filter { it.first > 0L && it.second.isNotBlank() }
-                    if (choices.size > 1 && onOpenArtistId != null) choosingArtist = choices else onOpenArtist()
-                }, icon = Icons.Rounded.Mic)
-                if (onOpenAlbum != null) GlassMenuItem("打开专辑页", { open = false; onOpenAlbum() }, icon = Icons.Rounded.Album)
+                    hoveredId = null
+                },
+            ) {
+                menuActions.forEach { action ->
+                    Box(Modifier.onGloballyPositioned { itemRects[action.id] = it.boundsInRoot() }) {
+                        GlassMenuItem(
+                            action.label,
+                            {
+                                open = false
+                                hoveredId = null
+                                action.run()
+                            },
+                            icon = action.icon,
+                            hovered = hoveredId == action.id,
+                        )
+                    }
+                }
             }
         }
         if (choosingArtist != null) {
@@ -947,6 +1029,9 @@ internal fun AlbumSphere(
     var shownFront by remember { mutableIntStateOf(0) }
     var settled by remember { mutableStateOf(false) }
     var zoomTile by remember { mutableIntStateOf(-1) }
+    var stageWindowTop by remember { mutableFloatStateOf(0f) }
+    var stageWindowLeft by remember { mutableFloatStateOf(0f) }
+
     val zoom = remember { Animatable(0f) }
     val currentAlbums by rememberUpdatedState(albums)
     val albumAt: (Int) -> Album = { tile -> currentAlbums[assign[tile.coerceIn(0, tileCount - 1)] % currentAlbums.size] }
@@ -1041,9 +1126,19 @@ internal fun AlbumSphere(
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().padding(top = topContentPadding, bottom = bottomContentPadding)) {
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .padding(top = topContentPadding, bottom = bottomContentPadding)
+            .onGloballyPositioned { coords ->
+                val window = coords.positionInWindow()
+                stageWindowTop = window.y
+                stageWindowLeft = window.x
+            },
+    ) {
         val density = LocalDensity.current
         val stageHeight = maxHeight * .76f
+
         val minSidePx = with(density) { minOf(maxWidth, stageHeight).toPx() }
         val radiusPx = minSidePx * .5f / (SPHERE_ZOOM * (SPHERE_REST - 1f) / SPHERE_REST) * .96f
         val tilePx = radiusPx * sqrt(4f * PI.toFloat() / tileCount) * .78f
@@ -1149,19 +1244,35 @@ internal fun AlbumSphere(
         }
         if (zoomTile >= 0) {
             val lifted = albumAt(zoomTile)
-            val bigDp = minOf(maxWidth * .74f, stageHeight * .8f)
+            val stageWidthDp = maxWidth
+            val bigDp = minOf(stageWidthDp * .74f, stageHeight * .8f)
             val bigPx = with(density) { bigDp.toPx() }
             val startScale = (tilePx * SPHERE_ZOOM / bigPx).coerceIn(.1f, 1f)
             val playing = currentTrackId != null && lifted.tracks.any { it.id == currentTrackId }
+            val screenConfig = LocalConfiguration.current
+            androidx.compose.runtime.SideEffect {
+                SphereScrimHost.zoom = if (zoomTile >= 0) zoom else null
+            }
+            androidx.compose.runtime.DisposableEffect(Unit) {
+                onDispose { SphereScrimHost.zoom = null }
+            }
+            androidx.compose.ui.window.Popup(
+                alignment = Alignment.TopStart,
+                offset = androidx.compose.ui.unit.IntOffset(0, 0),
+                properties = androidx.compose.ui.window.PopupProperties(
+                    focusable = true,
+                    dismissOnClickOutside = false,
+                    clippingEnabled = false,
+                ),
+            ) {
+            Box(Modifier.fillMaxSize()) {
             Box(
                 Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = zoom.value.coerceIn(0f, 1f) }
-                    .background(veil.copy(alpha = .78f))
+                    .matchParentSize()
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = closeZoom),
             )
             Column(
-                Modifier.fillMaxWidth().padding(top = (stageHeight - bigDp) / 2f),
+                Modifier.width(stageWidthDp).padding(top = (stageHeight - bigDp) / 2f),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(
@@ -1181,7 +1292,7 @@ internal fun AlbumSphere(
                             onAlbum(lifted)
                         },
                 ) {
-                    TrackArtwork(lifted.cover, Modifier.fillMaxSize().sharedAlbumCover(lifted.key, RoundedCornerShape(bigDp * .09f)), 0.dp, decodeEdge = 768)
+                    TrackArtwork(lifted.cover, Modifier.fillMaxSize(), 0.dp, decodeEdge = 768)
                 }
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 16.dp).graphicsLayer {
@@ -1213,6 +1324,8 @@ internal fun AlbumSphere(
                         PillButton("打开专辑", { onAlbum(lifted) }, style = PillStyle.TONAL, height = 40.dp)
                     }
                 }
+            }
+            }
             }
         }
     }

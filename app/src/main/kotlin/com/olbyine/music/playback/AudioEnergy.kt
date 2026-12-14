@@ -18,13 +18,30 @@ object AudioEnergy {
     @Volatile var stamp = 0L
         internal set
     @JvmField val bands = FloatArray(BANDS)
+    /** 频谱：[SPECTRUM] 个按对数分布在 20 Hz～20 kHz 的频段，0～1（-72 dB～-12 dB 线性映射，已按 +3 dB/倍频程补偿高频）。 */
+    @JvmField val spectrum = FloatArray(SPECTRUM)
+    @Volatile var spectrumStamp = 0L
+        internal set
 
     const val BANDS = 4
+    const val SPECTRUM = 120
+    const val SPECTRUM_MIN_HZ = 20f
+    const val SPECTRUM_MAX_HZ = 20_000f
+
+    /** 第 [index] 个频谱格的中心频率。 */
+    fun spectrumHz(index: Float): Float =
+        SPECTRUM_MIN_HZ * Math.pow((SPECTRUM_MAX_HZ / SPECTRUM_MIN_HZ).toDouble(), (index / (SPECTRUM - 1)).toDouble()).toFloat()
+
+    /** 频率在频谱数组里的（小数）位置。 */
+    fun spectrumIndex(hz: Float): Float =
+        (Math.log((hz / SPECTRUM_MIN_HZ).toDouble()) / Math.log((SPECTRUM_MAX_HZ / SPECTRUM_MIN_HZ).toDouble()) * (SPECTRUM - 1)).toFloat()
+            .coerceIn(0f, SPECTRUM - 1f)
 
     internal fun silence() {
         level = 0f
         beat = 0f
         bands.fill(0f)
+        spectrum.fill(0f)
         stamp = System.nanoTime()
     }
 }
@@ -60,6 +77,36 @@ internal class EnergyTapOutput(
     private var ringSize = 0
     private var peak = 0.02f
     private var average = 0f
+
+    // ---- 频谱（FFT）
+    private val fftSize = Integer.highestOneBit((sampleRate * .046f).toInt().coerceAtLeast(512)).coerceIn(1024, 8192)
+    private val history = FloatArray(fftSize)
+    private var historyAt = 0
+    private val window = FloatArray(fftSize) { (0.5 - 0.5 * Math.cos(2.0 * PI * it / (fftSize - 1))).toFloat() }
+    private val windowSum = window.sum()
+    private val re = FloatArray(fftSize)
+    private val im = FloatArray(fftSize)
+    private val bitReverse = IntArray(fftSize).also { table ->
+        val bits = Integer.numberOfTrailingZeros(fftSize)
+        for (i in table.indices) table[i] = Integer.reverse(i) ushr (32 - bits)
+    }
+    private val cosTable = FloatArray(fftSize / 2) { Math.cos(2.0 * PI * it / fftSize).toFloat() }
+    private val sinTable = FloatArray(fftSize / 2) { -Math.sin(2.0 * PI * it / fftSize).toFloat() }
+    private val ringSpectrum = Array(RING) { FloatArray(AudioEnergy.SPECTRUM) }
+    // 每个频谱格对应的 FFT 区间
+    private val binLow = IntArray(AudioEnergy.SPECTRUM)
+    private val binHigh = IntArray(AudioEnergy.SPECTRUM)
+    private val binTilt = FloatArray(AudioEnergy.SPECTRUM)
+    init {
+        val hzPerBin = sampleRate.coerceAtLeast(1).toFloat() / fftSize
+        for (i in 0 until AudioEnergy.SPECTRUM) {
+            val lo = AudioEnergy.spectrumHz(i - .5f)
+            val hi = AudioEnergy.spectrumHz(i + .5f)
+            binLow[i] = (lo / hzPerBin).toInt().coerceIn(1, fftSize / 2 - 1)
+            binHigh[i] = (hi / hzPerBin).toInt().coerceIn(binLow[i], fftSize / 2 - 1)
+            binTilt[i] = (3.0 * Math.log(AudioEnergy.spectrumHz(i.toFloat()) / 1000.0) / Math.log(2.0)).toFloat()
+        }
+    }
 
     override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
         val start = buffer.position()
@@ -118,6 +165,8 @@ internal class EnergyTapOutput(
             bandSums[1] += b1 * b1
             bandSums[2] += b2 * b2
             bandSums[3] += b3 * b3
+            history[historyAt] = mono
+            historyAt = (historyAt + 1) % fftSize
             chunkCount++
             framesWritten++
             if (chunkCount >= chunkFrames) {
@@ -127,12 +176,57 @@ internal class EnergyTapOutput(
                     ringBands[b][ringNext] = sqrt(bandSums[b] / chunkCount)
                     bandSums[b] = 0f
                 }
+                spectrumInto(ringSpectrum[ringNext])
                 ringNext = (ringNext + 1) % RING
                 ringSize = (ringSize + 1).coerceAtMost(RING)
                 chunkSum = 0f
                 chunkCount = 0
             }
             index += frameBytes
+        }
+    }
+
+    /** 对最近 fftSize 个采样做加窗 FFT，按对数频段取峰值，换算成 0～1。 */
+    private fun spectrumInto(out: FloatArray) {
+        val n = fftSize
+        for (i in 0 until n) {
+            val j = bitReverse[i]
+            re[j] = history[(historyAt + i) % n] * window[i]
+            im[j] = 0f
+        }
+        var size = 2
+        while (size <= n) {
+            val half = size / 2
+            val step = n / size
+            var start = 0
+            while (start < n) {
+                var k = 0
+                for (j in start until start + half) {
+                    val wr = cosTable[k]
+                    val wi = sinTable[k]
+                    val l = j + half
+                    val tr = wr * re[l] - wi * im[l]
+                    val ti = wr * im[l] + wi * re[l]
+                    re[l] = re[j] - tr
+                    im[l] = im[j] - ti
+                    re[j] += tr
+                    im[j] += ti
+                    k += step
+                }
+                start += size
+            }
+            size *= 2
+        }
+        val scale = 2f / windowSum
+        for (b in out.indices) {
+            var best = 0f
+            for (k in binLow[b]..binHigh[b]) {
+                val power = re[k] * re[k] + im[k] * im[k]
+                if (power > best) best = power
+            }
+            val amplitude = sqrt(best) * scale
+            val db = 20f * kotlin.math.log10(amplitude + 1e-7f) + binTilt[b]
+            out[b] = ((db + 72f) / 60f).coerceIn(0f, 1f)
         }
     }
 
@@ -166,6 +260,8 @@ internal class EnergyTapOutput(
             bandPeaks[b] = max(value, bandPeaks[b] * 0.9993f).coerceAtLeast(0.004f)
             AudioEnergy.bands[b] = (value / bandPeaks[b]).coerceIn(0f, 1f)
         }
+        System.arraycopy(ringSpectrum[heard], 0, AudioEnergy.spectrum, 0, AudioEnergy.SPECTRUM)
+        AudioEnergy.spectrumStamp = System.nanoTime()
         peak = max(energy, peak * 0.9995f).coerceAtLeast(0.01f)
         val level = (energy / peak).coerceIn(0f, 1f)
         average += (level - average) * 0.04f

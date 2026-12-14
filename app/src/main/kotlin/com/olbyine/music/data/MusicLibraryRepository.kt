@@ -893,8 +893,9 @@ class MusicLibraryRepository(private val context: Context) {
             val db = helper.writableDatabase
             requirePlaylistExists(db, id)
             require(trackExists(db, trackId)) { "歌曲不存在" }
+            // 新加的歌排在歌单最上面
             val nextOrder = db.rawQuery(
-                "SELECT COALESCE(MAX($COL_SORT_ORDER), -1) + 1 FROM $TABLE_PLAYLIST_TRACKS WHERE $COL_PLAYLIST_ID = ?",
+                "SELECT COALESCE(MIN($COL_SORT_ORDER), 1) - 1 FROM $TABLE_PLAYLIST_TRACKS WHERE $COL_PLAYLIST_ID = ?",
                 arrayOf(id),
             ).use { cursor -> cursor.moveToFirst(); cursor.getInt(0) }
             val inserted = db.insertWithOnConflict(
@@ -917,15 +918,22 @@ class MusicLibraryRepository(private val context: Context) {
             if (tracks.isEmpty()) return@withLock 0
             val db = helper.writableDatabase
             requirePlaylistExists(db, id)
+            // 新加的一批排在歌单最上面，批内保持原来的先后
             var nextOrder = db.rawQuery(
-                "SELECT COALESCE(MAX($COL_SORT_ORDER), -1) + 1 FROM $TABLE_PLAYLIST_TRACKS WHERE $COL_PLAYLIST_ID = ?",
+                "SELECT COALESCE(MIN($COL_SORT_ORDER), 0) FROM $TABLE_PLAYLIST_TRACKS WHERE $COL_PLAYLIST_ID = ?",
                 arrayOf(id),
-            ).use { cursor -> cursor.moveToFirst(); cursor.getInt(0) }
+            ).use { cursor -> cursor.moveToFirst(); cursor.getInt(0) } - tracks.distinctBy(Track::id).size
             var added = 0
             db.beginTransaction()
             try {
-                tracks.distinctBy(Track::id).forEach { track ->
-                    db.insertWithOnConflict(TABLE_TRACKS, null, streamedValues(track), SQLiteDatabase.CONFLICT_IGNORE)
+                tracks.distinctBy(Track::id).forEach { incoming ->
+                    db.insertWithOnConflict(TABLE_TRACKS, null, streamedValues(incoming), SQLiteDatabase.CONFLICT_IGNORE)
+                    // uri 唯一：同一首歌以前用别的 id 存过时，歌单要指向那条已有记录，不能留下悬空的 id
+                    val existingId = db.rawQuery(
+                        "SELECT $COL_ID FROM $TABLE_TRACKS WHERE $COL_ID = ? OR $COL_URI = ? ORDER BY $COL_ID = ? DESC LIMIT 1",
+                        arrayOf(incoming.id, incoming.uri, incoming.id),
+                    ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null } ?: return@forEach
+                    val track = if (existingId == incoming.id) incoming else incoming.copy(id = existingId)
                     val artwork = track.artworkUrl
                     if (!artwork.isNullOrBlank()) {
                         db.update(
@@ -1134,6 +1142,39 @@ class MusicLibraryRepository(private val context: Context) {
     }
 
     private fun readMetadata(uri: Uri, fallbackName: String): Metadata {
+        val direct = runCatching { readMetadataDirect(uri, fallbackName) }.getOrNull()
+        if (direct != null && direct.durationMs > 0L && direct.picture != null) return direct
+        val flac = runCatching { readFlacMetadata(uri) }.getOrNull()
+        if (flac == null) return direct ?: error("无法读取音频信息")
+        if (direct == null) return flac
+        return direct.copy(
+            title = direct.title.takeUnless { it.isBlank() || it == "未知歌曲" } ?: flac.title,
+            artist = direct.artist.takeUnless { it.isBlank() || it == "未知艺术家" } ?: flac.artist,
+            album = direct.album.takeUnless { it.isBlank() || it == "未知专辑" } ?: flac.album,
+            durationMs = if (direct.durationMs > 0L) direct.durationMs else flac.durationMs,
+            picture = direct.picture ?: flac.picture,
+            trackNumber = if (direct.trackNumber > 0) direct.trackNumber else flac.trackNumber,
+            year = if (direct.year > 0) direct.year else flac.year,
+            albumArtist = direct.albumArtist ?: flac.albumArtist,
+        )
+    }
+
+    private fun readFlacMetadata(uri: Uri): Metadata? {
+        val stream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull() ?: return null
+        val tags = stream.use { readFlacTags(it) } ?: return null
+        return Metadata(
+            title = tags.title?.takeIf(String::isNotBlank) ?: parseFileName(displayName(uri)).title.ifBlank { "未知歌曲" },
+            artist = tags.artist?.takeIf(String::isNotBlank) ?: "未知艺术家",
+            album = tags.album?.takeIf(String::isNotBlank) ?: "未知专辑",
+            durationMs = tags.durationMs,
+            picture = tags.cover,
+            trackNumber = tags.track.coerceIn(0, 9_999),
+            year = tags.year,
+            albumArtist = tags.albumArtist,
+        )
+    }
+
+    private fun readMetadataDirect(uri: Uri, fallbackName: String): Metadata {
         val retriever = MediaMetadataRetriever()
         try {
             try {

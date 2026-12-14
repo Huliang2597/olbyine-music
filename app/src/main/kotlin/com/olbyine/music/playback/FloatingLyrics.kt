@@ -5,12 +5,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.Typeface
 import android.provider.Settings
 import android.view.Choreographer
@@ -20,25 +18,41 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.os.Handler
+import android.os.Looper
+import android.widget.FrameLayout
 import androidx.media3.common.Player
-import com.olbyine.music.data.LyricLine
+import com.olbyine.music.ui.toLyricSong
+import io.github.zennmn.lyrickt.LyricInkTheme
+import io.github.zennmn.lyrickt.LyricTypography
+import io.github.zennmn.lyrickt.NativeLyricsView
 import com.olbyine.music.data.LyricsDocument
 import kotlin.math.abs
 import kotlin.math.exp
-import kotlin.math.max
-import kotlin.math.min
 
 internal class FloatingLyrics(private val context: Context, private val player: () -> Player?) {
     private val windows = context.getSystemService(WindowManager::class.java)
     private val prefs: SharedPreferences = context.getSharedPreferences("native_settings", Context.MODE_PRIVATE)
     private var view: FloatingLyricsView? = null
+    private var frame: FloatingLyricsFrame? = null
+    private var lyricView: NativeLyricsView? = null
     private var params: WindowManager.LayoutParams? = null
+    private val main = Handler(Looper.getMainLooper())
 
+    /** 歌词由 LyricKt（与应用内歌词页同一个引擎）绘制；这里只负责把歌词和播放进度交给它。 */
     var document: LyricsDocument = LyricsDocument.Empty
         set(value) {
+            if (field === value) return
             field = value
-            view?.invalidate()
+            prepare(value)
         }
+    private var prepared: NativeLyricsView.PreparedSong? = null
+    private var installedTrack: String? = null
+    private var installedOnView = false
+    private var prepareGeneration = 0
+    private var lastSentPosition = Long.MIN_VALUE
+    private var lastSentAt = 0L
+    private var lastSentPlaying = false
     private var enabled = false
     private var mode = MODE_KARAOKE
     private var offsetMs = 0L
@@ -49,6 +63,9 @@ internal class FloatingLyrics(private val context: Context, private val player: 
 
     fun apply(enabled: Boolean, mode: String, locked: Boolean, offsetMs: Long, showTranslation: Boolean, palette: Int = 0) {
         this.enabled = enabled
+        val styleChanged = this.palette != palette.coerceIn(0, PALETTES.lastIndex) || this.mode != mode ||
+            this.showTranslation != showTranslation
+        val offsetChanged = this.offsetMs != offsetMs
         this.palette = palette.coerceIn(0, PALETTES.lastIndex)
         this.mode = mode
         this.offsetMs = offsetMs
@@ -57,6 +74,9 @@ internal class FloatingLyrics(private val context: Context, private val player: 
         this.locked = locked
         refresh()
         if (lockChanged) applyLock()
+        if (styleChanged) layoutLyrics()
+        if (offsetChanged) syncLyrics(discontinuity = true)
+        view?.requestLayout()
         view?.invalidate()
     }
 
@@ -87,45 +107,166 @@ internal class FloatingLyrics(private val context: Context, private val player: 
             y = runCatching { prefs.getInt(KEY_Y, (metrics.heightPixels * .62f).toInt()) }.getOrDefault((metrics.heightPixels * .62f).toInt())
             title = "Olbyine 桌面歌词"
         }
+        // 三层：面板（窗口背景）→ LyricKt 歌词 → 透明的控制层（拖动、缩放、按钮都在这一层，歌词本身不接收触摸）
+        val container = FloatingLyricsFrame(context)
+        val lyrics = NativeLyricsView(context, FloatingInkTheme, true).apply {
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+            isFocusable = false
+            isNestedScrollingEnabled = false
+            setDistanceBlur(false, 0)
+            playbackPositionReader = { if (playing()) position().coerceAtLeast(0L) else null }
+        }
         val created = FloatingLyricsView(context, this)
-        created.scale = runCatching { prefs.getFloat(KEY_SCALE, 1f) }.getOrDefault(1f)
-        if (runCatching { windows.addView(created, layout) }.isFailure) return
+        val fade = FloatingFadeFrame(context).apply {
+            addView(lyrics, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
+        container.addView(fade, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 1, Gravity.TOP))
+        container.addView(created, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        if (runCatching { windows.addView(container, layout) }.isFailure) return
         view = created
+        frame = container
+        lyricView = lyrics
         params = layout
+        installedOnView = false
+        created.scale = runCatching { prefs.getFloat(KEY_SCALE, 1f) }.getOrDefault(1f)
+        layoutLyrics()
         applyLock()
+        installIfReady()
+        main.post(syncTick)
         created.wake()
     }
 
     private fun hide() {
-        val current = view ?: return
-        current.stop()
+        val current = frame ?: return
+        main.removeCallbacks(syncTick)
+        view?.stop()
         runCatching { windows.removeView(current) }
         view = null
+        frame = null
+        lyricView = null
+        installedOnView = false
         params = null
     }
 
     private fun applyLock() {
         val layout = params ?: return
-        val current = view ?: return
+        val container = frame ?: return
         layout.flags = if (locked) layout.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         else layout.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-        current.locked = locked
-        runCatching { windows.updateViewLayout(current, layout) }
+        view?.locked = locked
+        container.locked = locked
+        runCatching { windows.updateViewLayout(container, layout) }
     }
 
     internal fun moveBy(dx: Int, dy: Int) {
         val layout = params ?: return
         val metrics = context.resources.displayMetrics
         layout.x = (layout.x + dx).coerceIn(-layout.width / 2, metrics.widthPixels - layout.width / 2)
-        layout.y = (layout.y + dy).coerceIn(0, metrics.heightPixels - (view?.height ?: 0))
-        view?.let { runCatching { windows.updateViewLayout(it, layout) } }
+        layout.y = (layout.y + dy).coerceIn(0, metrics.heightPixels - (frame?.height ?: 0))
+        frame?.let { runCatching { windows.updateViewLayout(it, layout) } }
     }
 
     internal fun resizeBy(dx: Int) {
         val layout = params ?: return
         val metrics = context.resources.displayMetrics
         layout.width = (layout.width + dx).coerceIn((180 * metrics.density).toInt(), metrics.widthPixels)
-        view?.let { runCatching { windows.updateViewLayout(it, layout) } }
+        frame?.let { runCatching { windows.updateViewLayout(it, layout) } }
+    }
+
+    /** 按缩放、模式、配色重新设置 LyricKt 的字号、可见区域和对齐位置。 */
+    internal fun layoutLyrics() {
+        val lyrics = lyricView ?: return
+        val overlay = view ?: return
+        val area = overlay.lyricAreaHeight().toInt().coerceAtLeast(1)
+        val holder = lyrics.parent as? View ?: return
+        val params = holder.layoutParams as FrameLayout.LayoutParams
+        if (params.height != area || params.topMargin != overlay.lyricTop().toInt()) {
+            params.height = area
+            params.topMargin = overlay.lyricTop().toInt()
+            holder.layoutParams = params
+        }
+        val s = overlay.scale
+        val typography = LyricTypography(
+            mainTextSizeSp = 21f * s,
+            backgroundTextSizeSp = 21f * s * .65f,
+            translationTextSizeSp = 13.5f * s,
+            pronunciationTextSizeSp = 13.5f * s,
+            lineSpacingDp = 8f * s,
+            leftContentInsetDp = 14f,
+            rightContentInsetDp = 14f,
+        )
+        // LyricKt 把当前行（含折行和翻译）的中心对齐到焦点，所以焦点放在歌词区正中，当前行始终完整显示，
+        // 上下露出的相邻句由边缘渐隐淡出
+        lyrics.setViewport(area * .5f, typography)
+        lyrics.showAnnotations(showTranslation, false)
+        val colors = PALETTES[palette]
+        if (palette == PALETTES.lastIndex) lyrics.setLayerType(View.LAYER_TYPE_NONE, null)
+        else lyrics.setLayerType(View.LAYER_TYPE_HARDWARE, Paint().apply {
+            colorFilter = android.graphics.PorterDuffColorFilter(colors[0], android.graphics.PorterDuff.Mode.SRC_IN)
+        })
+    }
+
+    private fun prepare(value: LyricsDocument) {
+        val generation = ++prepareGeneration
+        if (value.lines.isEmpty()) {
+            prepared = null
+            lyricView?.setSong(null)
+            installedOnView = false
+            return
+        }
+        PREPARE.execute {
+            val song = runCatching { NativeLyricsView.prepareSong(value.toLyricSong()) }.getOrNull()
+            main.post {
+                if (generation != prepareGeneration || song == null) return@post
+                val sameTrack = prepared != null && value.trackId != null && value.trackId == installedTrack
+                prepared = song
+                val lyrics = lyricView
+                if (lyrics != null && installedOnView && sameTrack) lyrics.replacePreparedSong(song)
+                else {
+                    installedOnView = false
+                    installIfReady()
+                }
+                installedTrack = value.trackId
+            }
+        }
+    }
+
+    private fun installIfReady() {
+        val lyrics = lyricView ?: return
+        val song = prepared ?: return
+        val position = position().coerceAtLeast(0L)
+        lyrics.setPreparedSong(song, position, playing())
+        installedOnView = true
+        markSent(position)
+    }
+
+    private val syncTick = object : Runnable {
+        override fun run() {
+            syncLyrics(discontinuity = false)
+            if (frame != null) main.postDelayed(this, 250L)
+        }
+    }
+
+    /** 和应用内歌词页一样：只有暂停/播放切换或进度跳变（拖动、循环、切歌）时才通知 LyricKt，平时它自己按帧读进度。 */
+    private fun syncLyrics(discontinuity: Boolean) {
+        val lyrics = lyricView ?: return
+        if (!installedOnView) return
+        val position = position().coerceAtLeast(0L)
+        val playing = playing()
+        val now = android.os.SystemClock.elapsedRealtime()
+        val expected = if (lastSentPlaying) lastSentPosition + (now - lastSentAt) else lastSentPosition
+        val jumped = lastSentPosition == Long.MIN_VALUE || abs(position - expected) > 1_200L
+        if (discontinuity || jumped || playing != lastSentPlaying) {
+            lyrics.syncPlayback(position, playing, discontinuity = discontinuity || jumped)
+            markSent(position)
+        }
+    }
+
+    private fun markSent(position: Long) {
+        lastSentPosition = position
+        lastSentAt = android.os.SystemClock.elapsedRealtime()
+        lastSentPlaying = playing()
     }
 
     internal fun save(scale: Float) {
@@ -135,6 +276,10 @@ internal class FloatingLyrics(private val context: Context, private val player: 
 
     internal fun position(): Long = (player()?.currentPosition ?: 0L) + offsetMs
     internal fun playing(): Boolean = player()?.isPlaying == true
+    internal fun inListenTogetherRoom(): Boolean =
+        (context.applicationContext as com.olbyine.music.OlbyineApplication).listenTogether.state.value.room != null
+
+    internal fun refreshControls() { view?.wake() }
     internal fun karaoke(): Boolean = mode != MODE_SCROLL
     internal fun translations(): Boolean = showTranslation
     internal fun title(): String = player()?.currentMediaItem?.mediaMetadata?.let { meta ->
@@ -147,13 +292,22 @@ internal class FloatingLyrics(private val context: Context, private val player: 
         view?.wake()
     }
 
-    internal fun next() { player()?.let { if (it.hasNextMediaItem()) it.seekToNextMediaItem() } }
-    internal fun previous() { player()?.let { if (it.hasPreviousMediaItem()) it.seekToPreviousMediaItem() else it.seekTo(0) } }
+    internal fun next() {
+        val together = (context.applicationContext as com.olbyine.music.OlbyineApplication).listenTogether
+        if (together.state.value.room != null) return
+        player()?.let { if (it.hasNextMediaItem()) it.seekToNextMediaItem() }
+    }
+    internal fun previous() {
+        val together = (context.applicationContext as com.olbyine.music.OlbyineApplication).listenTogether
+        if (together.state.value.room != null) return
+        player()?.let { if (it.hasPreviousMediaItem()) it.seekToPreviousMediaItem() else it.seekTo(0) }
+    }
 
     internal fun switchMode() {
         mode = if (mode == MODE_SCROLL) MODE_KARAOKE else MODE_SCROLL
         prefs.edit().putString(KEY_MODE_LOCAL, mode).apply()
         onModeChanged?.invoke(mode)
+        layoutLyrics()
         view?.invalidate()
     }
 
@@ -192,6 +346,8 @@ internal class FloatingLyrics(private val context: Context, private val player: 
 
         @Volatile var appInFront = false
 
+        private val PREPARE = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "floating-lyrics-prepare") }
+
         @Volatile internal var active: FloatingLyrics? = null
 
         fun canDraw(context: Context): Boolean = Settings.canDrawOverlays(context)
@@ -200,12 +356,13 @@ internal class FloatingLyrics(private val context: Context, private val player: 
 
 @SuppressLint("ViewConstructor")
 internal class FloatingLyricsView(context: Context, private val owner: FloatingLyrics) : View(context) {
-    private val density = resources.displayMetrics.density
+    internal val density = resources.displayMetrics.density
     private val scaledDensity = density * resources.configuration.fontScale
     var scale = 1f
         set(value) {
             field = value.coerceIn(.6f, 2.2f)
             requestLayout()
+            owner.layoutLyrics()
         }
     var locked = false
         set(value) {
@@ -213,19 +370,10 @@ internal class FloatingLyricsView(context: Context, private val owner: FloatingL
             invalidate()
         }
 
-    private val panel = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(196, 22, 22, 26) }
-    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = density * .8f
-        color = Color.argb(46, 255, 255, 255)
-    }
-    private val mainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
-    private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
-    private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeJoin = Paint.Join.ROUND
-        strokeCap = Paint.Cap.ROUND
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    /** 没有歌词时显示歌名用 */
+    private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        typeface = Typeface.create(Typeface.DEFAULT, 650, false)
+        color = Color.argb(235, 255, 255, 255)
     }
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -239,9 +387,6 @@ internal class FloatingLyricsView(context: Context, private val owner: FloatingL
 
     private var controls = 0f
     private var controlsUntil = 0L
-    private var scrollLine = -1
-    private var scrollProgress = 1f
-    private var pan = 0f
 
     private var running = false
     private var lastFrame = 0L
@@ -252,7 +397,7 @@ internal class FloatingLyricsView(context: Context, private val owner: FloatingL
             lastFrame = frameTimeNanos
             step(dt)
             invalidate()
-            val busy = owner.playing() || controls > .001f || controlsUntil > System.currentTimeMillis() || scrollProgress < 1f
+            val busy = owner.playing() || controls > .001f || controlsUntil > System.currentTimeMillis()
             if (busy) Choreographer.getInstance().postFrameCallback(this) else {
                 running = false
                 lastFrame = 0L
@@ -288,144 +433,36 @@ internal class FloatingLyricsView(context: Context, private val owner: FloatingL
         val wantControls = if (!locked && System.currentTimeMillis() < controlsUntil) 1f else 0f
         controls += (wantControls - controls) * (1f - exp(-dt * 14f))
         if (abs(wantControls - controls) < .002f) controls = wantControls
-        if (scrollProgress < 1f) scrollProgress = min(1f, scrollProgress + dt / .38f)
         if (wantControls != controls) requestLayout()
     }
 
-    private val mainSize get() = 20f * scaledDensity * scale
-    private val subSize get() = 13f * scaledDensity * scale
-    private val pad get() = 14f * density
+    private val mainSize get() = 21f * scaledDensity * scale
+    private val subSize get() = 13.5f * scaledDensity * scale
+    private val pad get() = 12f * density
     private val controlsHeight get() = 40f * density
+
+    /** 歌词区（交给 LyricKt）的位置和高度：单行模式一行主歌词 + 一行翻译/下一句，三行模式约三行 */
+    internal fun lyricTop(): Float = pad * .25f
+    /** 单行模式：够放主歌词折成两行再加一行翻译；三行模式：上下再各多露出一句 */
+    internal fun lyricAreaHeight(): Float =
+        if (owner.karaoke()) mainSize * 2.9f + subSize * 2f else mainSize * 5f + subSize * 2.6f
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
-        val lines = if (owner.karaoke()) mainSize * 1.35f + subSize * 1.5f else mainSize * 1.35f + subSize * 1.5f * 2f
-        val height = pad * 1.6f + lines + controlsHeight * controls
+        val height = lyricTop() + lyricAreaHeight() + pad * .5f + controlsHeight * controls
         setMeasuredDimension(width, height.toInt())
     }
 
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
-        val radius = 18f * density
-        if (!locked) {
-            rect.set(0f, 0f, w, h)
-            canvas.drawRoundRect(rect, radius, radius, panel)
-            rect.inset(rim.strokeWidth / 2f, rim.strokeWidth / 2f)
-            canvas.drawRoundRect(rect, radius, radius, rim)
+        // 歌词由下层的 LyricKt 绘制；没有歌词时这里显示歌名
+        if (owner.document.lines.isEmpty()) {
+            titlePaint.textSize = mainSize
+            val text = ellipsize(owner.title().ifBlank { "♪" }, titlePaint, w - 28f * density)
+            canvas.drawText(text, 14f * density, lyricTop() + mainSize * 1.1f, titlePaint)
         }
-        val document = owner.document
-        val position = owner.position()
-        val index = if (document.isSynchronized) document.lineIndexAt(position) else -1
-        val line = document.lines.getOrNull(index)?.takeIf { it.text.isNotBlank() }
-        mainPaint.textSize = mainSize
-        subPaint.textSize = subSize
-        mainPaint.clearShadowLayer()
-        subPaint.clearShadowLayer()
-        val textLeft = pad
-        val textWidth = w - pad * 2f
-        val top = pad * .8f
-        canvas.save()
-        canvas.clipRect(pad * .5f, 0f, w - pad * .5f, h - controlsHeight * controls)
-        if (owner.karaoke()) {
-            val text = line?.text ?: if (document.lines.isEmpty()) owner.title() else "♪"
-            val baseline = top + mainSize
-            drawKaraoke(canvas, line, text, position, textLeft, textWidth, baseline)
-            val next = if (index >= 0) document.lines.drop(index + 1).firstOrNull { it.text.isNotBlank() } else null
-            val secondary = line?.translation?.takeIf { owner.translations() && it.isNotBlank() } ?: next?.text
-            if (secondary != null) {
-                drawOutlined(canvas, ellipsize(secondary, subPaint, textWidth), textLeft, baseline + subSize * 1.6f, subPaint, Color.argb(235, 255, 255, 255))
-            }
-        } else {
-            if (index != scrollLine) {
-                if (scrollLine >= 0 && index == scrollLine + 1) scrollProgress = 0f
-                scrollLine = index
-                wake()
-            }
-            val step = mainSize * 1.35f
-            val shift = (1f - easeOut(scrollProgress)) * step
-            val center = top + subSize * 1.5f + mainSize
-            for (k in -1..1) {
-                val l = document.lines.getOrNull(index + k)?.takeIf { it.text.isNotBlank() } ?: continue
-                val y = center + k * step + shift
-                if (k == 0) drawKaraoke(canvas, l, l.text, position, textLeft, textWidth, y)
-                else {
-                    subPaint.textSize = subSize * 1.15f
-                    drawOutlined(canvas, ellipsize(l.text, subPaint, textWidth), textLeft, y, subPaint, Color.argb(205, 255, 255, 255))
-                    subPaint.textSize = subSize
-                }
-            }
-        }
-        canvas.restore()
         if (controls > .01f) drawControls(canvas, w, h)
-    }
-
-    private fun easeOut(t: Float) = 1f - (1f - t) * (1f - t) * (1f - t)
-
-    private fun drawKaraoke(canvas: Canvas, line: LyricLine?, text: String, position: Long, left: Float, width: Float, baseline: Float) {
-        val full = mainPaint.measureText(text)
-        val sung = sungWidth(line, text, position, full)
-        val target = if (full > width) (sung - width * .6f).coerceIn(0f, full - width) else 0f
-        pan += (target - pan) * .18f
-        if (abs(target - pan) < .5f) pan = target
-        val x = left - pan
-        val colors = FloatingLyrics.PALETTES[owner.palette]
-        val white = owner.palette == FloatingLyrics.PALETTES.lastIndex
-        mainPaint.shader = null
-        drawOutlined(canvas, text, x, baseline, mainPaint, if (white) Color.argb(255, 150, 150, 156) else Color.WHITE)
-        if (sung > 0f) {
-            val edge = 8f * density
-            val fill = LinearGradient(0f, baseline - mainSize * .9f, 0f, baseline + mainSize * .15f, colors[0], colors[1], Shader.TileMode.CLAMP)
-            val mask = LinearGradient(x + sung - edge, 0f, x + sung + edge, 0f, Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP)
-            canvas.save()
-            canvas.clipRect(x - outline.strokeWidth, baseline - mainSize * 1.3f, x + sung + edge, baseline + mainSize * .5f)
-            mainPaint.color = Color.WHITE
-            mainPaint.shader = android.graphics.ComposeShader(fill, mask, android.graphics.PorterDuff.Mode.DST_IN)
-            mainPaint.setShadowLayer(7f * density, 0f, 0f, (colors[1] and 0x00FFFFFF) or (0xB0 shl 24))
-            canvas.drawText(text, x, baseline, mainPaint)
-            mainPaint.clearShadowLayer()
-            mainPaint.shader = null
-            canvas.restore()
-        }
-    }
-
-    private fun drawOutlined(canvas: Canvas, text: String, x: Float, baseline: Float, paint: Paint, color: Int) {
-        outline.textSize = paint.textSize
-        outline.strokeWidth = paint.textSize * .13f
-        outline.color = Color.argb(185, 0, 0, 0)
-        outline.setShadowLayer(paint.textSize * .18f, 0f, density, Color.argb(120, 0, 0, 0))
-        canvas.drawText(text, x, baseline, outline)
-        paint.shader = null
-        paint.color = color
-        canvas.drawText(text, x, baseline, paint)
-    }
-
-    private fun sungWidth(line: LyricLine?, text: String, position: Long, full: Float): Float {
-        line ?: return 0f
-        if (position < line.startMs) return 0f
-        if (line.words.isEmpty()) {
-            val end = if (line.endMs > line.startMs) line.endMs else line.startMs + 3_000L
-            return full * ((position - line.startMs).toFloat() / (end - line.startMs)).coerceIn(0f, 1f)
-        }
-        var cursor = 0
-        var width = 0f
-        for (word in line.words) {
-            val token = word.text
-            val start = text.indexOf(token.trim(), cursor).takeIf { it >= 0 && token.isNotBlank() } ?: cursor
-            val end = (start + token.trim().length).coerceAtMost(text.length)
-            val before = mainPaint.measureText(text, 0, start)
-            val after = mainPaint.measureText(text, 0, end)
-            cursor = end
-            when {
-                position >= word.endMs -> width = after
-                position >= word.startMs -> {
-                    val f = (position - word.startMs).toFloat() / (word.endMs - word.startMs).coerceAtLeast(1)
-                    return before + (after - before) * f.coerceIn(0f, 1f)
-                }
-                else -> return max(width, before)
-            }
-        }
-        return width
     }
 
     private fun ellipsize(text: String, paint: Paint, width: Float): String {
@@ -434,7 +471,9 @@ internal class FloatingLyricsView(context: Context, private val owner: FloatingL
         return text.take(count) + "…"
     }
 
-    private val buttons = listOf(CTRL_LOCK, CTRL_PREV, CTRL_PLAY, CTRL_NEXT, CTRL_MODE, CTRL_CLOSE)
+    private val buttons: List<Int>
+        get() = if (owner.inListenTogetherRoom()) listOf(CTRL_LOCK, CTRL_PLAY, CTRL_MODE, CTRL_CLOSE)
+        else listOf(CTRL_LOCK, CTRL_PREV, CTRL_PLAY, CTRL_NEXT, CTRL_MODE, CTRL_CLOSE)
 
     private fun buttonCenters(w: Float, h: Float): List<Pair<Int, Float>> {
         val y = h - controlsHeight * controls / 2f
@@ -543,6 +582,7 @@ internal class FloatingLyricsView(context: Context, private val owner: FloatingL
                 if (dragging || scaled) {
                     owner.save(scale)
                 } else if (controls > .5f && event.y > height - controlsHeight * controls) {
+                    val buttons = buttons
                     val slot = (event.x / width * buttons.size).toInt().coerceIn(0, buttons.lastIndex)
                     when (buttons[slot]) {
                         CTRL_PLAY -> owner.togglePlay()
@@ -575,4 +615,65 @@ internal class FloatingLyricsView(context: Context, private val owner: FloatingL
         const val CTRL_CLOSE = 5
     }
 
+}
+
+/** 悬浮歌词窗口的根布局：画圆角半透明面板，并把歌词裁在圆角内；锁定后面板变得很淡，只留一点衬底保证可读。 */
+@SuppressLint("ViewConstructor")
+internal class FloatingLyricsFrame(context: Context) : FrameLayout(context) {
+    private val density = resources.displayMetrics.density
+    private val panel = android.graphics.drawable.GradientDrawable().apply {
+        cornerRadius = 22f * density
+    }
+    var locked = false
+        set(value) {
+            field = value
+            applyPanel()
+        }
+
+    init {
+        background = panel
+        outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+        clipToOutline = true
+        applyPanel()
+    }
+
+    private fun applyPanel() {
+        panel.setColor(if (locked) Color.argb(64, 16, 16, 20) else Color.argb(160, 16, 16, 20))
+        panel.setStroke((.8f * density).toInt().coerceAtLeast(1), if (locked) Color.TRANSPARENT else Color.argb(38, 255, 255, 255))
+    }
+}
+
+/** 悬浮窗里的 LyricKt 主题：系统字体，不要点按背景和署名角标。 */
+private object FloatingInkTheme : LyricInkTheme {
+    override fun typeface(context: Context, sizeSp: Float, weight: Int, exactWeight: Boolean): Typeface? = null
+    override fun rowPressBackground(context: Context): android.graphics.drawable.Drawable? = null
+    override fun attributionBadge(context: Context): android.graphics.drawable.Drawable? = null
+}
+
+/** 给歌词区上下边缘加柔和渐隐：当前行居中完整显示，露出来的上一句、下一句淡出，不会被生硬截断。 */
+@SuppressLint("ViewConstructor")
+internal class FloatingFadeFrame(context: Context) : FrameLayout(context) {
+    private val mask = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+    }
+    private var maskHeight = -1
+
+    override fun dispatchDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        if (maskHeight != height) {
+            maskHeight = height
+            mask.shader = android.graphics.LinearGradient(
+                0f, 0f, 0f, h,
+                intArrayOf(Color.TRANSPARENT, Color.BLACK, Color.BLACK, Color.TRANSPARENT),
+                floatArrayOf(0f, .12f, .88f, 1f),
+                android.graphics.Shader.TileMode.CLAMP,
+            )
+        }
+        val layer = canvas.saveLayer(0f, 0f, w, h, null)
+        super.dispatchDraw(canvas)
+        canvas.drawRect(0f, 0f, w, h, mask)
+        canvas.restoreToCount(layer)
+    }
 }

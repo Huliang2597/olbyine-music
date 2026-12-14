@@ -8,17 +8,21 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
+#include <sched.h>
 #include <unistd.h>
 #include <linux/usbdevice_fs.h>
 #include <linux/usb/ch9.h>
 #include <android/log.h>
+#include "olbyine_usb_diagnostics.h"
 
 #define TAG "OlbyineUsb"
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
 
-#define DATA_URBS 6
+/* 16 个 URB、每个约 4 ms：在途约 64 ms，系统调度抖一下也不会断流 */
+#define DATA_URBS 16
 #define FEEDBACK_URBS 2
 #define MAX_PACKETS_PER_URB 64
 
@@ -73,13 +77,66 @@ typedef struct {
     _Atomic int flush_request;
     _Atomic size_t flush_target;
     _Atomic int epoch;
+    /* 预缓冲：攒够 start_frames 才开始送数据；欠载后重新攒，避免连续爆音 */
+    _Atomic int primed;
+    _Atomic int draining;
+    size_t start_frames;
 
     pthread_t thread;
     int thread_started;
     slot_t data[DATA_URBS];
     slot_t feedback[FEEDBACK_URBS];
     char error[160];
+    usb_diag_t diagnostics;
+    _Atomic int diagnostic_feedback_active;
+    _Atomic int diagnostic_running;
 } stream_t;
+
+static long long diagnostic_now_ms(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+    return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static void diagnostic_completed(stream_t *s, struct usbdevfs_urb *urb) {
+    if (!usb_diag_enabled(&s->diagnostics)) return;
+    long long now = diagnostic_now_ms();
+    slot_t *slot = (slot_t *)urb->usercontext;
+    if (slot->is_feedback) {
+        unsigned int raw = 0;
+        unsigned int length = urb->iso_frame_desc[0].actual_length;
+        unsigned int count = length < 4 ? length : 4;
+        for (unsigned int i = 0; i < count; i++) raw |= (unsigned int)slot->buffer[i] << (i * 8);
+        usb_diag_feedback_complete(&s->diagnostics, urb->endpoint, urb->status,
+            (int32_t)urb->iso_frame_desc[0].status, urb->buffer_length, (int)length, now, raw);
+    } else {
+        usb_diag_data_complete(&s->diagnostics, urb->endpoint, urb->status, urb->buffer_length, now);
+        for (int i = 0; i < urb->number_of_packets; i++) {
+            usb_diag_data_packet(&s->diagnostics, urb->endpoint, (int32_t)urb->iso_frame_desc[i].status,
+                urb->iso_frame_desc[i].length, urb->iso_frame_desc[i].actual_length, now);
+        }
+    }
+}
+
+static void diagnostic_snapshot(stream_t *s, long long values[USB_DIAG_VALUES]) {
+    for (int i = 0; i < USB_DIAG_VALUES; i++) values[i] = 0;
+    values[0] = 1;
+    values[19] = -1;
+    values[38] = -1;
+    if (!s) return;
+    usb_diag_snapshot(&s->diagnostics, diagnostic_now_ms(), values);
+    size_t read = atomic_load_explicit(&s->read_pos, memory_order_acquire);
+    size_t write = atomic_load_explicit(&s->write_pos, memory_order_acquire);
+    size_t queued = write >= read ? write - read : 0;
+    if (queued > s->ring_frames) queued = s->ring_frames;
+    values[26] = atomic_load(&s->underruns);
+    values[27] = (long long)queued;
+    values[28] = (long long)s->ring_frames;
+    values[29] = atomic_load(&s->paused);
+    values[30] = atomic_load(&s->failed);
+    values[31] = atomic_load(&s->diagnostic_feedback_active);
+    values[37] = atomic_load(&s->diagnostic_running);
+}
 
 static void set_error(stream_t *s, const char *what, int err) {
     snprintf(s->error, sizeof(s->error), "%s: %s (%d)", what, strerror(err), err);
@@ -189,7 +246,12 @@ static void fill_data_urb(stream_t *s, slot_t *slot) {
         if (target > read) read = target;
     }
     size_t write = atomic_load_explicit(&s->write_pos, memory_order_acquire);
-    size_t available = paused ? 0 : write - read;
+    size_t queued = write - read;
+    if (!paused && !atomic_load(&s->primed)) {
+        if (queued >= s->start_frames || atomic_load(&s->draining)) atomic_store(&s->primed, 1);
+    }
+    int primed = atomic_load(&s->primed);
+    size_t available = (paused || !primed) ? 0 : queued;
     int offset = 0;
     int real = 0;
     for (int i = 0; i < s->packets_per_urb; i++) {
@@ -210,9 +272,15 @@ static void fill_data_urb(stream_t *s, slot_t *slot) {
         }
         if (copy < frames) {
             memset(dst + copy * s->frame_bytes, 0, (size_t)(frames - copy) * s->frame_bytes);
-            if (!paused && copy < frames && write != read) atomic_fetch_add(&s->underruns, 1);
+            /* 真正的欠载（在播且不是播放末尾）：记一次，并回到预缓冲状态，宁可短暂停顿也不碎响 */
+            if (!paused && primed && !atomic_load(&s->draining)) {
+                atomic_fetch_add(&s->underruns, 1);
+                atomic_store(&s->primed, 0);
+                primed = 0;
+            }
         }
         real += copy;
+        usb_diag_fill(&s->diagnostics, frames, copy, paused);
         urb->iso_frame_desc[i].length = (unsigned int)bytes;
         urb->iso_frame_desc[i].actual_length = 0;
         urb->iso_frame_desc[i].status = 0;
@@ -250,7 +318,14 @@ static void fill_feedback_urb(stream_t *s, slot_t *slot) {
 }
 
 static void apply_feedback(stream_t *s, const uint8_t *data, int length) {
-    if (length < 3) return;
+    if (length < 3) {
+        if (usb_diag_enabled(&s->diagnostics)) {
+            uint32_t partial = 0;
+            for (int i = 0; i < length; i++) partial |= (uint32_t)data[i] << (i * 8);
+            usb_diag_feedback_value(&s->diagnostics, s->fb_ep, partial, length, 0, 0, diagnostic_now_ms());
+        }
+        return;
+    }
     uint32_t raw = (uint32_t)data[0] | ((uint32_t)data[1] << 8) | ((uint32_t)data[2] << 16);
     if (length >= 4) raw |= (uint32_t)data[3] << 24;
     double candidates[2];
@@ -268,24 +343,41 @@ static void apply_feedback(stream_t *s, const uint8_t *data, int length) {
             double previous = atomic_load(&s->feedback_fpp);
             double smoothed = previous > 0.0 ? previous + (v - previous) * 0.25 : v;
             atomic_store(&s->feedback_fpp, smoothed);
+            if (usb_diag_enabled(&s->diagnostics)) {
+                usb_diag_feedback_value(&s->diagnostics, s->fb_ep, raw, length, 1,
+                    (long long)(v * s->packets_per_sec * 1000.0 + 0.5), diagnostic_now_ms());
+            }
             return;
         }
+    }
+    if (usb_diag_enabled(&s->diagnostics)) {
+        usb_diag_feedback_value(&s->diagnostics, s->fb_ep, raw, length, 0,
+            (long long)(candidates[0] * s->packets_per_sec * 1000.0 + 0.5), diagnostic_now_ms());
     }
 }
 
 static int submit(stream_t *s, slot_t *slot) {
     if (ioctl(s->fd, USBDEVFS_SUBMITURB, slot->urb) < 0) {
         int err = errno;
+        if (usb_diag_enabled(&s->diagnostics)) {
+            usb_diag_submit(&s->diagnostics, slot->is_feedback, slot->urb->endpoint, -err,
+                slot->urb->buffer_length, diagnostic_now_ms());
+        }
         set_error(s, "submit", err);
         return -err;
     }
+    usb_diag_submit(&s->diagnostics, slot->is_feedback, slot->urb->endpoint, 0, slot->urb->buffer_length, 0);
     return 0;
 }
 
 static void *stream_thread(void *arg) {
     stream_t *s = (stream_t *)arg;
     int in_flight = 0;
-    setpriority(PRIO_PROCESS, 0, -19);
+    /* 先尝试实时调度，不允许就退回音频线程优先级 */
+    struct sched_param param;
+    memset(&param, 0, sizeof(param));
+    param.sched_priority = 2;
+    if (sched_setscheduler(0, SCHED_FIFO, &param) != 0) setpriority(PRIO_PROCESS, 0, -19);
     for (int i = 0; i < DATA_URBS; i++) {
         fill_data_urb(s, &s->data[i]);
         if (submit(s, &s->data[i]) < 0) { atomic_store(&s->failed, 1); goto done; }
@@ -294,7 +386,7 @@ static void *stream_thread(void *arg) {
     if (s->fb_ep) {
         for (int i = 0; i < FEEDBACK_URBS; i++) {
             fill_feedback_urb(s, &s->feedback[i]);
-            if (submit(s, &s->feedback[i]) < 0) { s->fb_ep = 0; break; }
+            if (submit(s, &s->feedback[i]) < 0) { s->fb_ep = 0; atomic_store(&s->diagnostic_feedback_active, 0); break; }
             in_flight++;
         }
     }
@@ -302,6 +394,7 @@ static void *stream_thread(void *arg) {
         struct usbdevfs_urb *done_urb = NULL;
         if (ioctl(s->fd, USBDEVFS_REAPURB, &done_urb) < 0) {
             int err = errno;
+            if (usb_diag_enabled(&s->diagnostics)) usb_diag_reap_error(&s->diagnostics, -err, diagnostic_now_ms());
             if (err == EINTR) continue;
             set_error(s, "reap", err);
             atomic_store(&s->failed, 1);
@@ -310,6 +403,7 @@ static void *stream_thread(void *arg) {
         if (!done_urb) continue;
         in_flight--;
         slot_t *slot = (slot_t *)done_urb->usercontext;
+        diagnostic_completed(s, done_urb);
         if (!atomic_load(&s->running)) break;
         if (slot->is_feedback) {
             if (done_urb->status == 0 && done_urb->iso_frame_desc[0].status == 0) {
@@ -317,7 +411,7 @@ static void *stream_thread(void *arg) {
             }
             if (!s->fb_ep) continue;
             fill_feedback_urb(s, slot);
-            if (submit(s, slot) < 0) { s->fb_ep = 0; continue; }
+            if (submit(s, slot) < 0) { s->fb_ep = 0; atomic_store(&s->diagnostic_feedback_active, 0); continue; }
             in_flight++;
             continue;
         }
@@ -335,6 +429,7 @@ done:
     for (int spins = 0; in_flight > 0 && spins < 400;) {
         struct usbdevfs_urb *done_urb = NULL;
         if (ioctl(s->fd, USBDEVFS_REAPURBNDELAY, &done_urb) == 0) {
+            if (done_urb) diagnostic_completed(s, done_urb);
             in_flight--;
             continue;
         }
@@ -342,6 +437,7 @@ done:
         usleep(1000);
         spins++;
     }
+    atomic_store(&s->diagnostic_running, 0);
     return NULL;
 }
 static slot_t make_slot(int packets, int bytes, int feedback) {
@@ -386,13 +482,17 @@ JNIEXPORT jint JNICALL JNI(nativeReset)(JNIEnv *env, jclass clazz, jint fd) {
 JNIEXPORT jlong JNICALL JNI(nativeStart)(
     JNIEnv *env, jclass clazz, jint fd, jint endpoint, jint max_packet, jint packets_per_sec,
     jint subslot, jint bits, jint channels, jint rate, jint in_rate, jint fb_endpoint, jint fb_size,
-    jint fb_high_speed, jint fb_microframes, jint ring_ms, jint dither) {
+    jint fb_high_speed, jint fb_microframes, jint ring_ms, jint dither, jboolean diagnostics_enabled) {
     if (subslot < 2 || subslot > 4 || channels < 1 || channels > 8 || rate < 8000 || rate > 768000 ||
         packets_per_sec < 1000 || max_packet <= 0) {
         return 0;
     }
     stream_t *s = (stream_t *)calloc(1, sizeof(stream_t));
     if (!s) return 0;
+    usb_diag_init(&s->diagnostics);
+    usb_diag_set_enabled(&s->diagnostics, diagnostics_enabled);
+    atomic_init(&s->diagnostic_feedback_active, fb_endpoint != 0);
+    atomic_init(&s->diagnostic_running, 0);
     s->fd = dup(fd);
     if (s->fd < 0) { free(s); return 0; }
     s->ep = endpoint;
@@ -417,7 +517,7 @@ JNIEXPORT jlong JNICALL JNI(nativeStart)(
         free_stream(s);
         return 0;
     }
-    int ppu = packets_per_sec / 125;
+    int ppu = packets_per_sec / 250;
     if (ppu < 1) ppu = 1;
     if (ppu > MAX_PACKETS_PER_URB) ppu = MAX_PACKETS_PER_URB;
     s->packets_per_urb = ppu;
@@ -435,8 +535,15 @@ JNIEXPORT jlong JNICALL JNI(nativeStart)(
     s->ring_frames = (size_t)((long long)rate * (ring_ms > 40 ? ring_ms : 40) / 1000);
     s->ring = (uint8_t *)calloc(s->ring_frames, (size_t)s->frame_bytes);
     if (!s->ring) { free_stream(s); return 0; }
+    /* 起播门槛：缓冲的三分之一，至少 40 ms */
+    s->start_frames = s->ring_frames / 3;
+    if (s->start_frames < (size_t)rate / 25) s->start_frames = (size_t)rate / 25;
+    if (s->start_frames > s->ring_frames - 1) s->start_frames = s->ring_frames - 1;
+    atomic_store(&s->primed, 0);
+    atomic_store(&s->draining, 0);
     atomic_store(&s->running, 1);
     atomic_store(&s->paused, 1);
+    atomic_store(&s->diagnostic_running, 1);
     if (pthread_create(&s->thread, NULL, stream_thread, s) != 0) {
         free_stream(s);
         return 0;
@@ -450,6 +557,7 @@ JNIEXPORT jint JNICALL JNI(nativeWrite)(
     jint encoding, jint in_channels, jfloat gain) {
     stream_t *s = (stream_t *)(intptr_t)handle;
     if (!s || atomic_load(&s->failed)) return -1;
+    atomic_store(&s->draining, 0);
     uint8_t *base = (uint8_t *)(*env)->GetDirectBufferAddress(env, buffer);
     if (!base) return -2;
     int sample_bytes = in_bytes(encoding);
@@ -492,6 +600,7 @@ JNIEXPORT jint JNICALL JNI(nativeWrite)(
         s->rs_have_prev = 1;
         s->rs_pos = pos - (double)frames_in;
         atomic_store_explicit(&s->write_pos, write + out, memory_order_release);
+        usb_diag_write(&s->diagnostics, (long long)frames_in, (long long)out);
         return (jint)(frames_in * in_frame);
     }
     size_t frames = frames_in < space ? frames_in : space;
@@ -516,6 +625,7 @@ JNIEXPORT jint JNICALL JNI(nativeWrite)(
         }
     }
     atomic_store_explicit(&s->write_pos, write + frames, memory_order_release);
+    usb_diag_write(&s->diagnostics, (long long)frames, (long long)frames);
     return (jint)(frames * in_frame);
 }
 
@@ -532,7 +642,51 @@ JNIEXPORT void JNICALL JNI(nativeFlush)(JNIEnv *env, jclass clazz, jlong handle)
     atomic_store(&s->flush_target, atomic_load(&s->write_pos));
     atomic_fetch_add(&s->epoch, 1);
     atomic_store(&s->frames_played, 0);
+    atomic_store(&s->primed, 0);
+    atomic_store(&s->draining, 0);
     atomic_store(&s->flush_request, 1);
+}
+
+/* 播放末尾：缓冲里剩多少就放多少，不再等预缓冲门槛 */
+JNIEXPORT void JNICALL JNI(nativeSetDraining)(JNIEnv *env, jclass clazz, jlong handle, jboolean draining) {
+    stream_t *s = (stream_t *)(intptr_t)handle;
+    if (s) atomic_store(&s->draining, draining ? 1 : 0);
+}
+
+/* 读设备字符串描述符（厂商 / 型号 / 序列号），UTF-16LE 转 UTF-8 */
+JNIEXPORT jstring JNICALL JNI(nativeStringDescriptor)(JNIEnv *env, jclass clazz, jint fd, jint index) {
+    if (index <= 0) return NULL;
+    uint8_t buf[256];
+    struct usbdevfs_ctrltransfer ctrl;
+    memset(&ctrl, 0, sizeof(ctrl));
+    /* 先取语言 ID */
+    ctrl.bRequestType = 0x80;
+    ctrl.bRequest = 0x06;
+    ctrl.wValue = 0x0300;
+    ctrl.wIndex = 0;
+    ctrl.wLength = sizeof(buf);
+    ctrl.timeout = 500;
+    ctrl.data = buf;
+    int lang = 0x0409;
+    int got = ioctl(fd, USBDEVFS_CONTROL, &ctrl);
+    if (got >= 4) lang = buf[2] | (buf[3] << 8);
+    ctrl.wValue = 0x0300 | (index & 0xFF);
+    ctrl.wIndex = lang;
+    got = ioctl(fd, USBDEVFS_CONTROL, &ctrl);
+    if (got < 2) return NULL;
+    int len = buf[0] < got ? buf[0] : got;
+    char out[400];
+    int o = 0;
+    for (int i = 2; i + 1 < len && o < (int)sizeof(out) - 4; i += 2) {
+        unsigned int c = buf[i] | (buf[i + 1] << 8);
+        if (c == 0) break;
+        if (c < 0x80) out[o++] = (char)c;
+        else if (c < 0x800) { out[o++] = (char)(0xC0 | (c >> 6)); out[o++] = (char)(0x80 | (c & 0x3F)); }
+        else if (c < 0xD800 || c > 0xDFFF) { out[o++] = (char)(0xE0 | (c >> 12)); out[o++] = (char)(0x80 | ((c >> 6) & 0x3F)); out[o++] = (char)(0x80 | (c & 0x3F)); }
+    }
+    out[o] = 0;
+    while (o > 0 && out[o - 1] == ' ') out[--o] = 0;
+    return o > 0 ? (*env)->NewStringUTF(env, out) : NULL;
 }
 
 JNIEXPORT jlong JNICALL JNI(nativeFramesPlayed)(JNIEnv *env, jclass clazz, jlong handle) {
@@ -571,6 +725,37 @@ JNIEXPORT jdouble JNICALL JNI(nativeMeasuredRate)(JNIEnv *env, jclass clazz, jlo
 JNIEXPORT jstring JNICALL JNI(nativeError)(JNIEnv *env, jclass clazz, jlong handle) {
     stream_t *s = (stream_t *)(intptr_t)handle;
     return (*env)->NewStringUTF(env, s ? s->error : "");
+}
+
+JNIEXPORT void JNICALL JNI(nativeSetDiagnosticsEnabled)(JNIEnv *env, jclass clazz, jlong handle, jboolean enabled) {
+    stream_t *s = (stream_t *)(intptr_t)handle;
+    if (s) usb_diag_set_enabled(&s->diagnostics, enabled);
+}
+
+JNIEXPORT jlongArray JNICALL JNI(nativeDiagnosticSnapshot)(JNIEnv *env, jclass clazz, jlong handle) {
+    long long values[USB_DIAG_VALUES];
+    jlong output[USB_DIAG_VALUES];
+    diagnostic_snapshot((stream_t *)(intptr_t)handle, values);
+    for (int i = 0; i < USB_DIAG_VALUES; i++) output[i] = (jlong)values[i];
+    jlongArray result = (*env)->NewLongArray(env, USB_DIAG_VALUES);
+    if (result) (*env)->SetLongArrayRegion(env, result, 0, USB_DIAG_VALUES, output);
+    return result;
+}
+
+JNIEXPORT jlongArray JNICALL JNI(nativeDiagnosticErrors)(JNIEnv *env, jclass clazz, jlong handle) {
+    stream_t *s = (stream_t *)(intptr_t)handle;
+    long long values[USB_DIAG_ERROR_CAPACITY * USB_DIAG_ERROR_FIELDS];
+    jlong output[USB_DIAG_ERROR_CAPACITY * USB_DIAG_ERROR_FIELDS];
+    if (!s) return (*env)->NewLongArray(env, 0);
+    while (atomic_flag_test_and_set_explicit(&s->diagnostics.error_lock, memory_order_acquire)) {}
+    int count = usb_diag_copy_errors(&s->diagnostics, values, USB_DIAG_ERROR_CAPACITY);
+    int length = count * USB_DIAG_ERROR_FIELDS;
+    for (int i = 0; i < length; i++) output[i] = (jlong)values[i];
+    jlongArray result = (*env)->NewLongArray(env, length);
+    if (result && length) (*env)->SetLongArrayRegion(env, result, 0, length, output);
+    if (result && !(*env)->ExceptionCheck(env)) usb_diag_consume_errors(&s->diagnostics, count);
+    atomic_flag_clear_explicit(&s->diagnostics.error_lock, memory_order_release);
+    return result;
 }
 
 JNIEXPORT void JNICALL JNI(nativeStop)(JNIEnv *env, jclass clazz, jlong handle) {

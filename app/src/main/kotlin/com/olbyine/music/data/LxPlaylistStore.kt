@@ -26,6 +26,7 @@ data class LxPlaylist(
         description = listOfNotNull(
             origin.takeIf { it.isNotBlank() },
             "${songs.size} 首",
+            songs.count { !it.isMatched }.takeIf { it > 0 }?.let { "待匹配 $it 首" },
         ).joinToString(" · "),
     )
 }
@@ -51,6 +52,10 @@ data class LxParsedPlaylist(
 
 class LxPlaylistStore(private val context: Context) {
     private val preferences = context.getSharedPreferences("lx_playlists", Context.MODE_PRIVATE)
+    private val _revision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val revision: kotlinx.coroutines.flow.StateFlow<Long> = _revision
+    private val _favoriteIds = kotlinx.coroutines.flow.MutableStateFlow(favoriteIds())
+    val favoriteIdsFlow: kotlinx.coroutines.flow.StateFlow<Set<Long>> = _favoriteIds
 
     fun all(): List<LxPlaylist> {
         val raw = preferences.getString(KEY, null)?.takeIf(String::isNotBlank) ?: return emptyList()
@@ -62,17 +67,7 @@ class LxPlaylistStore(private val context: Context) {
                 val songs = row.optJSONArray("songs")?.let { array ->
                     (0 until array.length()).mapNotNull { songIndex ->
                         val song = array.optJSONObject(songIndex) ?: return@mapNotNull null
-                        val songId = song.optLong("id", 0L)
-                        if (songId <= 0L) return@mapNotNull null
-                        KuwoSong(
-                            id = songId,
-                            title = song.optString("title"),
-                            artist = song.optString("artist"),
-                            album = song.optString("album"),
-                            durationMs = song.optLong("durationMs", 0L),
-                            coverUrl = song.optString("coverUrl").takeIf(String::isNotBlank),
-                            albumId = song.optLong("albumId", 0L),
-                        )
+                        LxSongCodec.decode(song)
                     }
                 }.orEmpty()
                 LxPlaylist(
@@ -89,20 +84,13 @@ class LxPlaylistStore(private val context: Context) {
     }
 
     fun save(playlists: List<LxPlaylist>) {
+        _revision.value += 1L
+        _favoriteIds.value = playlists.firstOrNull { it.id == FAVORITES_ID }?.songs?.map { it.storageId }?.toSet().orEmpty()
         val rows = JSONArray()
         playlists.forEach { playlist ->
             val songs = JSONArray()
             playlist.songs.forEach { song ->
-                songs.put(
-                    JSONObject()
-                        .put("id", song.id)
-                        .put("title", song.title)
-                        .put("artist", song.artist)
-                        .put("album", song.album)
-                        .put("durationMs", song.durationMs)
-                        .put("coverUrl", song.coverUrl.orEmpty())
-                        .put("albumId", song.albumId),
-                )
+                songs.put(LxSongCodec.encode(song))
             }
             rows.put(
                 JSONObject()
@@ -128,6 +116,32 @@ class LxPlaylistStore(private val context: Context) {
 
     fun find(id: String): LxPlaylist? = all().firstOrNull { it.id == id }
 
+    fun favorites(): LxPlaylist? = all().firstOrNull { it.id == FAVORITES_ID }
+
+    fun favoriteIds(): Set<Long> = favorites()?.songs?.map { it.storageId }?.toSet().orEmpty()
+
+    fun ensureFavorites(): LxPlaylist {
+        favorites()?.let { return it }
+        val playlist = LxPlaylist(
+            id = FAVORITES_ID,
+            name = FAVORITES_NAME,
+            songs = emptyList(),
+            createdAt = 0L,
+            origin = "本地歌单",
+        )
+        save(all() + playlist)
+        return playlist
+    }
+
+    fun toggleFavorite(song: KuwoSong): Boolean {
+        if (!song.isMatched) return false
+        val playlist = ensureFavorites()
+        val exists = playlist.songs.any { it.mediaId == song.mediaId }
+        val songs = if (exists) playlist.songs.filterNot { it.mediaId == song.mediaId } else playlist.songs + song
+        save(all().map { if (it.id == FAVORITES_ID) playlist.copy(songs = songs) else it })
+        return !exists
+    }
+
     fun create(name: String): LxPlaylist {
         val playlist = LxPlaylist(
             id = newId(),
@@ -149,11 +163,19 @@ class LxPlaylistStore(private val context: Context) {
     /** 追加歌曲，自动去重（同 songId 只保留一份）。 */
     fun addSongs(id: String, songs: List<KuwoSong>): Int {
         val target = find(id) ?: return 0
-        val existing = target.songs.map { it.id }.toMutableSet()
-        val fresh = songs.filter { existing.add(it.id) }
+        val existing = target.songs.map { it.mediaId }.toMutableSet()
+        val fresh = songs.filter { (id != FAVORITES_ID || it.isMatched) && existing.add(it.mediaId) }
         if (fresh.isEmpty()) return 0
         add(target.copy(songs = target.songs + fresh))
         return fresh.size
+    }
+
+    /** 按位置移除：没匹配上音源的歌 id 都是 0，按 id 删会误删一片或删不掉。 */
+    fun removeSongAt(id: String, index: Int): KuwoSong? {
+        val target = find(id) ?: return null
+        val song = target.songs.getOrNull(index) ?: return null
+        add(target.copy(songs = target.songs.toMutableList().apply { removeAt(index) }))
+        return song
     }
 
     fun removeSong(id: String, songId: Long) {
@@ -163,6 +185,8 @@ class LxPlaylistStore(private val context: Context) {
 
     companion object {
         private const val KEY = "playlists"
+        const val FAVORITES_ID = "favorites"
+        const val FAVORITES_NAME = "我的收藏"
 
         fun newId(): String = UUID.randomUUID().toString()
     }
@@ -216,6 +240,19 @@ object LxCodec {
 
     /** 单曲的洛雪 musicInfo 结构（v2），字段与原版导出保持一致。 */
     private fun musicInfo(song: KuwoSong): JSONObject {
+        song.original?.let { entry ->
+            return JSONObject()
+                .put("id", "${entry.source}_${entry.songmid}")
+                .put("name", entry.name)
+                .put("singer", entry.singer)
+                .put("source", entry.source)
+                .put("interval", entry.interval)
+                .put("meta", JSONObject()
+                    .put("songId", entry.songmid)
+                    .put("albumName", entry.albumName)
+                    .put("picUrl", entry.cover.orEmpty())
+                    .put("albumId", entry.albumId))
+        }
         val qualities = JSONArray()
         val qualityMap = JSONObject()
         listOf("128k", "320k", "flac").forEach { type ->

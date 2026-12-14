@@ -29,7 +29,7 @@ internal class TransitionController(
     private val createTailPlayer: () -> ExoPlayer,
     private val mainPlayer: () -> ExoPlayer?,
     private val mode: () -> TransitionMode,
-    private val seconds: () -> Int,
+    private val seconds: () -> Float,
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private val analyzer = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "olbyine-transition").apply { priority = Thread.MIN_PRIORITY } }
@@ -205,7 +205,7 @@ internal class TransitionController(
                 val outro = outgoing?.outroStartMs?.takeIf { it in (durationMs / 2) until end }
                 (outro?.let { end - it } ?: AUTO_DEFAULT_MS).coerceIn(AUTO_MIN_MS, AUTO_MAX_MS)
             }
-            else -> seconds().coerceIn(1, 12) * 1_000L
+            else -> (seconds().coerceIn(1f, 12f) * 1_000f).toLong()
         }.coerceAtMost(durationMs / 3)
         return Plan(startAtMs = (end - fade).coerceAtLeast(durationMs / 2), fadeMs = fade, incomingOffsetMs = incomingOffset)
     }

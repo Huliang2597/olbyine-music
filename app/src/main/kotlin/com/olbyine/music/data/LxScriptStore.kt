@@ -91,7 +91,7 @@ class LxScriptStore(private val context: Context) {
     }
 
     /** 启用中的脚本；是否已初始化由调用方决定（未初始化的会先跑一次初始化）。 */
-    fun enabled(): List<LxScript> = all().filter { it.enabled }
+    fun enabled(): List<LxScript> = all().filter { it.enabled }.take(1)
 
     fun markInitialized(id: String, sources: List<LxSourceInfo>) {
         val script = all().firstOrNull { it.id == id } ?: return

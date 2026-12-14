@@ -7,6 +7,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.runtime.State
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -90,8 +91,10 @@ internal fun OlbyineProgressBar(progress: (() -> Float)?, modifier: Modifier = M
         else androidx.compose.material3.LinearProgressIndicator(modifier, color = color, trackColor = trackColor)
         return
     }
-    val transition = rememberInfiniteTransition(label = "bar")
-    val slide by transition.animateFloat(-.4f, 1f, infiniteRepeatable(tween(1200, easing = LinearEasing)), label = "bar-slide")
+    // 有确定进度时不需要来回滑动的那段动画，别让它每帧白跑
+    val slide: State<Float>? = if (progress == null) {
+        rememberInfiniteTransition(label = "bar").animateFloat(-.4f, 1f, infiniteRepeatable(tween(1200, easing = LinearEasing)), label = "bar-slide")
+    } else null
     Canvas(modifier.defaultMinSize(minHeight = 4.dp)) {
         val h = size.height
         val radius = CornerRadius(h / 2f)
@@ -101,7 +104,7 @@ internal fun OlbyineProgressBar(progress: (() -> Float)?, modifier: Modifier = M
             if (f > 0f) drawRoundRect(color, size = Size((size.width * f).coerceAtLeast(h), h), cornerRadius = radius)
         } else {
             val segment = size.width * .4f
-            val x = slide * size.width
+            val x = (slide?.value ?: 0f) * size.width
             val left = x.coerceAtLeast(0f)
             val right = (x + segment).coerceAtMost(size.width)
             if (right > left) drawRoundRect(color, topLeft = Offset(left, 0f), size = Size(right - left, h), cornerRadius = radius)

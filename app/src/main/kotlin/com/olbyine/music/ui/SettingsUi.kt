@@ -56,7 +56,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.ScreenLockPortrait
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
 import androidx.compose.material.icons.automirrored.rounded.ShortText
@@ -72,7 +76,10 @@ import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.BlurOff
 import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ViewCarousel
@@ -194,8 +201,20 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 private enum class SettingsPage(val title: String, val subtitle: String, val icon: ImageVector) {
+    // 首页的大类，像手机设置一样按用途归类；点进去是这一类相关的全部设置
+    DISPLAY("显示", "界面风格、布局、玻璃材质、播放页画面与特效、全屏", Icons.Rounded.Palette),
+    PERSONAL("个性化", "锁屏播放、主题与强调色、主题设计、背景与二次元主题、播放页设计、应用图标", Icons.Rounded.Brush),
+    PLAYBACK("播放", "默认启动页、播放页行为、定时关闭、多应用播放、歌曲过渡", Icons.Rounded.PlayCircle),
+    LYRIC_HUB("歌词", "字号字重、时间偏移、在线歌词、通知栏 / 桌面 / 车载歌词", Icons.Rounded.Lyrics),
+    SOUND("声音", "均衡器、输出模式、USB 独占驱动与位完美", Icons.Rounded.Equalizer),
+    MUSIC("音乐与服务", "曲库与导入、网易云 / 洛雪 / Apple Music / WebDAV、下载管理", Icons.Rounded.LibraryMusic),
+    SYSTEM("系统", "触感反馈、备份与恢复、诊断日志、关于", Icons.Rounded.Info),
     APPEARANCE("外观与风格", "界面风格、主题、玻璃材质、背景与应用图标", Icons.Rounded.Palette),
     PLAYER("播放页", "动态封面、律动背景、玻璃按钮", Icons.Rounded.PlayCircle),
+    LOCKSCREEN("锁屏播放", "动态预览选样式、律动频谱调节、自己设计锁屏", Icons.Rounded.ScreenLockPortrait),
+    PLAYER_DESIGN("播放页设计", "像设计锁屏一样拼出整页播放界面，支持导入导出", Icons.Rounded.Brush),
+    THEME_DESIGN("主题设计", "自己做应用背景与强调色，可用二次元场景、图片和动效图层", Icons.Rounded.Palette),
+    WORKSHOP("创意工坊", "浏览、下载、分享主题 / 播放页 / 锁屏设计", Icons.Rounded.Storefront),
     PLAYER_BUTTONS("自定义播放页", "逐个开关播放页上的按钮，关闭后该位置留空、其他按钮不挪动", Icons.Rounded.Tune),
     LYRICS("歌词", "字号字重、时间偏移、高亮位置、自动匹配", Icons.Rounded.Lyrics),
     LYRIC_OUTPUT("歌词外显", "通知栏、状态栏、桌面小组件与车载歌词", Icons.Rounded.Notifications),
@@ -207,17 +226,25 @@ private enum class SettingsPage(val title: String, val subtitle: String, val ico
     DOWNLOADS("下载管理", "已下载的歌曲、占用空间与删除", Icons.Rounded.FileDownloadDone),
     BACKUP("备份与恢复", "把配置和登录信息导出，或备份到 WebDAV", Icons.Rounded.Backup),
     HAPTICS("触感反馈", "选择哪些操作带震动", Icons.Rounded.Vibration),
+    DIAGNOSTICS("诊断日志", "重现问题、保存日志以便排查", Icons.Rounded.BugReport),
     ABOUT("关于", "版本与开源许可", Icons.Rounded.Info),
 }
 
 private val SettingsSections = listOf(
-    "界面" to listOf(SettingsPage.APPEARANCE, SettingsPage.PLAYER, SettingsPage.HAPTICS),
-    "歌词" to listOf(SettingsPage.LYRICS, SettingsPage.LYRIC_OUTPUT),
-    "声音" to listOf(SettingsPage.AUDIO, SettingsPage.EQUALIZER, SettingsPage.TRANSITION),
-    "音乐" to listOf(SettingsPage.LIBRARY, SettingsPage.ONLINE, SettingsPage.DOWNLOADS),
-    "备份" to listOf(SettingsPage.BACKUP),
-    "" to listOf(SettingsPage.ABOUT),
+    "" to listOf(SettingsPage.DISPLAY, SettingsPage.PERSONAL),
+    "" to listOf(SettingsPage.PLAYBACK, SettingsPage.LYRIC_HUB, SettingsPage.SOUND),
+    "" to listOf(SettingsPage.MUSIC),
+    "" to listOf(SettingsPage.SYSTEM),
 )
+
+/** 大类页里只画这些分组（其余分组归到别的大类里）。为空表示不过滤。 */
+private val LocalSettingsOnly = androidx.compose.runtime.staticCompositionLocalOf<Set<String>?> { null }
+
+@Composable
+private fun OnlyGroups(vararg titles: String, content: @Composable () -> Unit) {
+    val only = remember(*titles) { titles.toSet() }
+    androidx.compose.runtime.CompositionLocalProvider(LocalSettingsOnly provides only, content = content)
+}
 
 @Composable
 internal fun SettingsScreen(
@@ -229,27 +256,21 @@ internal fun SettingsScreen(
     onExternalLyrics: () -> Unit,
     onNeteaseLogin: () -> Unit,
 ) {
-    var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
-    var parentPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
-    val closePage = {
-        if (parentPage != null) {
-            page = parentPage
-            parentPage = null
-        } else {
-            page = null
-        }
-    }
+    // 返回栈：首页 → 大类 → 具体页面 → 再下一级（如创意工坊）
+    var route by rememberSaveable { mutableStateOf("") }
+    val stack = remember(route) { route.split(',').filter(String::isNotEmpty).mapNotNull { name -> SettingsPage.entries.firstOrNull { it.name == name } } }
+    val closePage = { route = stack.dropLast(1).joinToString(",") { it.name } }
     val homeScroll = rememberSaveable(saver = androidx.compose.foundation.ScrollState.Saver) { androidx.compose.foundation.ScrollState(0) }
     val haptics = rememberHaptics()
-    androidx.compose.runtime.key(page) {
-        BackHandler(enabled = page != null && state.destination == com.olbyine.music.AppDestination.SETTINGS) { closePage() }
+    androidx.compose.runtime.key(route) {
+        BackHandler(enabled = stack.isNotEmpty() && state.destination == com.olbyine.music.AppDestination.SETTINGS) { closePage() }
     }
     val material = LocalStyleSpec.current.style == UiStyle.MATERIAL
     val axis = with(androidx.compose.ui.platform.LocalDensity.current) { 30.dp.roundToPx() }
     AnimatedContent(
-        targetState = page,
+        targetState = stack,
         transitionSpec = {
-            val forward = targetState != null
+            val forward = targetState.size > initialState.size
             if (material) {
                 (slideInHorizontally(tween(300, easing = OlbyineTokens.Motion.easeInOut)) { if (forward) axis else -axis } + fadeIn(tween(210, delayMillis = 90)))
                     .togetherWith(slideOutHorizontally(tween(300, easing = OlbyineTokens.Motion.easeInOut)) { if (forward) -axis else axis } + fadeOut(tween(90)))
@@ -259,22 +280,28 @@ internal fun SettingsScreen(
             }
         },
         label = "settings-page",
-    ) { shown ->
+    ) { shownStack ->
+        val shown = shownStack.lastOrNull()
+        val go: (SettingsPage) -> Unit = { next ->
+            haptics.light(HapticArea.MENUS)
+            route = (shownStack + next).joinToString(",") { it.name }
+        }
         if (shown == null) {
-            SettingsHome(state, bottomContentPadding, homeScroll) {
-                haptics.light(HapticArea.MENUS)
-                parentPage = null
-                page = it
-            }
+            // 用这一层自己的栈去推，连点两下也只进一层
+            SettingsHome(state, bottomContentPadding, homeScroll, go)
         } else {
             SettingsSubPage(shown.title, bottomContentPadding, onBack = closePage) {
                 when (shown) {
+                    SettingsPage.DISPLAY, SettingsPage.PERSONAL, SettingsPage.PLAYBACK, SettingsPage.LYRIC_HUB,
+                    SettingsPage.SOUND, SettingsPage.MUSIC, SettingsPage.SYSTEM ->
+                        CategoryPage(shown, state, viewModel, onPickBackground, onImportFont, go)
                     SettingsPage.APPEARANCE -> AppearancePage(state, viewModel, onPickBackground)
-                    SettingsPage.PLAYER -> PlayerSettingsPage(state, viewModel) {
-                        parentPage = SettingsPage.PLAYER
-                        page = SettingsPage.PLAYER_BUTTONS
-                    }
+                    SettingsPage.PLAYER -> PlayerSettingsPage(state, viewModel) { go(SettingsPage.PLAYER_BUTTONS) }
                     SettingsPage.PLAYER_BUTTONS -> PlayerButtonsPage(state, viewModel)
+                    SettingsPage.LOCKSCREEN -> LockScreenSettingsPage(state, viewModel)
+                    SettingsPage.PLAYER_DESIGN -> CustomDesignPage(state, viewModel, PURPOSE_PLAYER) { go(SettingsPage.WORKSHOP) }
+                    SettingsPage.THEME_DESIGN -> CustomDesignPage(state, viewModel, PURPOSE_THEME) { go(SettingsPage.WORKSHOP) }
+                    SettingsPage.WORKSHOP -> WorkshopPage(state, viewModel)
                     SettingsPage.LYRICS -> LyricsSettingsPage(state, viewModel, onImportFont)
                     SettingsPage.LYRIC_OUTPUT -> LyricOutputPage(state, viewModel)
                     SettingsPage.TRANSITION -> TransitionPage(state, viewModel)
@@ -285,10 +312,65 @@ internal fun SettingsScreen(
                     SettingsPage.HAPTICS -> HapticsPage(state, viewModel)
                     SettingsPage.DOWNLOADS -> DownloadManagerPage(viewModel)
                     SettingsPage.BACKUP -> BackupPage(viewModel)
+                    SettingsPage.DIAGNOSTICS -> DiagnosticPage(viewModel)
                     SettingsPage.ABOUT -> AboutPage(state, viewModel)
                 }
             }
         }
+    }
+}
+
+/**
+ * 大类页：把相关设置从原来各页里按分组挑出来放在一起，
+ * 内容多的（锁屏、设计、在线服务等）以入口形式放在这一类里，点进去是完整的原页面。
+ */
+@Composable
+private fun CategoryPage(
+    category: SettingsPage,
+    state: MainUiState,
+    viewModel: MainViewModel,
+    onPickBackground: () -> Unit,
+    onImportFont: () -> Unit,
+    onOpen: (SettingsPage) -> Unit,
+) {
+    val compact = LocalStyleSpec.current.style == UiStyle.IOS
+    val links: @Composable (List<SettingsPage>) -> Unit = { pages ->
+        SettingsGroup("") {
+            pages.forEachIndexed { index, page ->
+                if (index > 0) GroupDivider()
+                NavRow(page.icon, page.title, page.subtitle, badge = badgeFor(page, state), compact = compact) { onOpen(page) }
+            }
+        }
+    }
+    when (category) {
+        SettingsPage.DISPLAY -> {
+            OnlyGroups("界面风格", "布局", "材质", "玻璃参数") { AppearancePage(state, viewModel, onPickBackground) }
+            OnlyGroups("封面与背景", "控件", "特效（来自 React Bits）", "全屏") { PlayerSettingsPage(state, viewModel) { onOpen(SettingsPage.PLAYER_BUTTONS) } }
+            OnlyGroups("实验功能") { AppearancePage(state, viewModel, onPickBackground) }
+        }
+        SettingsPage.PERSONAL -> {
+            links(listOf(SettingsPage.LOCKSCREEN, SettingsPage.THEME_DESIGN, SettingsPage.PLAYER_DESIGN, SettingsPage.PLAYER_BUTTONS, SettingsPage.WORKSHOP))
+            OnlyGroups("主题", "自定义背景", "二次元主题", "应用图标") { AppearancePage(state, viewModel, onPickBackground) }
+        }
+        SettingsPage.PLAYBACK -> {
+            OnlyGroups("启动") { AppearancePage(state, viewModel, onPickBackground) }
+            OnlyGroups("播放", "屏幕", "多应用播放") { PlayerSettingsPage(state, viewModel) { onOpen(SettingsPage.PLAYER_BUTTONS) } }
+            TransitionPage(state, viewModel)
+        }
+        SettingsPage.LYRIC_HUB -> {
+            LyricsSettingsPage(state, viewModel, onImportFont)
+            LyricOutputPage(state, viewModel)
+        }
+        SettingsPage.SOUND -> {
+            links(listOf(SettingsPage.EQUALIZER))
+            AudioPage(state, viewModel)
+        }
+        SettingsPage.MUSIC -> {
+            links(listOf(SettingsPage.ONLINE, SettingsPage.DOWNLOADS))
+            LibrarySettingsPage(state, viewModel)
+        }
+        SettingsPage.SYSTEM -> links(listOf(SettingsPage.HAPTICS, SettingsPage.BACKUP, SettingsPage.DIAGNOSTICS, SettingsPage.ABOUT))
+        else -> Unit
     }
 }
 
@@ -305,7 +387,7 @@ private fun SettingsHome(state: MainUiState, bottomContentPadding: Dp, scroll: a
                 .padding(bottom = bottomContentPadding + 28.dp),
         ) {
             ScreenHeader("设置", "Olbyine ${BuildConfig.VERSION_NAME}")
-            StyleCard(state) { onOpen(SettingsPage.APPEARANCE) }
+            StyleCard(state) { onOpen(SettingsPage.DISPLAY) }
             val compact = LocalStyleSpec.current.style == UiStyle.IOS
             SettingsSections.forEach { (title, pages) ->
                 SettingsGroup(title) {
@@ -326,7 +408,9 @@ private fun badgeFor(page: SettingsPage, state: MainUiState): String? {
         SettingsPage.EQUALIZER -> if (settings.eqEnabled) EqBands.label(settings.eqPreset) else "关"
         SettingsPage.TRANSITION -> settings.transitionMode.label
         SettingsPage.AUDIO -> settings.outputMode().label
-        SettingsPage.APPEARANCE -> settings.uiStyle.label
+        SettingsPage.APPEARANCE, SettingsPage.DISPLAY -> settings.uiStyle.label
+        SettingsPage.SOUND -> settings.outputMode().label
+        SettingsPage.LOCKSCREEN -> if (settings.lockScreenPlayer) LockStyle.of(settings.lockScreenStyle).title else "关"
         else -> null
     }
 }
@@ -399,6 +483,13 @@ private fun CompactTitleBar(
 @Composable
 private fun AppearancePage(state: MainUiState, viewModel: MainViewModel, onPickBackground: () -> Unit) {
     val settings = state.settings
+    SettingsGroup("实验功能") {
+        SettingSwitch(
+            Icons.Rounded.Science, "Material 3 Expressive（Beta）",
+            "按 Android 17 的 Material 3 Expressive 规范重新绘制界面：分层的容器色、更粗的标题字重、更大的圆角、更舒展的动效，锁屏界面也可随屏幕旋转。仍在测试中，较低版本系统如出现显示异常，关掉即可恢复原样",
+            settings.expressiveBeta, viewModel::setExpressiveBeta,
+        )
+    }
     SettingsGroup("界面风格") { StylePicker(settings.uiStyle, viewModel::setUiStyle) }
     SettingsGroup("启动") {
         ChoiceRow(
@@ -492,11 +583,24 @@ private fun AppearancePage(state: MainUiState, viewModel: MainViewModel, onPickB
         SettingSwitch(Icons.Rounded.Layers, "液态玻璃小弹窗", "菜单与小弹窗使用液态玻璃；关闭时为毛玻璃",
             settings.glassPopups, viewModel::setGlassPopups)
         GroupDivider()
+        SettingSwitch(Icons.Rounded.BlurOff, "弹窗背景模糊", "关闭后菜单与弹窗不再调用系统模糊；部分机型上模糊会导致弹窗内容不可见时请关闭",
+            settings.glassBlur > 0f, { viewModel.setGlassBlur(if (it) 1f else 0f) })
+        GroupDivider()
         SettingSwitch(Icons.Rounded.Wallpaper, "封面毛玻璃背景", "音乐库、网易云和设置的背景使用正在播放歌曲封面的高斯模糊，卡片半透明",
             settings.artworkBackdrop, viewModel::setArtworkBackdrop)
     }
     SettingsGroup("玻璃参数") {
         GlassTuningEditor(settings.glassTuning) { t -> viewModel.setGlassTuning(t.highlight, t.blur, t.opacity, t.refraction, t.gyro) }
+    }
+    SettingsGroup("二次元主题") {
+        AnimeThemePicker(settings.animeTheme, viewModel::setAnimeTheme)
+        Text(
+            if (settings.customBackgroundPath != null) "已设置自定义背景时，二次元主题只改配色，背景仍用你的图"
+            else "背景插画全部由程序绘制，固定主题配色；选「关闭」恢复跟随封面取色",
+            Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
     SettingsGroup("自定义背景") {
         BackgroundRow(settings.customBackgroundPath, onPickBackground, viewModel::clearCustomBackground)
@@ -521,6 +625,10 @@ private fun PlayerSettingsPage(state: MainUiState, viewModel: MainViewModel, onO
             onClick = onOpenButtons,
         )
     }
+    SettingsGroup("播放") {
+        SettingSwitch(Icons.Rounded.PlayArrow, "播放单曲直接打开播放页", "点击单曲、搜索结果或歌单里的歌时自动跳到播放页；关闭后只播放，停留在当前页面",
+            settings.openPlayerOnPlay, viewModel::setOpenPlayerOnPlay)
+    }
     SettingsGroup("全屏") {
         ChoiceRow(
             Icons.Rounded.Fullscreen, "进入播放页时全屏", "隐藏状态栏和底部手势横条；仅在对应屏幕方向下生效",
@@ -531,15 +639,31 @@ private fun PlayerSettingsPage(state: MainUiState, viewModel: MainViewModel, onO
     SettingsGroup("屏幕") {
         SettingSwitch(Icons.Rounded.LightMode, "播放页常亮", "停留在播放页时不自动息屏；离开播放页或暂停播放后恢复正常息屏",
             settings.keepScreenOn, viewModel::setKeepScreenOn)
+        GroupDivider()
+        val sleep by viewModel.sleepTimer.collectAsState()
+        LinkRow(
+            Icons.Rounded.Bedtime, "定时关闭",
+            when {
+                sleep.endOfTrack -> "本曲结束后暂停播放"
+                sleep.remainingMs > 0L -> "剩余 ${sleepText(sleep.remainingMs)}"
+                else -> "未开启 · 到点自动暂停播放"
+            },
+            onClick = viewModel::openSleepTimer,
+        )
     }
     SettingsGroup("多应用播放") {
         SettingSwitch(Icons.Rounded.GraphicEq, "与其他应用同时播放", "不再申请音频焦点：其他应用播放时本应用不暂停也不降低音量，多个应用的声音由系统混合输出",
             settings.multiAppPlayback, viewModel::setMultiAppPlayback)
+        if (!settings.multiAppPlayback) {
+            GroupDivider()
+            SettingSwitch(Icons.Rounded.PlayArrow, "其他应用停止后自动继续", "听歌时切去别的应用看视频、听音频，这边会暂停；那边停止播放后自动接着放（90 分钟内有效）",
+                settings.resumeAfterOtherApp, viewModel::setResumeAfterOtherApp)
+        }
     }
     SettingsGroup("封面与背景") {
         ChoiceRow(
-            Icons.Rounded.Wallpaper, "背景样式", "Apple Music 流光：iOS 版的多层旋转封面 + 大半径模糊（参考 Lyricify-Backgrounds）；AMLL 流体：网页版 AMLL 的流动网格",
-            listOf("ios" to "Apple Music 流光", "amll" to "AMLL 流体"), settings.backgroundStyle, viewModel::setBackgroundStyle,
+            Icons.Rounded.Wallpaper, "背景样式", "Apple Music 流光或 AMLL 流体；关闭时底色跟随深浅模式，不显示图片、动态视频和背景特效",
+            listOf("ios" to "Apple Music 流光", "amll" to "AMLL 流体", "off" to "关闭"), settings.backgroundStyle, viewModel::setBackgroundStyle,
         )
         GroupDivider()
         SettingSwitch(Icons.Rounded.Animation, "动态封面", "有 Apple Music 动态封面的专辑，封面会动起来（需要联网，首次加载后缓存）",
@@ -552,6 +676,19 @@ private fun PlayerSettingsPage(state: MainUiState, viewModel: MainViewModel, onO
             settings.beatPulse, viewModel::setBeatPulse)
     }
     SettingsGroup("控件") {
+        SettingSwitch(Icons.Rounded.Fullscreen, "全屏封面", "竖屏时封面铺满播放页上半部分并向下渐隐融入背景，类似 Apple Music",
+            settings.fullScreenCover, viewModel::setFullScreenCover)
+        AnimatedVisibility(settings.fullScreenCover, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Column {
+                SliderRow("封面顶部渐隐", { "${it.roundToInt()} dp" }, settings.fullCoverTopFadeDp, 0f..160f,
+                    onValue = viewModel::setFullCoverTopFade)
+                SliderRow("封面底部渐隐", { "${(it * 100).roundToInt()}%" }, settings.fullCoverBottomFade, .04f..0.6f,
+                    onValue = viewModel::setFullCoverBottomFade)
+                Note("顶部：封面上缘融进背景的高度（封面贴顶时不生效）；底部：下缘渐隐和渐进模糊占封面高度的比例。", inset = true)
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+        GroupDivider()
         SettingSwitch(Icons.AutoMirrored.Rounded.ShortText, "播放页歌词预览", "封面下方显示逐字滚动的当前歌词，点按进入全屏歌词",
             settings.showLyricPreview, viewModel::setLyricPreviewEnabled)
         GroupDivider()
@@ -605,24 +742,28 @@ private fun PlayerButtonsPage(state: MainUiState, viewModel: MainViewModel) {
 private fun LyricsSettingsPage(state: MainUiState, viewModel: MainViewModel, onImportFont: () -> Unit) {
     val settings = state.settings
     SettingsGroup("显示") {
-        SliderRow("歌词字号", { "${it.roundToInt()} sp" }, settings.lyricFontSize, 20f..48f, steps = 27, onValue = viewModel::setLyricFontSize)
-        SliderRow("歌词字重", { it.roundToInt().toString() }, settings.lyricFontWeight.toFloat(), 100f..900f, steps = 7) {
+        SliderRow("歌词字号", { "%.1f sp".format(it) }, settings.lyricFontSize, 20f..48f, onValue = viewModel::setLyricFontSize)
+        SliderRow("歌词字重", { it.roundToInt().toString() }, settings.lyricFontWeight.toFloat(), 100f..900f) {
             viewModel.setLyricFontWeight(it.roundToInt())
         }
-        SliderRow("歌词行距", { "%.1f×".format(it) }, settings.lyricLineGap, 1f..2.4f, steps = 13, onValue = viewModel::setLyricLineGap)
-        SliderRow("未播放行透明度", { "${(it * 100).roundToInt()}%" }, settings.lyricInactiveOpacity, 0.16f..0.72f, onValue = viewModel::setLyricOpacity)
+        SliderRow("歌词行距", { "%.2f×".format(it) }, settings.lyricLineGap, 1f..2.4f, onValue = viewModel::setLyricLineGap)
+        SliderRow("未播放行透明度", { "${(it * 100).roundToInt()}%" }, settings.lyricInactiveOpacity, 0.2f..1.2f, onValue = viewModel::setLyricOpacity)
+        SliderRow("已播放行透明度", { "${(it * 100).roundToInt()}%" }, settings.lyricPlayedOpacity, 0.2f..1.2f, onValue = viewModel::setLyricPlayedOpacity)
         OffsetRow(settings.lyricOffsetMs, viewModel::setLyricOffset)
         AlignRow(settings.lyricAlignPosition, viewModel::setLyricAlignPosition)
         GroupDivider()
         SettingSwitch(Icons.Rounded.BlurOn, "歌词景深模糊", "非当前行逐渐模糊，像 Apple Music 一样（更耗电，逐字歌词可能更卡）",
             settings.lyricBlur, viewModel::setLyricBlur)
         GroupDivider()
+        SettingSwitch(Icons.Rounded.Lyrics, "逐字歌词", "唱到哪个字就高亮到哪个字；关闭后整行渐变高亮，低性能设备更流畅",
+            settings.lyricWordByWord, viewModel::setLyricWordByWord)
+        GroupDivider()
         SettingSwitch(Icons.Rounded.Translate, "显示翻译", "歌词带有翻译时，在每行下方显示",
             settings.lyricTranslation, viewModel::setLyricTranslation)
         GroupDivider()
         SettingSwitch(Icons.Rounded.Abc, "显示罗马音", "歌词带有罗马音（读音）时，在每行下方显示",
             settings.lyricRomanization, viewModel::setLyricRomanization)
-        SliderRow("翻译与罗马音字号", { "${(it * 100).roundToInt()}%" }, settings.lyricSubScale, .3f..1f, steps = 13,
+        SliderRow("翻译与罗马音字号", { "${(it * 100).roundToInt()}%" }, settings.lyricSubScale, .3f..1f,
             onValue = viewModel::setLyricSubScale)
         Spacer(Modifier.height(10.dp))
         GroupDivider()
@@ -694,19 +835,40 @@ private fun LyricOutputPage(state: MainUiState, viewModel: MainViewModel) {
     var widgetHelp by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     SettingsGroup("桌面小组件") {
-        LinkRow(Icons.Rounded.Widgets, "添加歌词小组件", "封面、逐字高亮的当前歌词、下一句和播放控制；长按桌面空白处也能在小组件列表里找到「Olbyine 歌词」") {
+        fun pin(provider: Class<*>, layout: Int) {
             val manager = AppWidgetManager.getInstance(context)
             val requested = manager.isRequestPinAppWidgetSupported && runCatching {
                 manager.requestPinAppWidget(
-                    ComponentName(context, LyricsWidgetProvider::class.java),
+                    ComponentName(context, provider),
                     android.os.Bundle().apply {
-                        putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, android.widget.RemoteViews(context.packageName, com.olbyine.music.R.layout.widget_lyrics))
+                        putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, android.widget.RemoteViews(context.packageName, layout))
                     },
                     com.olbyine.music.playback.WidgetActionReceiver.pinnedCallback(context),
                 )
             }.getOrDefault(false)
             widgetHelp = if (requested) 1 else 2
         }
+        LinkRow(Icons.Rounded.Widgets, "添加歌词小组件", "LyricKt 逐字歌词、翻译、上下句和播放控制；长按桌面空白处也能在小组件列表里找到「Olbyine 歌词」") {
+            pin(LyricsWidgetProvider::class.java, com.olbyine.music.R.layout.widget_lyrics)
+        }
+        GroupDivider()
+        LinkRow(androidx.compose.material.icons.Icons.Rounded.MusicNote, "添加播放中小组件", "4×1 横条：封面、当前歌词、进度条和播放控制") {
+            pin(com.olbyine.music.playback.NowPlayingWidgetProvider::class.java, com.olbyine.music.R.layout.widget_now_playing)
+        }
+        GroupDivider()
+        LinkRow(androidx.compose.material.icons.Icons.AutoMirrored.Rounded.QueueMusic, "添加播放队列小组件", "当前歌曲和接下来要播放的歌，点一首直接播放；拉高能显示更多") {
+            pin(com.olbyine.music.playback.QueueWidgetProvider::class.java, com.olbyine.music.R.layout.widget_queue)
+        }
+        GroupDivider()
+        LinkRow(androidx.compose.material.icons.Icons.Rounded.LibraryMusic, "添加歌单小组件", "「我喜欢」和你的歌单封面墙，点一个直接播放；拉高能显示两排") {
+            pin(com.olbyine.music.playback.PlaylistsWidgetProvider::class.java, com.olbyine.music.R.layout.widget_playlists)
+        }
+        GroupDivider()
+        WidgetStyleRow(settings.widgetStyle, viewModel::setWidgetStyle)
+        val widgetContext = LocalContext.current
+        val maxHz = remember(widgetContext) { displayMaxRefreshRate(widgetContext) }
+        SliderRow("歌词刷新帧率", { "%.0f 帧/秒".format(it) }, settings.widgetFps.coerceAtMost(maxHz), 2f..maxHz, viewModel::setWidgetFps)
+        Note("上限是这块屏幕的最高刷新率（%.0f Hz）。帧率越高歌词滚动、逐字扫光和动态背景越顺滑，也越耗电；只在亮屏、正在播放且不在 Olbyine 里时刷新。实际帧率还受桌面限制，部分桌面会把小组件更新合并。四种小组件共用上面选的样式。".format(maxHz))
     }
     if (widgetHelp == 1) {
         LaunchedEffect(Unit) {
@@ -770,9 +932,7 @@ private fun TransitionPage(state: MainUiState, viewModel: MainViewModel) {
     }
     AnimatedVisibility(settings.transitionMode == TransitionMode.CROSSFADE, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
         SettingsGroup("淡入淡出") {
-            SliderRow("过渡时长", { "${it.roundToInt()} 秒" }, settings.crossfadeSeconds.toFloat(), 1f..12f, steps = 10) {
-                viewModel.setCrossfadeSeconds(it.roundToInt())
-            }
+            SliderRow("过渡时长", { "%.1f 秒".format(it) }, settings.crossfadeSeconds, 1f..12f, onValue = viewModel::setCrossfadeSeconds)
             Spacer(Modifier.height(10.dp))
         }
     }
@@ -795,22 +955,8 @@ private fun AudioPage(state: MainUiState, viewModel: MainViewModel) {
     }
     AnimatedVisibility(mode == OutputMode.USB_DRIVER, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
         Column {
-            SettingsGroup("USB 独占驱动") {
-                UsbDriverRow(usbDriver, viewModel::retryUsbDriver)
-                if (usbDriver.status == UsbDriverStatus.READY || usbDriver.status == UsbDriverStatus.STREAMING) {
-                    if (settings.usbVolumeMode != UsbVolumeMode.FIXED) {
-                        SliderRow(
-                            if (usbDriver.hardwareVolume) "DAC 音量（硬件）" else "DAC 音量（软件）",
-                            { "${it.roundToInt()}%" },
-                            usbDriver.volume.toFloat(),
-                            0f..settings.usbMaxVolume.toFloat(),
-                            onValue = { viewModel.setUsbVolume(it.roundToInt()) },
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
-            }
-            SettingsGroup("高级（参考 Poweramp）") {
+            UsbExclusivePanel(usbDriver, settings, viewModel)
+            SettingsGroup("高级") {
                 ChoiceRow(
                     Icons.Rounded.HighQuality, "输出位深", "DAC 支持的位深中优先使用；自动 = 能用的最高位深",
                     listOf(0 to "自动", 16 to "16 位", 24 to "24 位", 32 to "32 位"), settings.usbBitDepth, viewModel::setUsbBitDepth,
@@ -823,13 +969,17 @@ private fun AudioPage(state: MainUiState, viewModel: MainViewModel) {
                     Icons.Rounded.Speaker, "音量控制", "固定满音量时由耳放 / DAC 自身旋钮控制音量，数据完全位完美",
                     UsbVolumeMode.entries.map { it to it.label }, settings.usbVolumeMode, viewModel::setUsbVolumeMode,
                 )
-                SliderRow("音量上限", { "${it.roundToInt()}%" }, settings.usbMaxVolume.toFloat(), 10f..100f, steps = 17) {
+                SliderRow("音量上限", { "${it.roundToInt()}%" }, settings.usbMaxVolume.toFloat(), 10f..100f) {
                     viewModel.setUsbMaxVolume(it.roundToInt())
                 }
-                SliderRow("缓冲长度", { "${it.roundToInt()} ms" }, settings.usbBufferMs.toFloat(), 80f..1000f, steps = 22) {
+                ChoiceRow(
+                    Icons.Rounded.Speed, "缓冲预设", "越长越不容易断音，越短拖动和暂停越跟手",
+                    listOf(120 to "低延迟", 240 to "均衡", 480 to "稳定", 800 to "超稳"), settings.usbBufferMs, viewModel::setUsbBufferMs,
+                )
+                SliderRow("缓冲长度", { "${it.roundToInt()} ms" }, settings.usbBufferMs.toFloat(), 80f..1000f) {
                     viewModel.setUsbBufferMs(it.roundToInt())
                 }
-                Note("缓冲越短，拖动和暂停越跟手；偶尔爆音时调长。改动在下一首歌开始时生效。", inset = true)
+                Note("缓冲越长越不容易断音；驱动会先攒够三分之一缓冲才出声，万一供不上会短暂停顿重新攒，而不是持续爆音。播放中修改会立刻生效（会有不到一个缓冲长度的短暂停顿）。", inset = true)
                 Spacer(Modifier.height(10.dp))
             }
         }
@@ -872,7 +1022,7 @@ private fun EqualizerPage(state: MainUiState, viewModel: MainViewModel) {
                 }
             }
         }
-        SliderRow("前级增益", { "${if (it > 0) "+" else ""}${"%.1f".format(it)} dB" }, settings.eqPreamp, -12f..6f, steps = 35, onValue = viewModel::setEqPreamp)
+        SliderRow("前级增益", { "${if (it > 0) "+" else ""}${"%.1f".format(it)} dB" }, settings.eqPreamp, -12f..6f, onValue = viewModel::setEqPreamp)
         Note("提升频段时会自动降低整体电平防止削波。", inset = true)
         Spacer(Modifier.height(8.dp))
     }
@@ -882,7 +1032,6 @@ private fun EqualizerPage(state: MainUiState, viewModel: MainViewModel) {
             { value -> when { value < -.01f -> "左 ${(-value * 100).roundToInt()}%"; value > .01f -> "右 ${(value * 100).roundToInt()}%"; else -> "居中" } },
             settings.balance,
             -1f..1f,
-            steps = 39,
             onValue = viewModel::setBalance,
         )
         Spacer(Modifier.height(4.dp))
@@ -925,8 +1074,8 @@ private fun LibrarySettingsPage(state: MainUiState, viewModel: MainViewModel) {
         LinkRow(
             Icons.Rounded.CleaningServices,
             "清理缓存",
-            cacheBytes?.let { "封面缩略图、歌单列表、在线信息、一起听与视频律动缓存，当前占用 ${formatDownloadSize(it)}" }
-                ?: "封面缩略图、歌单列表、在线信息、一起听与视频律动缓存",
+            cacheBytes?.let { "封面缩略图、歌单列表、在线信息与视频律动缓存，当前占用 ${formatDownloadSize(it)}" }
+                ?: "封面缩略图、歌单列表、在线信息与视频律动缓存",
             onClick = {
                 viewModel.clearCaches()
                 cacheScope.launch { kotlinx.coroutines.delay(400); cacheBytes = viewModel.cacheUsageBytes() }
@@ -981,19 +1130,43 @@ private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onE
                 settings.neteaseOnline, viewModel::setNeteaseOnline)
             GroupDivider()
             ChoiceRow(
-                Icons.Rounded.HighQuality, "在线音质", "高于账号权益的音质会自动降级",
-                NeteaseClient.QUALITIES, settings.neteaseQuality, viewModel::setNeteaseQuality,
+                Icons.Rounded.HighQuality, "Wi-Fi 音质", "连 Wi-Fi 在线播放时使用；高于账号权益会自动降级",
+                NeteaseClient.QUALITIES, settings.neteaseQualityWifi, viewModel::setNeteaseQualityWifi,
+            )
+            GroupDivider()
+            ChoiceRow(
+                Icons.Rounded.HighQuality, "移动数据音质", "用移动数据在线播放时使用，可单独压低以省流量",
+                NeteaseClient.QUALITIES, settings.neteaseQualityMobile, viewModel::setNeteaseQualityMobile,
             )
         }
+    }
+    SettingsGroup("网易云页面") {
+        val prefsContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+        remember(prefsContext) { NeteaseTabPrefs.load(prefsContext) }
+        ChoiceRow(
+            Icons.Rounded.ViewCarousel, "首页顶栏", "始终显示；滑动时显示（停下约 1.5 秒后自动收起，回到顶部时一直显示）；上滑隐藏、下滑显示",
+            NeteaseTabPrefs.HeaderModes, NeteaseTabPrefs.headerMode,
+        ) { NeteaseTabPrefs.setHeaderMode(prefsContext, it) }
+        GroupDivider()
+        NeteaseTabSwitches()
     }
     SettingsGroup("洛雪音乐") {
         ChoiceRow(
             Icons.Rounded.HighQuality,
-            "播放音质",
-            "高于曲目可用码率时会自动降级；无损与 Hi-Res 需要自定义源支持，内置直链最高 320k",
+            "Wi-Fi 音质",
+            "连 Wi-Fi 播放时使用；高于曲目可用码率会自动降级；无损与 Hi-Res 需要自定义源支持，内置直链最高 320k",
             com.olbyine.music.data.KuwoClient.QUALITIES,
-            settings.kuwoQuality,
-            viewModel::setKuwoQuality,
+            settings.kuwoQualityWifi,
+            viewModel::setKuwoQualityWifi,
+        )
+        GroupDivider()
+        ChoiceRow(
+            Icons.Rounded.HighQuality,
+            "移动数据音质",
+            "用移动数据播放时使用，可单独压低以省流量；高于曲目可用码率会自动降级",
+            com.olbyine.music.data.KuwoClient.QUALITIES,
+            settings.kuwoQualityMobile,
+            viewModel::setKuwoQualityMobile,
         )
         GroupDivider()
         LxCustomSourceSection { viewModel.showMessage(it) }
@@ -1162,7 +1335,8 @@ private class Credit(
 
 private val Credits = listOf(
     Credit("洛雪音乐 LX Music", "lyswhut/lx-music-desktop", "lyswhut", "Apache-2.0", "自定义源协议、榜单与推荐歌单接口的参考实现"),
-    Credit("Apple Music-like Lyrics", "Steve-xmh/applemusic-like-lyrics", "Steve-xmh", "AGPL-3.0", "歌词引擎（内置修改版）与流动背景算法", R.drawable.avatar_steve_xmh),
+    Credit("LyricKt", "Zennmn/LyricKt", "Zennmn", "AGPL-3.0", "全屏歌词引擎：原生 Android 歌词视图与 TTML 解析（逐字扫光、弹簧滚动、对唱与和声），移植自 AMLL"),
+    Credit("Apple Music-like Lyrics", "Steve-xmh/applemusic-like-lyrics", "Steve-xmh", "AGPL-3.0", "歌词动效的原始实现（经 LyricKt 移植）与流动背景算法", R.drawable.avatar_steve_xmh),
     Credit("AMLL DroidMate", "Zeehan2005/AMLL-DroidMate", "Zeehan2005", "AGPL-3.0", "歌词引擎的 Android 接入与歌词搜索", R.drawable.avatar_zeehan2005),
     Credit("AndroidLiquidGlass", "Kyant0/AndroidLiquidGlass", "Kyant0", "Apache-2.0", "液态玻璃透镜、折射与高光着色器", R.drawable.avatar_kyant0),
     Credit("Lyricify Lyrics Helper", "WXRIW/Lyricify-Lyrics-Helper", "WXRIW", "Apache-2.0", "歌词匹配算法与 Apple Music 歌词流程", R.drawable.avatar_wxriw),
@@ -1171,6 +1345,7 @@ private val Credits = listOf(
     Credit("LDDC", "chenmozhijin/LDDC", "chenmozhijin", "GPL-3.0", "QQ 音乐 QRC 逐字歌词解密", R.drawable.avatar_chenmozhijin),
     Credit("NeteaseCloudMusicApi", "Binaryify/NeteaseCloudMusicApi", "Binaryify", "MIT", "网易云音乐接口参考", R.drawable.avatar_binaryify),
     Credit("NeteaseCloudMusicApi Enhanced", "NeteaseCloudMusicApiEnhanced/api-enhanced", "NeteaseCloudMusicApiEnhanced", "MIT", "网易云音乐接口参考（听歌打卡、MV、播客等）", R.drawable.avatar_neteasecloudmusicapienhanced),
+    Credit("Music Party", "tabidachinokaze/music-party", "tabidachinokaze", "AGPL-3.0", "网易云官方多人一起听的接入（邀请链接、心跳同步、推歌切歌）与一起听通知的编解码", R.drawable.avatar_tabidachinokaze),
     Credit("soundcloud.py", "7x11x13/soundcloud.py", "7x11x13", "MIT", "SoundCloud v2 接口参考", R.drawable.avatar_7x11x13),
     Credit("Navidrome", "navidrome/navidrome", "navidrome", "GPL-3.0", "Subsonic / OpenSubsonic 接口", R.drawable.avatar_navidrome),
     Credit("Folia", "chthollyphile/folia-major", "chthollyphile", "AGPL-3.0", "MV 歌词动画的设计参考", R.drawable.avatar_chthollyphile),
@@ -1201,7 +1376,7 @@ private fun AboutPage(state: MainUiState, viewModel: MainViewModel) {
     SettingsGroup("") {
         AboutRow()
         GroupDivider()
-        LinkRow(Icons.Rounded.Gavel, "开源许可", "本应用内置 AMLL 修改版，整体以 AGPL-3.0 提供") { licensesVisible = true }
+        LinkRow(Icons.Rounded.Gavel, "开源许可", "歌词引擎来自 LyricKt（AMLL 的原生移植），整体以 AGPL-3.0 提供") { licensesVisible = true }
     }
     SettingsGroup("更新") {
         SettingSwitch(
@@ -1303,9 +1478,20 @@ private fun CreditRow(credit: Credit, onClick: () -> Unit) {
 }
 
 private fun glassColorsOf(page: SettingsPage): List<Color> = when (page) {
+    SettingsPage.DISPLAY -> GlassIconColors.blue
+    SettingsPage.PERSONAL -> GlassIconColors.purple
+    SettingsPage.PLAYBACK -> GlassIconColors.pink
+    SettingsPage.LYRIC_HUB -> GlassIconColors.indigo
+    SettingsPage.SOUND -> GlassIconColors.green
+    SettingsPage.MUSIC -> GlassIconColors.orange
+    SettingsPage.SYSTEM -> GlassIconColors.graphite
     SettingsPage.APPEARANCE -> GlassIconColors.purple
     SettingsPage.PLAYER -> GlassIconColors.pink
     SettingsPage.PLAYER_BUTTONS -> GlassIconColors.teal
+    SettingsPage.PLAYER_DESIGN -> GlassIconColors.pink
+    SettingsPage.THEME_DESIGN -> GlassIconColors.purple
+    SettingsPage.WORKSHOP -> GlassIconColors.orange
+    SettingsPage.LOCKSCREEN -> GlassIconColors.purple
     SettingsPage.LYRICS -> GlassIconColors.indigo
     SettingsPage.LYRIC_OUTPUT -> GlassIconColors.orange
     SettingsPage.TRANSITION -> GlassIconColors.teal
@@ -1316,6 +1502,7 @@ private fun glassColorsOf(page: SettingsPage): List<Color> = when (page) {
     SettingsPage.DOWNLOADS -> GlassIconColors.teal
     SettingsPage.BACKUP -> GlassIconColors.indigo
     SettingsPage.HAPTICS -> GlassIconColors.red
+    SettingsPage.DIAGNOSTICS -> GlassIconColors.teal
     SettingsPage.ABOUT -> GlassIconColors.graphite
 }
 
@@ -1339,7 +1526,7 @@ private fun NavRow(
         Spacer(Modifier.width(if (compact) 14.dp else 16.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = if (compact) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.titleSmall)
-            if (!compact) {
+            if (!compact && description.isNotBlank()) {
                 Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -1484,7 +1671,6 @@ private fun EqBandSlider(label: String, gain: Float, enabled: Boolean, onGain: (
         Text(
             when {
                 shown == 0f -> "0"
-                shown % 1f == 0f -> "%+.0f".format(shown)
                 else -> "%+.1f".format(shown)
             },
             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -1501,15 +1687,17 @@ private fun EqBandSlider(label: String, gain: Float, enabled: Boolean, onGain: (
                 }
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
-                    fun gainAt(y: Float) = (((1f - y / size.height) * 24f - 12f) * 2f).roundToInt() / 2f
+                    fun gainAt(y: Float) = (((1f - y / size.height) * 24f - 12f) * 10f).roundToInt() / 10f
                     detectVerticalDragGestures(
                         onDragStart = { dragging = gainAt(it.y).coerceIn(-12f, 12f) },
                         onDragEnd = { dragging?.let(onGain); dragging = null },
                         onDragCancel = { dragging = null },
                     ) { change, _ ->
                         val next = gainAt(change.position.y).coerceIn(-12f, 12f)
-                        if (next != dragging) {
-                            if (next == 0f || next.rem(3f) == 0f) haptics.tick(HapticArea.SWITCHES)
+                        val previous = dragging
+                        if (next != previous) {
+                            // 无极调节：越过 0 dB 或每 3 dB 刻度时轻震一下
+                            if (previous != null && kotlin.math.floor(previous / 3f) != kotlin.math.floor(next / 3f)) haptics.tick(HapticArea.SWITCHES)
                             dragging = next
                         }
                         change.consume()
@@ -1691,6 +1879,8 @@ private fun pinCustomShortcut(context: android.content.Context, uri: android.net
 @Composable
 internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
     val spec = LocalStyleSpec.current
+    // 大类页里只画属于这一类的分组
+    LocalSettingsOnly.current?.let { only -> if (title !in only) return }
     Column(Modifier.fillMaxWidth().padding(top = if (title.isBlank()) 14.dp else 20.dp)) {
         if (title.isNotBlank()) Overline(title, Modifier.padding(start = spec.cardMargin + 18.dp, bottom = 8.dp))
         Column(
@@ -1726,17 +1916,18 @@ internal fun GroupDivider() {
     )
 }
 
-private val SystemTileColors = listOf(
-    Color(0xFF0A84FF), Color(0xFF30D158), Color(0xFFFF9F0A), Color(0xFFFF453A), Color(0xFFBF5AF2),
-    Color(0xFFFF375F), Color(0xFF5E5CE6), Color(0xFF32ADE6), Color(0xFF8E8E93), Color(0xFF00C7BE),
-)
+/** 删除、退出登录这类危险操作才用红色；其余图标统一中性灰（原来按图标名随机分 10 种高饱和色，同屏像彩虹）。 */
+private val DangerIcon = Regex("Delete|Logout|ExitToApp|PersonRemove|NoAccounts|DeleteForever")
 
-private fun tileColorOf(icon: ImageVector): Color = SystemTileColors[(icon.name.hashCode() and 0x7fffffff) % SystemTileColors.size]
+private fun isDangerIcon(icon: ImageVector): Boolean = DangerIcon.containsMatchIn(icon.name)
 
 @Composable
 private fun IconTile(icon: ImageVector) {
     val colors = MaterialTheme.colorScheme
-    val hue = tileColorOf(icon)
+    val dark = colors.background.luminance() < .5f
+    val danger = isDangerIcon(icon)
+    // 中性灰底（和 iOS 风格的实心图标同一档灰）；危险操作用柔和的系统红
+    val hue = if (danger) Color(0xFFE5484D) else if (dark) Color(0xFF636366) else Color(0xFF8E8E93)
     val ios = LocalStyleSpec.current.style == UiStyle.IOS
     val tileSlot = Modifier.size(34.dp)
     when (LocalStyleSpec.current.iconTile) {
@@ -1770,7 +1961,7 @@ private fun IconTile(icon: ImageVector) {
                 icon,
                 null,
                 Modifier.align(Alignment.Center).size(24.dp),
-                tint = if (LocalStyleSpec.current.style == UiStyle.MATERIAL) colors.onSurfaceVariant else hue,
+                tint = if (danger) colors.error else colors.onSurfaceVariant,
             )
         }
     }
@@ -1819,7 +2010,6 @@ private fun SliderRow(
     valueText: (Float) -> String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
-    steps: Int = 0,
     onValue: (Float) -> Unit,
 ) {
     var sliderValue by remember(value) { mutableFloatStateOf(value) }
@@ -1833,7 +2023,6 @@ private fun SliderRow(
             onValueChange = { sliderValue = it },
             onValueChangeFinished = { onValue(sliderValue) },
             valueRange = range,
-            steps = steps,
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -1842,7 +2031,7 @@ private fun SliderRow(
 @Composable
 private fun OffsetRow(offsetMs: Long, onOffset: (Long) -> Unit) {
     var sliderValue by remember(offsetMs) { mutableFloatStateOf(offsetMs.toFloat()) }
-    val snapped = (sliderValue / 50f).roundToLong() * 50L
+    val snapped = sliderValue.roundToLong()
     Column(Modifier.fillMaxWidth().padding(start = 66.dp, end = 18.dp, top = 12.dp, bottom = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -1862,7 +2051,7 @@ private fun OffsetRow(offsetMs: Long, onOffset: (Long) -> Unit) {
             OlbyineSlider(
                 value = sliderValue,
                 onValueChange = { sliderValue = it },
-                onValueChangeFinished = { onOffset((sliderValue / 50f).roundToLong() * 50L) },
+                onValueChangeFinished = { onOffset(sliderValue.roundToLong()) },
                 valueRange = -5_000f..5_000f,
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
             )
@@ -1877,7 +2066,7 @@ private fun OffsetRow(offsetMs: Long, onOffset: (Long) -> Unit) {
 @Composable
 private fun AlignRow(position: Float, onPosition: (Float) -> Unit) {
     var sliderValue by remember(position) { mutableFloatStateOf(position) }
-    val snapped = (sliderValue * 100f).roundToInt() / 100f
+    val snapped = sliderValue
     val delta = ((.5f - snapped) * 100f).roundToInt()
     Column(Modifier.fillMaxWidth().padding(start = 66.dp, end = 18.dp, top = 12.dp, bottom = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1905,7 +2094,7 @@ private fun AlignRow(position: Float, onPosition: (Float) -> Unit) {
             OlbyineSlider(
                 value = sliderValue,
                 onValueChange = { sliderValue = it },
-                onValueChangeFinished = { onPosition((sliderValue * 100f).roundToInt() / 100f) },
+                onValueChangeFinished = { onPosition(sliderValue) },
                 valueRange = .15f..0.85f,
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
             )
@@ -2059,6 +2248,89 @@ private fun FloatingColorRow(selected: Int, onSelect: (Int) -> Unit) {
     }
 }
 
+/** 桌面歌词小组件的样式选择：横向滑动的预览卡片，背景/封面用和小组件完全相同的绘制代码。 */
+@Composable
+private fun WidgetStyleRow(selected: Int, onSelect: (Int) -> Unit) {
+    val context = LocalContext.current
+    val styles = com.olbyine.music.playback.WIDGET_STYLES
+    val current = com.olbyine.music.playback.widgetStyle(selected)
+    val cardWidth = 172.dp
+    val widthPx = with(androidx.compose.ui.platform.LocalDensity.current) { cardWidth.roundToPx() }
+    Column(Modifier.fillMaxWidth().padding(vertical = 16.dp)) {
+        Text("小组件样式", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 16.dp))
+        Text(
+            "${current.name} · ${current.description}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        Spacer(Modifier.height(12.dp))
+        // 静态、动态分开放：默认打开当前所选样式所在的一类
+        var showAnimated by remember { mutableStateOf(current.animated) }
+        val shown = remember(showAnimated) { styles.indices.filter { styles[it].animated == showAnimated } }
+        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SourceChip("静态 ${styles.count { !it.animated }}", !showAnimated) { showAnimated = false }
+            SourceChip("动态 ${styles.count { it.animated }}", showAnimated) { showAnimated = true }
+        }
+        Spacer(Modifier.height(12.dp))
+        androidx.compose.foundation.lazy.LazyRow(
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(shown.size, key = { shown[it] }) { position ->
+                val index = shown[position]
+                val style = styles[index]
+                val preview by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, style, widthPx) {
+                    fun render(time: Float, state: com.olbyine.music.playback.MotionState) = runCatching {
+                        com.olbyine.music.playback.LyricsWidgetRenderer.preview(context, style, widthPx, time, state).asImageBitmap()
+                    }.getOrNull()
+                    if (!style.animated) {
+                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { render(2.4f, com.olbyine.music.playback.MotionState()) }
+                        return@produceState
+                    }
+                    // 动态样式在卡片里直接动起来（只有滑到可见的卡片会被组合，所以不会一次画全部）
+                    val state = com.olbyine.music.playback.MotionState()
+                    val start = android.os.SystemClock.uptimeMillis()
+                    while (true) {
+                        val time = 2.4f + (android.os.SystemClock.uptimeMillis() - start) / 1000f
+                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { render(time, state) } ?: value
+                        kotlinx.coroutines.delay(50)
+                    }
+                }
+                val active = index == selected
+                val ring by animateColorAsState(
+                    if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    tween(160), label = "widget-style-ring",
+                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        Modifier
+                            .width(cardWidth + 8.dp)
+                            .border(2.dp, ring, androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
+                            .padding(4.dp)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                            // 模拟一张壁纸，半透明的「通透」样式也能看出效果
+                            .background(Brush.linearGradient(listOf(Color(0xFF9CC3E4), Color(0xFFE9C9DA), Color(0xFFF3E3B5))))
+                            .clickable(role = Role.RadioButton) { onSelect(index) },
+                    ) {
+                        Box(Modifier.width(cardWidth).height(cardWidth * (150f / 340f))) {
+                            preview?.let {
+                                androidx.compose.foundation.Image(it, contentDescription = style.name, modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        style.name,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SourceChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val background by animateColorAsState(
@@ -2175,7 +2447,7 @@ private fun ThemePreview(light: Boolean, modifier: Modifier) {
         Box(Modifier.fillMaxWidth(.45f).height(5.dp).clip(CircleShape).background(ink.copy(alpha = .35f)))
         Spacer(Modifier.weight(1f))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(16.dp).clip(RoundedCornerShape(5.dp)).background(MaterialTheme.colorScheme.primary))
+            Box(Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.primary))
             Spacer(Modifier.width(5.dp))
             Box(Modifier.weight(1f).height(5.dp).clip(CircleShape).background(ink.copy(alpha = .25f)))
         }
@@ -2329,7 +2601,7 @@ private fun AppleTokenDialog(hasToken: Boolean, onDismiss: () -> Unit, onSave: (
             }
         },
     ) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
+        Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
             Text(
                 "Apple Music 的歌词只提供给订阅用户，所以需要你自己的 media-user-token：\n" +
                     "1. 在电脑浏览器登录 music.apple.com（需要有效订阅）；\n" +
@@ -2424,4 +2696,241 @@ private fun GlassTuningEditor(tuning: GlassTuning, onChange: (GlassTuning) -> Un
     GroupDivider()
     SettingSwitch(Icons.Rounded.BlurOn, "高光随手机倾斜移动", "边缘高光跟随陀螺仪（重力感应），像真实玻璃一样随角度流动",
         tuning.gyro) { onChange(tuning.copy(gyro = it)) }
+}
+
+/** 屏幕支持的最高刷新率，用作小组件帧率滑块的上限。 */
+private fun displayMaxRefreshRate(context: android.content.Context): Float {
+    val manager = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+    val display = manager?.getDisplay(android.view.Display.DEFAULT_DISPLAY) ?: return 60f
+    val best = display.supportedModes.maxOfOrNull { it.refreshRate } ?: display.refreshRate
+    return best.roundToIntCompat().toFloat().coerceIn(30f, 240f)
+}
+
+private fun Float.roundToIntCompat(): Int = kotlin.math.round(this).toInt()
+
+
+@Composable
+private fun AnimeThemePicker(selected: String, onSelect: (String) -> Unit) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < .5f
+    val options = listOf(null) + AnimeThemes.options
+    Row(
+        Modifier.fillMaxWidth().padding(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        options.forEach { option ->
+            val id = option?.id.orEmpty()
+            val isSelected = if (option == null) !AnimeThemes.valid(selected) else id == selected
+            val borderWidth by animateDpAsState(if (isSelected) 2.dp else 1.dp, label = "anime-border")
+            val borderColor by animateColorAsState(
+                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                label = "anime-border-color",
+            )
+            Column(
+                Modifier.weight(1f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(role = Role.RadioButton) { onSelect(id) }
+                    .padding(2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    Modifier.fillMaxWidth().height(96.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(borderWidth, borderColor, RoundedCornerShape(12.dp)),
+                ) {
+                    if (option == null) {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                            Text("Aa", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    } else {
+                        AnimeBackdrop(option.id, dark, Modifier.fillMaxSize(), animated = isSelected)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    option?.label ?: "关闭",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+
+// ------------------------------------------------------------ USB 独占：重写后的面板
+
+@Composable
+private fun UsbExclusivePanel(state: UsbDriverState, settings: com.olbyine.music.data.UserSettings, viewModel: MainViewModel) {
+    val ready = state.status == UsbDriverStatus.READY || state.status == UsbDriverStatus.STREAMING
+    val plugged = androidx.compose.runtime.produceState<String?>(null, state.status) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.olbyine.music.playback.usb.UsbAudioDriver.pluggedDeviceName() }.getOrNull()
+        }
+    }.value
+    val stats by androidx.compose.runtime.produceState<com.olbyine.music.playback.usb.UsbLiveStats?>(null, state.status) {
+        while (state.status == UsbDriverStatus.STREAMING) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { com.olbyine.music.playback.usb.UsbAudioDriver.liveStats() }.getOrNull()
+            }
+            kotlinx.coroutines.delay(500)
+        }
+        value = null
+    }
+    val (label, tone) = when (state.status) {
+        UsbDriverStatus.OFF -> "已关闭" to StatusTone.IDLE
+        UsbDriverStatus.NO_DEVICE -> "等待插入 USB DAC" to StatusTone.IDLE
+        UsbDriverStatus.NEEDS_PERMISSION -> "需要 USB 访问权限" to StatusTone.WARN
+        UsbDriverStatus.READY -> "已独占，等待播放" to StatusTone.ACTIVE
+        UsbDriverStatus.STREAMING -> "正在直连输出" to StatusTone.ACTIVE
+        UsbDriverStatus.UNSUPPORTED -> "不是标准 USB 音频设备" to StatusTone.WARN
+        UsbDriverStatus.ERROR -> "连接出错" to StatusTone.ERROR
+    }
+    val toneColor = when (tone) {
+        StatusTone.ACTIVE -> MaterialTheme.colorScheme.primary
+        StatusTone.WARN -> Color(0xFFE0A33A)
+        StatusTone.ERROR -> MaterialTheme.colorScheme.error
+        StatusTone.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val info = state.info
+    val name = info?.product ?: state.deviceName ?: plugged ?: "未检测到 USB DAC"
+
+    // ---------- 设备：和其他设置页一样的分组卡片
+    SettingsGroup("设备") {
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconTile(Icons.Rounded.Usb)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val sub = listOfNotNull(info?.manufacturer, info?.chip?.takeIf { info.manufacturer == null }).joinToString(" · ")
+                if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(toneColor))
+                    Spacer(Modifier.width(6.dp))
+                    Text(label, style = MaterialTheme.typography.labelLarge, color = toneColor)
+                }
+            }
+        }
+        state.format?.let { format ->
+            GroupDivider()
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(format, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                if (state.bitPerfect) ValuePill("比特精确")
+            }
+        }
+        state.detail?.let {
+            GroupDivider()
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+        }
+        if (state.status == UsbDriverStatus.NEEDS_PERMISSION || state.status == UsbDriverStatus.ERROR || state.status == UsbDriverStatus.NO_DEVICE) {
+            Box(Modifier.padding(start = 66.dp, bottom = 14.dp)) {
+                PillButton("重新连接", viewModel::retryUsbDriver, style = PillStyle.TONAL, height = 34.dp)
+            }
+        }
+    }
+
+    HeadphoneCard(dacName = info?.product)
+
+    // ---------- 实时传输
+    stats?.let { live ->
+        SettingsGroup("实时传输") {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp)) {
+                Row {
+                    Text("缓冲", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                    Text("${live.bufferedMs} / ${live.capacityMs} ms", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.height(8.dp))
+                val fill = if (live.capacityMs > 0) (live.bufferedMs.toFloat() / live.capacityMs).coerceIn(0f, 1f) else 0f
+                val barColor = when { fill < .15f -> MaterialTheme.colorScheme.error; fill < .3f -> Color(0xFFE0A33A); else -> MaterialTheme.colorScheme.primary }
+                Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
+                    Box(Modifier.fillMaxWidth(fill).height(8.dp).clip(CircleShape).background(barColor))
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    UsbStat("断音次数", live.underruns.toString(), Modifier.weight(1f), warn = live.underruns > 0)
+                    UsbStat("DAC 实测时钟", if (live.measuredRate > 0) "%.1f Hz".format(live.measuredRate) else "自适应", Modifier.weight(1f))
+                    UsbStat("自动恢复", "${live.restarts} 次", Modifier.weight(1f), warn = live.restarts > 0)
+                }
+                if (live.underruns > 0) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("出现过断音：可以在下面把缓冲调到“稳定”或更长", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+
+    // ---------- 音量
+    if (ready && settings.usbVolumeMode != UsbVolumeMode.FIXED) {
+        SettingsGroup("音量") {
+            SliderRow(
+                if (state.hardwareVolume) "DAC 音量（硬件，不影响比特精确）" else "DAC 音量（软件）",
+                { "${it.roundToInt()}%" },
+                state.volume.toFloat(),
+                0f..settings.usbMaxVolume.toFloat(),
+                onValue = { viewModel.setUsbVolume(it.roundToInt()) },
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+
+    // ---------- 设备详情
+    if (info != null) {
+        SettingsGroup("设备详情") {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp)) {
+                UsbDetail("型号", info.product)
+                info.manufacturer?.let { UsbDetail("厂商", it) }
+                info.chip?.let { UsbDetail("方案", it) }
+                UsbDetail("VID:PID", "%04X:%04X".format(info.vendorId, info.productId))
+                UsbDetail("接口", listOfNotNull(info.usbVersion, info.speed, "UAC ${info.uac}.0").joinToString(" · "))
+                UsbDetail("输出端", info.outputs.joinToString("、").ifBlank { "未报告" })
+                info.serial?.let { UsbDetail("序列号", it) }
+                state.capabilities?.takeIf { it.isNotBlank() }?.let { UsbDetail("支持格式", it) }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "插在小尾巴上的有线耳机走的是模拟信号，USB 协议里没有耳机型号这项信息，所以只能显示 DAC 报告的输出端类型；USB-C 数字耳机则会直接显示为上面的型号。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsbStat(title: String, value: String, modifier: Modifier, warn: Boolean = false) {
+    Column(modifier.clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(10.dp)) {
+        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+            color = if (warn) Color(0xFFE0A33A) else MaterialTheme.colorScheme.onSurface, maxLines = 1)
+        Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+    }
+}
+
+@Composable
+private fun UsbDetail(title: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(88.dp))
+        Text(value, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun UsbBufferPresets(current: Int, onSelect: (Int) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        listOf(120 to "低延迟", 240 to "均衡", 480 to "稳定", 800 to "超稳").forEach { (ms, label) ->
+            val selected = current == ms
+            Column(
+                Modifier.clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest)
+                    .clickable { onSelect(ms) }.padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(label, style = MaterialTheme.typography.labelLarge, color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                Text("$ms ms", style = MaterialTheme.typography.labelSmall, color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = .8f) else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
 }

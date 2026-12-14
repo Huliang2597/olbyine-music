@@ -95,7 +95,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,7 +110,10 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.olbyine.music.data.Track
 import com.olbyine.music.playback.PlaybackState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -390,6 +395,7 @@ internal fun PillButton(
     style: PillStyle = PillStyle.FILLED,
     enabled: Boolean = true,
     height: Dp = 42.dp,
+    horizontalPadding: Dp = 18.dp,
 ) {
     val look = pillLook(style)
     val material = LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL
@@ -446,7 +452,7 @@ internal fun PillButton(
                 enabled = enabled,
                 role = Role.Button,
             ) { haptics.click(com.olbyine.music.data.HapticArea.MENUS); onClick() }
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -618,6 +624,7 @@ internal fun OlbyineSearchField(
     onValueChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
+    onSubmit: (() -> Unit)? = null,
 ) {
     val focusManager = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
@@ -626,15 +633,23 @@ internal fun OlbyineSearchField(
     val rim by animateColorAsState(if (focused) colors.primary.copy(alpha = .55f) else colors.primary.copy(alpha = 0f), tween(OlbyineTokens.Motion.standardMs), label = "search-rim")
     val glyph by animateColorAsState(if (focused) colors.primary else colors.onSurfaceVariant, tween(OlbyineTokens.Motion.standardMs), label = "search-glyph")
     val shape = if (LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.HYPEROS) RoundedCornerShape(16.dp) else CircleShape
+    var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    LaunchedEffect(value, focused) {
+        val laggingEcho = value.isNotEmpty() && value.length < field.text.length && field.text.startsWith(value)
+        if (!focused && !laggingEcho && value != field.text) field = TextFieldValue(value, TextRange(value.length))
+    }
     BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
+        value = field,
+        onValueChange = { next ->
+            field = next
+            if (next.text != value) onValueChange(next.text)
+        },
         modifier = modifier,
         singleLine = true,
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
         cursorBrush = SolidColor(colors.primary),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+        keyboardActions = KeyboardActions(onSearch = { onSubmit?.invoke(); focusManager.clearFocus() }),
         interactionSource = interaction,
         decorationBox = { inner ->
             Row(
@@ -650,14 +665,17 @@ internal fun OlbyineSearchField(
                 StyledIcon(Icons.Rounded.Search, null, Modifier.size(20.dp), tint = glyph)
                 Spacer(Modifier.width(10.dp))
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    SlideFade(visible = value.isEmpty()) {
+                    SlideFade(visible = field.text.isEmpty()) {
                         Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant, maxLines = 1)
                     }
                     inner()
                 }
-                AnimatedVisibility(value.isNotEmpty(), enter = fadeIn() + scaleIn(initialScale = .7f), exit = fadeOut() + scaleOut(targetScale = .7f)) {
+                AnimatedVisibility(field.text.isNotEmpty(), enter = fadeIn() + scaleIn(initialScale = .7f), exit = fadeOut() + scaleOut(targetScale = .7f)) {
                     Box(
-                        Modifier.size(34.dp).clip(CircleShape).clickable(onClickLabel = "清除搜索") { onValueChange("") },
+                        Modifier.size(34.dp).clip(CircleShape).clickable(onClickLabel = "清除搜索") {
+                            field = TextFieldValue("")
+                            onValueChange("")
+                        },
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(Modifier.size(20.dp).clip(CircleShape).background(colors.onSurfaceVariant.copy(alpha = .3f)), contentAlignment = Alignment.Center) {
@@ -761,6 +779,49 @@ internal fun frostedBarStyle(): GlassStyle {
 
 internal val LocalPageBackdrop = staticCompositionLocalOf { false }
 
+/**
+ * 头图向下渐隐成透明：和下面的列表（纯色底或毛玻璃背景）自然衔接，不留一条硬边。
+ * from 之前完全不透明，之后逐渐透明到底部。
+ */
+internal fun Modifier.fadeOutBottom(from: Float = .5f): Modifier = this
+    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        drawRect(
+            androidx.compose.ui.graphics.Brush.verticalGradient(
+                0f to Color.Black,
+                from to Color.Black,
+                from + (1f - from) * .55f to Color.Black.copy(alpha = .45f),
+                1f to Color.Transparent,
+            ),
+            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+        )
+    }
+
+/** 只含壁纸 / 封面背景 / 主题动画背景的那一层（开了背景时才有）。 */
+internal val LocalPageWallpaper = staticCompositionLocalOf<BackdropSource?> { null }
+
+/**
+ * 二级页面的底：开了背景时用高斯模糊后的背景加一层半透明底色，和主页面连成一体；
+ * 没开背景时就是纯色底。
+ */
+@Composable
+internal fun Modifier.pageSurface(): Modifier {
+    val colors = MaterialTheme.colorScheme
+    val wallpaper = LocalPageWallpaper.current ?: return this.background(colors.background)
+    val dark = colors.background.luminance() < .5f
+    val style = remember(colors.background, dark) {
+        GlassStyle(
+            cornerRadius = 0.dp,
+            blur = 26.dp,
+            tint = colors.background.copy(alpha = if (dark) .50f else .56f),
+            saturation = 1.25f,
+            fallback = colors.background,
+        )
+    }
+    return this.glass(wallpaper, style)
+}
+
 @Composable
 internal fun rememberBarAlpha(ramp: Dp, scrolled: () -> Float): () -> Float {
     if (LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL) {
@@ -862,7 +923,10 @@ internal fun EqualizerBars(playing: Boolean, color: Color, modifier: Modifier = 
     val tick = remember { androidx.compose.runtime.mutableIntStateOf(0) }
     @Suppress("NAME_SHADOWING")
     val playing = playing && !LocalReduceMotion.current
-    LaunchedEffect(playing) {
+    val paused = LocalMotionPaused.current
+    LaunchedEffect(playing, paused) {
+        // 被播放页整个盖住时看不见，不用每帧推进；露出来时接着动
+        if (paused) return@LaunchedEffect
         val start = System.nanoTime()
         var last = 0L
         while (true) {
@@ -928,7 +992,13 @@ internal fun TrackArtwork(
             key?.let { coverCache.get(it to decodeEdge)?.asImageBitmap() },
         )
     }
-    var previous by remember(track.id) { mutableStateOf<ImageBitmap?>(null) }
+    // 大图还没解码好时，先用缓存里同一张封面的其它尺寸垫着，避免打开播放页时先出占位色再闪出封面
+    var previous by remember(track.id, key) {
+        mutableStateOf<ImageBitmap?>(
+            if (bitmap != null || key == null) null
+            else COVER_EDGES.asSequence().filter { it != decodeEdge }.firstNotNullOfOrNull { coverCache.get(key to it) }?.asImageBitmap(),
+        )
+    }
     LaunchedEffect(key, decodeEdge) {
         if (bitmap != null || key == null) return@LaunchedEffect
         bitmap = withContext(Dispatchers.IO) {
@@ -1006,11 +1076,14 @@ internal fun PathImage(
     modifier: Modifier,
     maxEdge: Int = 720,
     contentDescription: String? = null,
+    /** 路径换了（资料刷新、重新下载了图）时先留着旧图，新图解好再盖上去，不回到占位再淡入（单个大图用，列表里别开）。 */
+    keepPrevious: Boolean = false,
     placeholder: @Composable () -> Unit = {},
 ) {
     var bitmap by remember(path, maxEdge) {
         mutableStateOf(path?.let { coverCache.get(it to maxEdge)?.asImageBitmap() })
     }
+    var previous by remember { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(path, maxEdge) {
         if (bitmap != null || path == null) return@LaunchedEffect
         bitmap = withContext(Dispatchers.IO) {
@@ -1023,43 +1096,64 @@ internal fun PathImage(
         if (bitmap != null) {
             fade.animateTo(1f, tween(OlbyineTokens.Motion.quickMs + 40, easing = OlbyineTokens.Motion.easeOut))
             covered = true
+            if (keepPrevious) previous = bitmap
         }
     }
     Box(modifier, contentAlignment = Alignment.Center) {
         val image = bitmap
-        if (image == null || !covered) placeholder()
+        val held = previous.takeIf { keepPrevious && it !== image }
+        if ((image == null || !covered) && held == null) placeholder()
+        if (held != null && (image == null || !covered)) {
+            androidx.compose.foundation.Image(held, contentDescription, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
         if (image != null) {
             androidx.compose.foundation.Image(image, contentDescription, Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }, contentScale = ContentScale.Crop)
         }
     }
 }
 
-private val remoteImageCache = android.util.LruCache<String, android.graphics.Bitmap>(24)
+private val urlImageSemaphore = Semaphore(2)
 
-@Composable
-internal fun UrlImage(url: String?, modifier: Modifier, placeholder: @Composable () -> Unit = {}) {
-    var bitmap by remember(url) { mutableStateOf(url?.let { remoteImageCache.get(it)?.asImageBitmap() }) }
-    LaunchedEffect(url) {
-        if (bitmap != null || url == null) return@LaunchedEffect
-        bitmap = withContext(Dispatchers.IO) {
-            runCatching {
-                val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                connection.connectTimeout = 8_000
-                connection.readTimeout = 10_000
-                connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
-                val bytes = connection.inputStream.use { it.readBytes() }
-                connection.disconnect()
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                var sample = 1
-                while (bounds.outWidth / sample > 256 || bounds.outHeight / sample > 256) sample *= 2
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-                    ?.also { remoteImageCache.put(url, it) }
-            }.getOrNull()?.asImageBitmap()
+private suspend fun loadUrlImage(url: String, edge: Int): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+    urlImageSemaphore.withPermit {
+        currentCoroutineContext().ensureActive()
+        try {
+            decodeRemote(url, edge).also { currentCoroutineContext().ensureActive() }
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (_: Exception) {
+            null
         }
     }
-    val fade = remember(url) { androidx.compose.animation.core.Animatable(if (bitmap != null) 1f else 0f) }
-    var covered by remember(url) { mutableStateOf(bitmap != null) }
+}
+
+internal fun remoteImageBytes(url: String): ByteArray {
+    val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+    connection.connectTimeout = 8_000
+    connection.readTimeout = 10_000
+    connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
+    return try {
+        connection.inputStream.use { it.readBytes() }
+    } finally {
+        connection.disconnect()
+    }
+}
+
+// GIF / 动态 WebP（如网易云会员动态背景）：能解成动图就循环播放，解不了就退回静态第一帧
+@Composable
+internal fun UrlImage(
+    url: String?,
+    modifier: Modifier,
+    edge: Int = SMALL_COVER_EDGE,
+    placeholder: @Composable () -> Unit = {},
+) {
+    var bitmap by remember(url, edge) { mutableStateOf(url?.let { coverCache.get(it to edge)?.asImageBitmap() }) }
+    LaunchedEffect(url, edge) {
+        if (bitmap != null || url == null) return@LaunchedEffect
+        bitmap = loadUrlImage(url, edge)?.asImageBitmap()
+    }
+    val fade = remember(url, edge) { androidx.compose.animation.core.Animatable(if (bitmap != null) 1f else 0f) }
+    var covered by remember(url, edge) { mutableStateOf(bitmap != null) }
     LaunchedEffect(bitmap) {
         if (bitmap != null) {
             fade.animateTo(1f, tween(150, easing = OlbyineTokens.Motion.easeOut))
@@ -1073,10 +1167,28 @@ internal fun UrlImage(url: String?, modifier: Modifier, placeholder: @Composable
             androidx.compose.foundation.Image(
                 image,
                 null,
-                Modifier.fillMaxSize().graphicsLayer { alpha = fade.value },
+                Modifier.fillMaxSize().then(if (covered) Modifier else Modifier.graphicsLayer { alpha = fade.value }),
                 contentScale = ContentScale.Crop,
             )
         }
+    }
+}
+
+@Composable
+internal fun UrlImageFit(url: String?, modifier: Modifier, maxEdge: Int = 1_600, placeholder: @Composable () -> Unit = {}) {
+    var bitmap by remember(url) { mutableStateOf(url?.let { coverCache.get(it to maxEdge)?.asImageBitmap() }) }
+    LaunchedEffect(url) {
+        if (bitmap != null || url == null) return@LaunchedEffect
+        bitmap = withContext(Dispatchers.IO) { decodeRemote(url, maxEdge) }?.asImageBitmap()
+    }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        val image = bitmap
+        if (image == null) placeholder() else androidx.compose.foundation.Image(
+            image,
+            null,
+            Modifier.fillMaxWidth().aspectRatio(image.width.toFloat() / image.height.coerceAtLeast(1)),
+            contentScale = ContentScale.Fit,
+        )
     }
 }
 
@@ -1097,11 +1209,11 @@ internal fun remoteArtworkFile(url: String): java.io.File? {
         repeat(3) { attempt ->
             val ok = runCatching {
                 val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                connection.connectTimeout = 8_000
-                connection.readTimeout = 12_000
-                connection.instanceFollowRedirects = true
-                connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
                 val bytes = try {
+                    connection.connectTimeout = 8_000
+                    connection.readTimeout = 12_000
+                    connection.instanceFollowRedirects = true
+                    connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
                     require(connection.responseCode in 200..299) { "HTTP ${connection.responseCode}" }
                     connection.inputStream.use { it.readBytes() }
                 } finally {
@@ -1122,16 +1234,26 @@ internal fun remoteArtworkFile(url: String): java.io.File? {
 internal suspend fun remoteArtworkPath(url: String?): String? =
     url?.let { withContext(Dispatchers.IO) { remoteArtworkFile(it)?.absolutePath } }
 
-private fun decodeRemote(url: String, maxEdge: Int): android.graphics.Bitmap? {
-    coverCache.get(url to maxEdge)?.let { return it }
-    val file = remoteArtworkFile(url) ?: return null
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(file.absolutePath, bounds)
-    if (bounds.outWidth <= 0) return null
-    var sampleSize = 1
-    while (bounds.outWidth / sampleSize > maxEdge || bounds.outHeight / sampleSize > maxEdge) sampleSize *= 2
-    return BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sampleSize })
-        ?.also { coverCache.put(url to maxEdge, it) }
+internal fun coverSampleSize(width: Int, height: Int, maxEdge: Int): Int {
+    if (width <= 0 || height <= 0 || maxEdge <= 0) return 1
+    var sample = 1
+    while (width / (sample * 2) >= maxEdge && height / (sample * 2) >= maxEdge) sample *= 2
+    return sample
+}
+
+internal fun decodeRemote(url: String, maxEdge: Int): android.graphics.Bitmap? {
+    val key = url to maxEdge
+    coverCache.get(key)?.let { return it }
+    return synchronized(remoteLocks.getOrPut("decode:$maxEdge:$url") { Any() }) {
+        coverCache.get(key)?.let { return@synchronized it }
+        val file = remoteArtworkFile(url) ?: return@synchronized null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0) return@synchronized null
+        val sampleSize = coverSampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
+        BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sampleSize })
+            ?.also { it.prepareToDraw(); coverCache.put(key, it) }
+    }
 }
 
 private val embeddedMisses = java.util.Collections.synchronizedSet(HashSet<String>())
@@ -1168,7 +1290,7 @@ private fun decodeEmbedded(context: android.content.Context, source: String, max
                 0,
                 bytes.size,
                 android.graphics.BitmapFactory.Options().apply { inSampleSize = sample },
-            )?.also { coverCache.put(key, it) }
+            )?.also { it.prepareToDraw(); coverCache.put(key, it) }
         } catch (t: Throwable) {
             embeddedMisses.add(source)
             null
@@ -1189,13 +1311,86 @@ private fun decodeCover(path: String, maxEdge: Int): android.graphics.Bitmap? {
         sampleSize *= 2
     }
     return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sampleSize })
-        ?.also { coverCache.put(key, it) }
+        ?.also { it.prepareToDraw(); coverCache.put(key, it) }
 }
 
 internal const val SMALL_COVER_EDGE = 256
+
+/**
+ * 封面底边的主色，压暗后用作全屏封面下方的纯色底（类似网易云的沉浸式播放页）。
+ * 取封面最下面 14% 的像素平均值，保留色相，把亮度压到 8%–16%、饱和度不超过 45%。
+ */
+private val COVER_EDGES = intArrayOf(LARGE_COVER_EDGE, 512, SMALL_COVER_EDGE)
+private val bottomColorCache = android.util.LruCache<String, Int>(256)
+
+private fun coverKey(track: Track): String? =
+    track.coverPath ?: track.artworkUrl ?: if (track.coverPath == null && track.artworkUrl == null) track.uri.substringBefore("#cue=") else null
+
+/** 已经算过的封面底色（同步读取，打开全屏封面时直接用，不再从深色过渡）。 */
+internal fun cachedCoverBottomColor(track: Track): Int? = coverKey(track)?.let(bottomColorCache::get)
+
+/** 切歌时提前算好全屏封面要用的底色并解码大图，展开播放页时立即可用。 */
+internal suspend fun prewarmFullCover(context: android.content.Context, track: Track) {
+    coverBottomColor(context, track)
+    val key = coverKey(track) ?: return
+    if (coverCache.get(key to LARGE_COVER_EDGE) != null) return
+    withContext(Dispatchers.IO) {
+        coverDecodeSemaphore.withPermit {
+            when {
+                track.coverPath != null -> decodeCover(key, LARGE_COVER_EDGE)
+                track.artworkUrl != null -> runCatching { decodeRemote(key, LARGE_COVER_EDGE) }.getOrNull()
+                else -> decodeEmbedded(context.applicationContext, key, LARGE_COVER_EDGE)
+            }
+        }
+    }
+}
+
+internal suspend fun coverBottomColor(context: android.content.Context, track: Track): Int? {
+    val key = coverKey(track) ?: return null
+    bottomColorCache.get(key)?.let { return it }
+    return computeCoverBottomColor(context, track)?.also { bottomColorCache.put(key, it) }
+}
+
+private suspend fun computeCoverBottomColor(context: android.content.Context, track: Track): Int? = withContext(Dispatchers.IO) {
+    val filePath = track.coverPath
+    val remotePath = track.artworkUrl
+    val embeddedSource = if (filePath == null && remotePath == null) track.uri.substringBefore("#cue=") else null
+    val key = filePath ?: remotePath ?: embeddedSource ?: return@withContext null
+    val edge = 64
+    val bitmap = coverCache.get(key to SMALL_COVER_EDGE) ?: coverDecodeSemaphore.withPermit {
+        when {
+            filePath != null -> decodeCover(filePath, edge)
+            remotePath != null -> runCatching { decodeRemote(key, edge) }.getOrNull()
+            else -> decodeEmbedded(context.applicationContext, key, edge)
+        }
+    } ?: return@withContext null
+    val small = if (bitmap.width > edge || bitmap.height > edge) {
+        android.graphics.Bitmap.createScaledBitmap(bitmap, edge, (edge * bitmap.height / bitmap.width.coerceAtLeast(1)).coerceAtLeast(1), true)
+    } else bitmap
+    val top = (small.height * .86f).toInt().coerceIn(0, small.height - 1)
+    var r = 0L; var g = 0L; var b = 0L; var n = 0L
+    for (y in top until small.height) for (x in 0 until small.width) {
+        val c = small.getPixel(x, y)
+        r += android.graphics.Color.red(c); g += android.graphics.Color.green(c); b += android.graphics.Color.blue(c); n++
+    }
+    if (n == 0L) return@withContext null
+    android.graphics.Color.rgb((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
+}
+
+/** 全屏封面页的底色：由封面底边的平均色压暗得到，保留色相（像 Apple Music 那样的深紫、深蓝），白字可读。 */
+internal fun fullCoverBaseColor(raw: Int): Int {
+    val hsl = FloatArray(3)
+    androidx.core.graphics.ColorUtils.colorToHSL(raw, hsl)
+    hsl[1] = (hsl[1] * .85f).coerceAtMost(.42f)
+    hsl[2] = (hsl[2] * .42f).coerceIn(.11f, .19f)
+    return androidx.core.graphics.ColorUtils.HSLToColor(hsl)
+}
 internal const val LARGE_COVER_EDGE = 1_024
 private val coverDecodeSemaphore = Semaphore(2)
-private val coverCache = object : android.util.LruCache<Pair<String, Int>, android.graphics.Bitmap>(32 * 1_024) {
+// 解好的图：按应用可用内存的 1/6 留（至少 32MB、最多 128MB）。原来固定 32MB，放不下几张大头图 / 大封面，
+// 来回切页就得反复解码、反复往 GPU 传，时不时卡一下
+private val coverCacheKb = (Runtime.getRuntime().maxMemory() / 1_024 / 6).toInt().coerceIn(32 * 1_024, 128 * 1_024)
+private val coverCache = object : android.util.LruCache<Pair<String, Int>, android.graphics.Bitmap>(coverCacheKb) {
     override fun sizeOf(key: Pair<String, Int>, value: android.graphics.Bitmap): Int = value.byteCount / 1_024
 }
 
@@ -1281,5 +1476,38 @@ internal fun Track.formatLabel(): String? {
         extension in setOf("dsf", "dff") -> "DSD"
         extension in setOf("ogg", "opus", "ape", "aac", "aiff", "aif", "wma") -> extension.uppercase()
         else -> null
+    }
+}
+
+
+/** 能动的远程图（GIF / 动态 WebP，比如网易云主页背景）：走本仓库的封面磁盘缓存，用系统 ImageDecoder 解码并播放。 */
+@Composable
+internal fun AnimatedUrlImage(url: String?, modifier: Modifier) {
+    val drawable by androidx.compose.runtime.produceState<android.graphics.drawable.Drawable?>(null, url) {
+        val target = url ?: return@produceState
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val file = remoteArtworkFile(target) ?: return@runCatching null
+                android.graphics.ImageDecoder.decodeDrawable(android.graphics.ImageDecoder.createSource(file)) { decoder, info, _ ->
+                    val scale = (1080f / info.size.width.coerceAtLeast(1)).coerceAtMost(1f)
+                    decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
+                }
+            }.getOrNull()
+        }
+    }
+    Box(modifier) {
+        val shown = drawable
+        if (shown != null) {
+            androidx.compose.ui.viewinterop.AndroidView(
+                factory = { context -> android.widget.ImageView(context).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP } },
+                modifier = Modifier.fillMaxSize(),
+                update = { view ->
+                    if (view.drawable !== shown) {
+                        view.setImageDrawable(shown)
+                        (shown as? android.graphics.drawable.AnimatedImageDrawable)?.start()
+                    }
+                },
+            )
+        }
     }
 }

@@ -25,7 +25,7 @@ class SettingsRepository(context: Context) {
     }
 
     fun setLyricInactiveOpacity(value: Float) = update {
-        it.copy(lyricInactiveOpacity = value.coerceIn(0.16f, 0.72f))
+        it.copy(lyricInactiveOpacity = value.coerceIn(0.2f, 1.2f))
     }
 
     fun setLyricOffsetMs(value: Long) = update {
@@ -43,6 +43,12 @@ class SettingsRepository(context: Context) {
     fun setAutomaticLyricsEnabled(value: Boolean) = update { it.copy(automaticLyricsEnabled = value) }
 
     fun setLyricPreviewEnabled(value: Boolean) = update { it.copy(showLyricPreview = value) }
+
+    fun setFullScreenCover(value: Boolean) = update { it.copy(fullScreenCover = value) }
+
+    fun setFullCoverTopFade(value: Float) = update { it.copy(fullCoverTopFadeDp = value.coerceIn(0f, 160f)) }
+
+    fun setFullCoverBottomFade(value: Float) = update { it.copy(fullCoverBottomFade = value.coerceIn(.04f, .6f)) }
 
     fun setLyricFontWeight(value: Int) = update {
         it.copy(lyricFontWeight = value.coerceIn(100, 900))
@@ -71,6 +77,10 @@ class SettingsRepository(context: Context) {
     fun setCustomBackgroundDim(value: Float) = update { it.copy(customBackgroundDim = value.coerceIn(0f, .8f)) }
 
     fun setCustomBackgroundOnPlayer(value: Boolean) = update { it.copy(customBackgroundOnPlayer = value) }
+    fun setAnimeTheme(value: String) = update { it.copy(animeTheme = value) }
+    fun setExpressiveBeta(value: Boolean) = update { it.copy(expressiveBeta = value) }
+    fun setPlayerDesign(id: String) = update { it.copy(playerDesignId = id) }
+    fun setThemeDesign(id: String, accent: Long) = update { it.copy(themeDesignId = id, themeAccent = accent) }
 
     fun setMotionCover(value: Boolean) = update { it.copy(motionCover = value) }
 
@@ -79,6 +89,8 @@ class SettingsRepository(context: Context) {
     fun setBeatPulse(value: Boolean) = update { it.copy(beatPulse = value) }
 
     fun setLyricBlur(value: Boolean) = update { it.copy(lyricBlur = value) }
+    fun setLyricPlayedOpacity(value: Float) = update { it.copy(lyricPlayedOpacity = value.coerceIn(.2f, 1.2f)) }
+    fun setLyricWordByWord(value: Boolean) = update { it.copy(lyricWordByWord = value) }
 
     fun setLyricTranslation(value: Boolean) = update { it.copy(lyricTranslation = value) }
 
@@ -87,11 +99,16 @@ class SettingsRepository(context: Context) {
     fun setLyricSubScale(value: Float) = update { it.copy(lyricSubScale = value.coerceIn(.3f, 1f)) }
 
     fun setFloatingLyrics(value: Boolean) = update { it.copy(floatingLyrics = value) }
+    fun setLockScreenPlayer(value: Boolean) = update { it.copy(lockScreenPlayer = value) }
+    fun setAodPlayer(value: Boolean) = update { it.copy(aodPlayer = value) }
+    fun setAodOverSystem(value: Boolean) = update { it.copy(aodOverSystem = value) }
 
     fun setFloatingLyricsMode(value: String) = update { it.copy(floatingLyricsMode = if (value == "scroll") "scroll" else "karaoke") }
 
     fun setFloatingLyricsLocked(value: Boolean) = update { it.copy(floatingLyricsLocked = value) }
     fun setFloatingLyricsColor(value: Int) = update { it.copy(floatingLyricsColor = value) }
+    fun setWidgetStyle(value: Int) = update { it.copy(widgetStyle = value) }
+    fun setWidgetFps(value: Float) = update { it.copy(widgetFps = value.coerceIn(2f, 240f)) }
 
     fun setLyricDoubleTapSeek(value: Boolean) = update { it.copy(lyricDoubleTapSeek = value) }
     fun setLyricMvStyle(value: String) = update { it.copy(lyricMvStyle = value) }
@@ -99,7 +116,7 @@ class SettingsRepository(context: Context) {
     fun setShowSourceSwitch(value: Boolean) = update { it.copy(showSourceSwitch = value) }
 
 
-    fun setBackgroundStyle(value: String) = update { it.copy(backgroundStyle = if (value == "amll") "amll" else "ios") }
+    fun setBackgroundStyle(value: String) = update { it.copy(backgroundStyle = when (value) { "amll", "off" -> value; else -> "ios" }) }
 
     fun setUiStyle(value: UiStyle) = update { it.copy(uiStyle = value) }
 
@@ -125,7 +142,7 @@ class SettingsRepository(context: Context) {
     fun setNotificationLyrics(value: Boolean) = update { it.copy(notificationLyrics = value) }
     fun setBluetoothLyrics(value: Boolean) = update { it.copy(bluetoothLyrics = value) }
     fun setTransitionMode(value: TransitionMode) = update { it.copy(transitionMode = value) }
-    fun setCrossfadeSeconds(value: Int) = update { it.copy(crossfadeSeconds = value.coerceIn(1, 12)) }
+    fun setCrossfadeSeconds(value: Float) = update { it.copy(crossfadeSeconds = value.coerceIn(1f, 12f)) }
     fun setFloatOutput(value: Boolean) = update { it.copy(floatOutput = value) }
     fun setEqEnabled(value: Boolean) = update { it.copy(eqEnabled = value) }
     fun setEqPreset(name: String) = update { current ->
@@ -152,16 +169,24 @@ class SettingsRepository(context: Context) {
 
     fun setNeteaseDownloadCover(value: Boolean) = update { it.copy(neteaseDownloadCover = value) }
 
-    fun setKuwoQuality(value: String) = update { it.copy(kuwoQuality = value) }
+    fun setKuwoQualityWifi(value: String) = update { it.copy(kuwoQualityWifi = value) }
+
+    fun setKuwoQualityMobile(value: String) = update { it.copy(kuwoQualityMobile = value) }
+
+    fun setOpenPlayerOnPlay(value: Boolean) = update { it.copy(openPlayerOnPlay = value) }
 
     fun setAutoUpdateCheck(value: Boolean) = update { it.copy(autoUpdateCheck = value) }
-    fun setNeteaseQuality(value: String) = update { it.copy(neteaseQuality = value) }
+    fun setNeteaseQualityWifi(value: String) = update { it.copy(neteaseQualityWifi = value) }
+
+    fun setNeteaseQualityMobile(value: String) = update { it.copy(neteaseQualityMobile = value) }
 
     fun setPlayerFullscreen(value: String) = update { it.copy(playerFullscreen = value) }
 
     fun setKeepScreenOn(value: Boolean) = update { it.copy(keepScreenOn = value) }
 
     fun setMultiAppPlayback(value: Boolean) = update { it.copy(multiAppPlayback = value) }
+    fun setResumeAfterOtherApp(value: Boolean) = update { it.copy(resumeAfterOtherApp = value) }
+    fun setLockScreenStyle(value: String) = update { it.copy(lockScreenStyle = value) }
 
     fun setStartPage(value: String) = update { it.copy(startPage = value) }
 
@@ -184,6 +209,9 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_STATUS_BAR_LYRICS, next.statusBarLyricsEnabled)
             .putBoolean(KEY_AUTOMATIC_LYRICS, next.automaticLyricsEnabled)
             .putBoolean(KEY_LYRIC_PREVIEW, next.showLyricPreview)
+            .putBoolean(KEY_FULL_SCREEN_COVER, next.fullScreenCover)
+            .putFloat(KEY_FULL_COVER_TOP_FADE, next.fullCoverTopFadeDp)
+            .putFloat(KEY_FULL_COVER_BOTTOM_FADE, next.fullCoverBottomFade)
             .putInt(KEY_LYRIC_WEIGHT, next.lyricFontWeight)
             .putString(KEY_LYRIC_FONT_PATH, next.lyricFontPath)
             .putBoolean(KEY_USB_BIT_PERFECT, next.usbBitPerfectEnabled)
@@ -200,17 +228,29 @@ class SettingsRepository(context: Context) {
             .putFloat(KEY_CUSTOM_BG_BLUR, next.customBackgroundBlur)
             .putFloat(KEY_CUSTOM_BG_DIM, next.customBackgroundDim)
             .putBoolean(KEY_CUSTOM_BG_PLAYER, next.customBackgroundOnPlayer)
+            .putString(KEY_ANIME_THEME, next.animeTheme)
+            .putBoolean(KEY_EXPRESSIVE_BETA, next.expressiveBeta)
+            .putString(KEY_PLAYER_DESIGN, next.playerDesignId)
+            .putString(KEY_THEME_DESIGN, next.themeDesignId)
+            .putLong(KEY_THEME_ACCENT, next.themeAccent)
             .putBoolean(KEY_MOTION_COVER, next.motionCover)
             .putBoolean(KEY_MOTION_BACKGROUND, next.motionBackground)
             .putBoolean(KEY_BEAT_PULSE, next.beatPulse)
             .putBoolean(KEY_LYRIC_BLUR, next.lyricBlur)
+            .putFloat("lyric_played_opacity", next.lyricPlayedOpacity)
+            .putBoolean("lyric_word_by_word", next.lyricWordByWord)
             .putBoolean(KEY_LYRIC_TRANSLATION, next.lyricTranslation)
             .putBoolean(KEY_LYRIC_ROMANIZATION, next.lyricRomanization)
             .putFloat(KEY_LYRIC_SUB_SCALE, next.lyricSubScale)
             .putBoolean(KEY_FLOATING_LYRICS, next.floatingLyrics)
+            .putBoolean(KEY_LOCK_SCREEN_PLAYER, next.lockScreenPlayer)
+            .putBoolean("aod_player", next.aodPlayer)
+            .putBoolean("aod_over_system", next.aodOverSystem)
             .putString(KEY_FLOATING_LYRICS_MODE, next.floatingLyricsMode)
             .putBoolean(KEY_FLOATING_LYRICS_LOCKED, next.floatingLyricsLocked)
             .putInt(KEY_FLOATING_LYRICS_COLOR, next.floatingLyricsColor)
+            .putInt(KEY_WIDGET_STYLE, next.widgetStyle)
+            .putFloat(KEY_WIDGET_FPS, next.widgetFps)
             .putBoolean(KEY_LYRIC_DOUBLE_TAP_SEEK, next.lyricDoubleTapSeek)
             .putString(KEY_LYRIC_MV_STYLE, next.lyricMvStyle)
             .putBoolean(KEY_SOURCE_SWITCH, next.showSourceSwitch)
@@ -230,7 +270,7 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_NOTIFICATION_LYRICS, next.notificationLyrics)
             .putBoolean(KEY_BLUETOOTH_LYRICS, next.bluetoothLyrics)
             .putString(KEY_TRANSITION, next.transitionMode.name)
-            .putInt(KEY_CROSSFADE, next.crossfadeSeconds)
+            .putFloat(KEY_CROSSFADE, next.crossfadeSeconds)
             .putBoolean(KEY_FLOAT_OUTPUT, next.floatOutput)
             .putBoolean(KEY_EQ_ENABLED, next.eqEnabled)
             .putString(KEY_EQ_PRESET, next.eqPreset)
@@ -247,12 +287,17 @@ class SettingsRepository(context: Context) {
             .putString(KEY_NETEASE_DOWNLOAD_QUALITY, next.neteaseDownloadQuality)
             .putBoolean(KEY_NETEASE_DOWNLOAD_LYRICS, next.neteaseDownloadLyrics)
             .putBoolean(KEY_NETEASE_DOWNLOAD_COVER, next.neteaseDownloadCover)
-            .putString(KEY_KUWO_QUALITY, next.kuwoQuality)
+            .putString(KEY_KUWO_QUALITY_WIFI, next.kuwoQualityWifi)
+            .putString(KEY_KUWO_QUALITY_MOBILE, next.kuwoQualityMobile)
+            .putBoolean(KEY_OPEN_PLAYER_ON_PLAY, next.openPlayerOnPlay)
             .putBoolean(KEY_AUTO_UPDATE, next.autoUpdateCheck)
-            .putString(KEY_NETEASE_QUALITY, next.neteaseQuality)
+            .putString(KEY_NETEASE_QUALITY_WIFI, next.neteaseQualityWifi)
+            .putString(KEY_NETEASE_QUALITY_MOBILE, next.neteaseQualityMobile)
                 .putString(KEY_PLAYER_FULLSCREEN, next.playerFullscreen)
                 .putBoolean(KEY_KEEP_SCREEN_ON, next.keepScreenOn)
                 .putBoolean(KEY_MULTI_APP_PLAYBACK, next.multiAppPlayback)
+                .putBoolean(KEY_RESUME_AFTER_OTHER_APP, next.resumeAfterOtherApp)
+                .putString(KEY_LOCK_SCREEN_STYLE, next.lockScreenStyle)
                 .putString(KEY_START_PAGE, next.startPage)
                 .putString(KEY_START_LIBRARY_SECTION, next.startLibrarySection)
                 .putString(KEY_START_PROVIDER, next.startStreamingProvider)
@@ -276,6 +321,10 @@ class SettingsRepository(context: Context) {
         .getOrElse { fallback }
 
     private fun read(): UserSettings {
+        // 背景随节奏律动改为默认关闭：老版本存下的“开”也一次性关掉，之后用户自己再打开就保持打开
+        if (!preferences.contains(KEY_BEAT_PULSE_RESET)) {
+            preferences.edit().putBoolean(KEY_BEAT_PULSE, false).putBoolean(KEY_BEAT_PULSE_RESET, true).apply()
+        }
         val theme = runCatching {
             ThemeMode.valueOf(s(KEY_THEME, null) ?: ThemeMode.SYSTEM.name)
         }.getOrDefault(ThemeMode.SYSTEM)
@@ -290,6 +339,9 @@ class SettingsRepository(context: Context) {
             statusBarLyricsEnabled = b(KEY_STATUS_BAR_LYRICS, false),
             automaticLyricsEnabled = b(KEY_AUTOMATIC_LYRICS, false),
             showLyricPreview = b(KEY_LYRIC_PREVIEW, true),
+            fullScreenCover = b(KEY_FULL_SCREEN_COVER, false),
+            fullCoverTopFadeDp = f(KEY_FULL_COVER_TOP_FADE, 44f).coerceIn(0f, 160f),
+            fullCoverBottomFade = f(KEY_FULL_COVER_BOTTOM_FADE, .20f).coerceIn(.04f, .6f),
             lyricFontWeight = i(KEY_LYRIC_WEIGHT, 700).coerceIn(100, 900),
             lyricFontPath = s(KEY_LYRIC_FONT_PATH, null),
             usbBitPerfectEnabled = b(KEY_USB_BIT_PERFECT, true),
@@ -306,17 +358,29 @@ class SettingsRepository(context: Context) {
             customBackgroundBlur = f(KEY_CUSTOM_BG_BLUR, 0.35f),
             customBackgroundDim = f(KEY_CUSTOM_BG_DIM, 0.35f),
             customBackgroundOnPlayer = b(KEY_CUSTOM_BG_PLAYER, false),
+            animeTheme = s(KEY_ANIME_THEME, null).orEmpty(),
+            expressiveBeta = b(KEY_EXPRESSIVE_BETA, false),
+            playerDesignId = s(KEY_PLAYER_DESIGN, null).orEmpty(),
+            themeDesignId = s(KEY_THEME_DESIGN, null).orEmpty(),
+            themeAccent = runCatching { preferences.getLong(KEY_THEME_ACCENT, 0L) }.getOrDefault(0L),
             motionCover = b(KEY_MOTION_COVER, true),
             motionBackground = b(KEY_MOTION_BACKGROUND, false),
-            beatPulse = b(KEY_BEAT_PULSE, true),
+            beatPulse = b(KEY_BEAT_PULSE, false),
             lyricBlur = b(KEY_LYRIC_BLUR, false),
+            lyricPlayedOpacity = f("lyric_played_opacity", .85f),
+            lyricWordByWord = b("lyric_word_by_word", true),
             lyricTranslation = b(KEY_LYRIC_TRANSLATION, true),
             lyricRomanization = b(KEY_LYRIC_ROMANIZATION, true),
             lyricSubScale = f(KEY_LYRIC_SUB_SCALE, .5f).coerceIn(.3f, 1f),
             floatingLyrics = b(KEY_FLOATING_LYRICS, false),
+            lockScreenPlayer = b(KEY_LOCK_SCREEN_PLAYER, false),
+            aodPlayer = b("aod_player", false),
+            aodOverSystem = b("aod_over_system", false),
             floatingLyricsMode = s(KEY_FLOATING_LYRICS_MODE, null) ?: "karaoke",
             floatingLyricsLocked = b(KEY_FLOATING_LYRICS_LOCKED, false),
             floatingLyricsColor = i(KEY_FLOATING_LYRICS_COLOR, 0),
+            widgetStyle = i(KEY_WIDGET_STYLE, 0),
+            widgetFps = f(KEY_WIDGET_FPS, 30f).coerceIn(2f, 240f),
             lyricDoubleTapSeek = b(KEY_LYRIC_DOUBLE_TAP_SEEK, true),
             lyricMvStyle = s(KEY_LYRIC_MV_STYLE, null).orEmpty(),
             showSourceSwitch = b(KEY_SOURCE_SWITCH, true),
@@ -337,7 +401,7 @@ class SettingsRepository(context: Context) {
             notificationLyrics = b(KEY_NOTIFICATION_LYRICS, false),
             bluetoothLyrics = b(KEY_BLUETOOTH_LYRICS, false),
             transitionMode = runCatching { TransitionMode.valueOf(s(KEY_TRANSITION, null) ?: "OFF") }.getOrDefault(TransitionMode.OFF),
-            crossfadeSeconds = i(KEY_CROSSFADE, 6),
+            crossfadeSeconds = f(KEY_CROSSFADE, 6f),
             floatOutput = b(KEY_FLOAT_OUTPUT, false),
             eqEnabled = b(KEY_EQ_ENABLED, false),
             eqPreset = s(KEY_EQ_PRESET, null) ?: "flat",
@@ -355,12 +419,17 @@ class SettingsRepository(context: Context) {
             neteaseDownloadQuality = s(KEY_NETEASE_DOWNLOAD_QUALITY, null) ?: "exhigh",
             neteaseDownloadLyrics = b(KEY_NETEASE_DOWNLOAD_LYRICS, true),
             neteaseDownloadCover = b(KEY_NETEASE_DOWNLOAD_COVER, false),
-            kuwoQuality = s(KEY_KUWO_QUALITY, "320k") ?: "320k",
+            kuwoQualityWifi = s(KEY_KUWO_QUALITY_WIFI, null) ?: s(KEY_KUWO_QUALITY, "320k") ?: "320k",
+            kuwoQualityMobile = s(KEY_KUWO_QUALITY_MOBILE, null) ?: s(KEY_KUWO_QUALITY_WIFI, null) ?: "320k",
+            openPlayerOnPlay = b(KEY_OPEN_PLAYER_ON_PLAY, true),
             autoUpdateCheck = b(KEY_AUTO_UPDATE, true),
-            neteaseQuality = s(KEY_NETEASE_QUALITY, null) ?: "exhigh",
+            neteaseQualityWifi = s(KEY_NETEASE_QUALITY_WIFI, null) ?: s(KEY_NETEASE_QUALITY, null) ?: "exhigh",
+            neteaseQualityMobile = s(KEY_NETEASE_QUALITY_MOBILE, null) ?: s(KEY_NETEASE_QUALITY_WIFI, null) ?: "exhigh",
             playerFullscreen = s(KEY_PLAYER_FULLSCREEN, null) ?: "off",
             keepScreenOn = b(KEY_KEEP_SCREEN_ON, false),
             multiAppPlayback = b(KEY_MULTI_APP_PLAYBACK, false),
+            resumeAfterOtherApp = b(KEY_RESUME_AFTER_OTHER_APP, true),
+            lockScreenStyle = runCatching { preferences.getString(KEY_LOCK_SCREEN_STYLE, null) }.getOrNull() ?: "classic",
             startPage = s(KEY_START_PAGE, null) ?: "library",
             startLibrarySection = s(KEY_START_LIBRARY_SECTION, null) ?: "ALL",
             startStreamingProvider = s(KEY_START_PROVIDER, null) ?: "netease",
@@ -398,11 +467,18 @@ class SettingsRepository(context: Context) {
         const val KEY_NETEASE_DOWNLOAD_LYRICS = "netease_download_lyrics"
         const val KEY_NETEASE_DOWNLOAD_COVER = "netease_download_cover"
         const val KEY_KUWO_QUALITY = "kuwo_quality"
+        const val KEY_KUWO_QUALITY_WIFI = "kuwo_quality_wifi"
+        const val KEY_KUWO_QUALITY_MOBILE = "kuwo_quality_mobile"
+        const val KEY_OPEN_PLAYER_ON_PLAY = "open_player_on_play"
         const val KEY_AUTO_UPDATE = "auto_update_check"
         const val KEY_NETEASE_QUALITY = "netease_quality"
+        const val KEY_NETEASE_QUALITY_WIFI = "netease_quality_wifi"
+        const val KEY_NETEASE_QUALITY_MOBILE = "netease_quality_mobile"
     const val KEY_PLAYER_FULLSCREEN = "player_fullscreen"
     const val KEY_KEEP_SCREEN_ON = "player_keep_screen_on"
     const val KEY_MULTI_APP_PLAYBACK = "multi_app_playback"
+    const val KEY_RESUME_AFTER_OTHER_APP = "resume_after_other_app"
+    const val KEY_LOCK_SCREEN_STYLE = "lock_screen_style"
     const val KEY_START_PAGE = "start_page"
     const val KEY_START_LIBRARY_SECTION = "start_library_section"
     const val KEY_START_PROVIDER = "start_streaming_provider"
@@ -416,6 +492,9 @@ class SettingsRepository(context: Context) {
         const val KEY_STATUS_BAR_LYRICS = "status_bar_lyrics"
         const val KEY_AUTOMATIC_LYRICS = "automatic_lyrics"
         const val KEY_LYRIC_PREVIEW = "lyric_preview"
+        const val KEY_FULL_SCREEN_COVER = "full_screen_cover"
+        const val KEY_FULL_COVER_TOP_FADE = "full_cover_top_fade"
+        const val KEY_FULL_COVER_BOTTOM_FADE = "full_cover_bottom_fade"
         const val KEY_LYRIC_WEIGHT = "lyric_weight"
         const val KEY_LYRIC_FONT_PATH = "lyric_font_path"
         const val KEY_USB_BIT_PERFECT = "usb_bit_perfect_enabled"
@@ -427,17 +506,26 @@ class SettingsRepository(context: Context) {
         const val KEY_CUSTOM_BG_BLUR = "custom_background_blur"
         const val KEY_CUSTOM_BG_DIM = "custom_background_dim"
         const val KEY_CUSTOM_BG_PLAYER = "custom_background_player"
+        const val KEY_ANIME_THEME = "anime_theme"
+        const val KEY_EXPRESSIVE_BETA = "expressive_beta"
+        const val KEY_PLAYER_DESIGN = "player_design"
+        const val KEY_THEME_DESIGN = "theme_design"
+        const val KEY_THEME_ACCENT = "theme_accent"
         const val KEY_MOTION_COVER = "motion_cover"
         const val KEY_MOTION_BACKGROUND = "motion_background"
         const val KEY_BEAT_PULSE = "beat_pulse"
+        const val KEY_BEAT_PULSE_RESET = "beat_pulse_reset_v1"
         const val KEY_LYRIC_BLUR = "lyric_blur"
         const val KEY_LYRIC_TRANSLATION = "lyric_translation"
         const val KEY_LYRIC_ROMANIZATION = "lyric_romanization"
         const val KEY_LYRIC_SUB_SCALE = "lyric_sub_scale"
         const val KEY_FLOATING_LYRICS = "floating_lyrics"
+        const val KEY_LOCK_SCREEN_PLAYER = "lock_screen_player"
         const val KEY_FLOATING_LYRICS_MODE = "floating_lyrics_mode"
         const val KEY_FLOATING_LYRICS_LOCKED = "floating_lyrics_locked"
         const val KEY_FLOATING_LYRICS_COLOR = "floating_lyrics_color"
+        const val KEY_WIDGET_STYLE = "widget_style"
+        const val KEY_WIDGET_FPS = "widget_fps"
         const val KEY_LYRIC_DOUBLE_TAP_SEEK = "lyric_double_tap_seek"
         const val KEY_LYRIC_MV_STYLE = "lyric_mv_style"
         const val KEY_SOURCE_SWITCH = "player_source_switch"

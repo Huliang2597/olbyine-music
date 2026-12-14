@@ -13,7 +13,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 @UnstableApi
 internal class UsbDirectAudioOutput private constructor(
     private val config: AudioOutputProvider.OutputConfig,
-    private val stream: UsbAudioDriver.ActiveStream,
+    private val lease: UsbAudioDriver.StreamLease,
     private val encoding: Int,
     private val channels: Int,
 ) : AudioOutput {
@@ -25,20 +25,25 @@ internal class UsbDirectAudioOutput private constructor(
     private var lastUnderruns = 0
     private var staging: ByteBuffer? = null
     private var released = false
+    private val stream = lease.stream
+
+    private inline fun <T> owned(fallback: T, block: (Long) -> T): T = synchronized(stream) {
+        if (!lease.current || stream.handle == 0L) fallback else block(stream.handle)
+    }
 
     override fun play() {
         playing = true
         reportedAdvance = false
-        synchronized(stream) { if (!stream.closed) UsbAudioNative.nativeSetPaused(stream.handle, false) }
+        owned(Unit) { UsbAudioNative.nativeSetPaused(it, false); stream.paused = false }
     }
 
     override fun pause() {
         playing = false
-        synchronized(stream) { if (!stream.closed) UsbAudioNative.nativeSetPaused(stream.handle, true) }
+        owned(Unit) { UsbAudioNative.nativeSetPaused(it, true); stream.paused = true }
     }
 
     override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
-        if (stream.closed) {
+        if (!lease.current) {
             buffer.position(buffer.limit())
             return true
         }
@@ -46,10 +51,15 @@ internal class UsbDirectAudioOutput private constructor(
     }
 
     private fun writeLocked(buffer: ByteBuffer): Boolean {
-        if (stream.closed || UsbAudioNative.nativeFailed(stream.handle)) {
-            if (!stream.closed) UsbAudioDriver.reportFailure(stream, UsbAudioNative.nativeError(stream.handle))
+        if (!lease.current) {
             buffer.position(buffer.limit())
             return true
+        }
+        // 流正在原地重启：先不收数据，让播放器稍后再写，数据不会丢
+        if (stream.handle == 0L) return false
+        if (UsbAudioNative.nativeFailed(stream.handle)) {
+            UsbAudioDriver.reportFailure(stream, UsbAudioNative.nativeError(stream.handle))
+            return false
         }
         val length = buffer.remaining() - buffer.remaining() % inputFrameBytes
         if (length <= 0) {
@@ -69,8 +79,7 @@ internal class UsbDirectAudioOutput private constructor(
         }
         if (written < 0) {
             UsbAudioDriver.reportFailure(stream, UsbAudioNative.nativeError(stream.handle))
-            buffer.position(buffer.limit())
-            return true
+            return false
         }
         buffer.position(buffer.position() + written)
         return !buffer.hasRemaining()
@@ -83,21 +92,25 @@ internal class UsbDirectAudioOutput private constructor(
     }
 
     override fun flush() {
-        synchronized(stream) { if (!stream.closed) UsbAudioNative.nativeFlush(stream.handle) }
+        owned(Unit) { UsbAudioNative.nativeFlush(it); stream.baseUs = 0 }
         reportedAdvance = false
     }
 
-    override fun stop() = Unit
+    /** 播放到末尾：缓冲里剩下的全部放完，不再等预缓冲门槛。 */
+    override fun stop() {
+        owned(Unit) { UsbAudioNative.nativeSetDraining(it, true) }
+    }
 
     override fun release() {
         if (released) return
         released = true
-        Thread({ runCatching { UsbAudioDriver.closeStream(stream) } }, "usb-close-stream").start()
+        Thread({ runCatching { UsbAudioDriver.closeStream(lease) } }, "usb-close-stream").start()
         listeners.forEach { it.onReleased() }
     }
 
     override fun setVolume(volume: Float) {
         this.volume = volume.coerceIn(0f, 1f)
+        stream.outputGain = this.volume
     }
 
     override fun isOffloadedPlayback(): Boolean = false
@@ -106,12 +119,12 @@ internal class UsbDirectAudioOutput private constructor(
 
     override fun getSampleRate(): Int = config.sampleRate
 
-    override fun getBufferSizeInFrames(): Long =
-        synchronized(stream) { if (stream.closed) 0L else UsbAudioNative.nativeCapacityFrames(stream.handle) }
+    override fun getBufferSizeInFrames(): Long = owned(0L) { UsbAudioNative.nativeCapacityFrames(it) }
 
     override fun getPositionUs(): Long {
         val (frames, underruns) = synchronized(stream) {
-            if (stream.closed) return 0L
+            if (!lease.current) return 0L
+            if (stream.handle == 0L) return stream.baseUs
             UsbAudioNative.nativeFramesPlayed(stream.handle) to UsbAudioNative.nativeUnderruns(stream.handle)
         }
         if (playing && frames > 0 && !reportedAdvance) {
@@ -123,7 +136,7 @@ internal class UsbDirectAudioOutput private constructor(
             lastUnderruns = underruns
             listeners.forEach { it.onUnderrun() }
         }
-        return frames * 1_000_000L / stream.deviceRate
+        return stream.baseUs + frames * 1_000_000L / stream.deviceRate
     }
 
     override fun getPlaybackParameters(): PlaybackParameters = PlaybackParameters.DEFAULT
@@ -167,8 +180,8 @@ internal class UsbDirectAudioOutput private constructor(
                 UsbAudioNative.IN_S24, UsbAudioNative.IN_FLOAT -> 24
                 else -> 32
             }
-            val stream = UsbAudioDriver.openStream(config.sampleRate, channels, sourceBits) ?: return null
-            return UsbDirectAudioOutput(config, stream, encoding, channels)
+            val lease = UsbAudioDriver.openStream(config.sampleRate, channels, sourceBits) ?: return null
+            return UsbDirectAudioOutput(config, lease, encoding, channels)
         }
 
         private fun bytesPerSample(encoding: Int) = when (encoding) {

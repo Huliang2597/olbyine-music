@@ -1,5 +1,8 @@
 package com.olbyine.music.ui
 
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -119,17 +122,12 @@ internal fun ScTrackInfoPage(
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
                 Text(info.track.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                Text(
-                    listOfNotNull(
-                        "▶ " + playCountLabel(info.track.playCount),
-                        "♥ " + playCountLabel(info.track.likeCount),
-                        "⟲ " + playCountLabel(info.reposts),
-                        "💬 " + playCountLabel(info.track.commentCount),
-                    ).joinToString("  "),
-                    Modifier.padding(top = 6.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = ink.copy(alpha = .6f),
-                )
+                Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconStat(androidx.compose.material.icons.Icons.Rounded.PlayArrow, playCountLabel(info.track.playCount), ink.copy(alpha = .6f))
+                    IconStat(androidx.compose.material.icons.Icons.Rounded.Favorite, playCountLabel(info.track.likeCount), ink.copy(alpha = .6f))
+                    IconStat(androidx.compose.material.icons.Icons.Rounded.Repeat, playCountLabel(info.reposts), ink.copy(alpha = .6f))
+                    IconStat(androidx.compose.material.icons.Icons.Rounded.ChatBubbleOutline, playCountLabel(info.track.commentCount), ink.copy(alpha = .6f))
+                }
                 val date = (info.releaseDate.ifBlank { info.createdAt }).take(10).replace('/', '-')
                 if (date.isNotBlank() || info.label.isNotBlank()) {
                     Text(

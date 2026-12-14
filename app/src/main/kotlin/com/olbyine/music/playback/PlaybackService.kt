@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -30,8 +31,15 @@ import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CommandButton
+import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import com.olbyine.music.OlbyineApplication
 import com.olbyine.music.data.SettingsRepository
 import com.olbyine.music.playback.usb.UsbAudioDriver
@@ -46,6 +54,7 @@ import kotlinx.coroutines.launch
 import org.nift4.alacdecoder.AlacRenderer
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArraySet
+import com.olbyine.music.diagnostics.VerboseLog
 
 class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
@@ -64,9 +73,179 @@ class PlaybackService : MediaSessionService() {
     private val preferences: SharedPreferences by lazy { getSharedPreferences("native_settings", Context.MODE_PRIVATE) }
     private val app: OlbyineApplication get() = application as OlbyineApplication
     private lateinit var notificationProvider: LyricNotificationProvider
+
+    /** 静音开关变了：播放器音量原样再设一遍，输出端那道闸才会按新状态生效。 */
+    private val muteListener: () -> Unit = {
+        handler.post {
+            exoPlayer?.let { player ->
+                val volume = player.volume
+                player.volume = if (volume > .5f) volume - .01f else volume + .01f
+                player.volume = volume
+            }
+        }
+    }
     private var lyricOutputs: LyricOutputs? = null
     private var transitions: TransitionController? = null
     private val playCounter = PlayCounter()
+
+    private val favoriteCommand = SessionCommand(ACTION_FAVORITE, Bundle.EMPTY)
+    private val lyricCommand = SessionCommand(ACTION_DESKTOP_LYRIC, Bundle.EMPTY)
+    private val shuffleOrderCommand = SessionCommand(ACTION_SHUFFLE_ORDER, Bundle.EMPTY)
+
+    private val sessionCallback = object : MediaSession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands())
+                .setAvailablePlayerCommands(controllerCommands(session, controller))
+                .build()
+        }
+
+        override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
+            if (ListenTogetherSessionPolicy.blocksCommand(
+                    app.listenTogether.state.value.room != null,
+                    isInternalController(session, controller),
+                    playerCommand,
+                )) return SessionResult.RESULT_ERROR_NOT_SUPPORTED
+            return SessionResult.RESULT_SUCCESS
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            when (customCommand.customAction) {
+                ACTION_FAVORITE -> {
+                    toggleFavorite()
+                }
+                ACTION_DESKTOP_LYRIC -> app.settings.setFloatingLyrics(!app.settings.settings.value.floatingLyrics)
+                ACTION_SHUFFLE_ORDER -> applyShuffleOrder(exoPlayer, args.getIntArray(EXTRA_SHUFFLE_ORDER))
+                else -> return super.onCustomCommand(session, controller, customCommand, args)
+            }
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+    }
+
+    private fun sessionCommands() = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+        .addSessionCommands(listOf(favoriteCommand, lyricCommand, shuffleOrderCommand))
+        .build()
+
+    /** 固定随机顺序：之后「下一首」严格按这份顺序走，不会每次临时随机。 */
+    @OptIn(UnstableApi::class)
+    private fun applyShuffleOrder(player: ExoPlayer?, order: IntArray?) {
+        if (player == null || order == null || order.size != player.mediaItemCount || order.isEmpty()) return
+        if (order.sorted() != order.indices.toList()) return
+        player.setShuffleOrder(androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(order, System.nanoTime()))
+    }
+
+    private fun isInternalController(session: MediaSession, controller: MediaSession.ControllerInfo): Boolean =
+        ListenTogetherSessionPolicy.isInternalController(
+            controller.packageName == packageName,
+            controller.uid == android.os.Process.myUid(),
+            controller.connectionHints.getBoolean(ListenTogetherSessionPolicy.INTERNAL_CONTROLLER_HINT, false),
+            session.isMediaNotificationController(controller),
+        )
+
+    private fun controllerCommands(session: MediaSession, controller: MediaSession.ControllerInfo): Player.Commands =
+        ListenTogetherSessionPolicy.availableCommands(
+            MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS,
+            app.listenTogether.state.value.room != null,
+            isInternalController(session, controller),
+        )
+
+    private fun refreshListenTogetherCommands() {
+        val session = mediaSession ?: return
+        session.connectedControllers.forEach { controller ->
+            session.setAvailableCommands(controller, sessionCommands(), controllerCommands(session, controller))
+        }
+        FloatingLyrics.active?.refreshControls()
+        triggerNotificationUpdate()
+    }
+
+    private fun trackButtons(): List<CommandButton> {
+        val item = exoPlayer?.currentMediaItem
+        val id = item?.mediaId
+        val link = item?.localConfiguration?.uri?.toString()
+        val neteaseId = com.olbyine.music.data.neteaseSongIdOf(id, link)
+        val track = id?.let { tid ->
+            app.musicLibrary.tracks.value.firstOrNull { it.id == tid }
+                ?: app.musicLibrary.streamedTracks.value.firstOrNull { it.id == tid }
+        }
+        val lxFavoriteId = com.olbyine.music.data.LxTrackRouting.favoriteId(id, link)
+        val favorite = when {
+            lxFavoriteId != null -> lxFavoriteId in app.lxPlaylists.favoriteIds()
+            neteaseId != null -> neteaseId in app.netease.likedNow()
+            else -> track?.favorite == true
+        }
+        val lyric = app.settings.settings.value.floatingLyrics
+        return listOf(
+            CommandButton.Builder()
+                .setDisplayName("收藏")
+                .setCustomIconResId(
+                    if (favorite) com.olbyine.music.R.drawable.ic_notif_fav_on else com.olbyine.music.R.drawable.ic_notif_fav_off,
+                )
+                .setSessionCommand(favoriteCommand)
+                .build(),
+            CommandButton.Builder()
+                .setDisplayName("桌面歌词")
+                .setCustomIconResId(
+                    if (lyric) com.olbyine.music.R.drawable.ic_notif_lyric_on else com.olbyine.music.R.drawable.ic_notif_lyric_off,
+                )
+                .setSessionCommand(lyricCommand)
+                .build(),
+        )
+    }
+
+    private fun refreshTrackButtons() {
+        mediaSession?.setCustomLayout(trackButtons())
+    }
+
+    private fun toggleFavorite() {
+        val item = exoPlayer?.currentMediaItem
+        val id = item?.mediaId
+        val link = item?.localConfiguration?.uri?.toString()
+        val neteaseId = com.olbyine.music.data.neteaseSongIdOf(id, link)
+        val track = id?.let { tid ->
+            app.musicLibrary.tracks.value.firstOrNull { it.id == tid }
+                ?: app.musicLibrary.streamedTracks.value.firstOrNull { it.id == tid }
+        }
+        val media = item?.mediaMetadata
+        val lxFavoriteId = com.olbyine.music.data.LxTrackRouting.favoriteId(id, link)
+        scope.launch {
+            runCatching {
+                when {
+                    lxFavoriteId != null -> {
+                        val songId = if (lxFavoriteId < 0L) -lxFavoriteId else lxFavoriteId
+                        val source = if (lxFavoriteId < 0L) "wy" else "kw"
+                        val extras = media?.extras
+                        val title = extras?.getString(com.olbyine.music.playback.LyricNotificationProvider.EXTRA_TITLE)
+                            ?: media?.title?.toString().orEmpty()
+                        val artist = extras?.getString(com.olbyine.music.playback.LyricNotificationProvider.EXTRA_ARTIST)
+                            ?: media?.artist?.toString().orEmpty()
+                        val existing = app.lxPlaylists.all().asSequence().flatMap { it.songs.asSequence() }.firstOrNull { it.mediaId == id }
+                        val song = existing ?: com.olbyine.music.data.KuwoSong(
+                            id = songId,
+                            title = title.ifBlank { "未知歌曲" },
+                            artist = artist,
+                            album = "",
+                            durationMs = media?.durationMs ?: 0L,
+                            coverUrl = if (source == "kw") runCatching { app.kuwo.coverFor(songId, title, artist) }.getOrNull() else media?.artworkUri?.toString(),
+                            source = source,
+                        )
+                        app.lxPlaylists.toggleFavorite(song)
+                    }
+                    neteaseId != null -> app.netease.setLiked(neteaseId, neteaseId !in app.netease.likedNow())
+                    id != null && id.startsWith("nd:") -> app.navidrome.setStarred(id.removePrefix("nd:"), !(track?.favorite ?: false))
+                    id != null && track != null -> app.musicLibrary.setFavorite(id, !track.favorite)
+                }
+            }
+            refreshTrackButtons()
+        }
+    }
 
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == UsbAudioDriver.PREF_KEY || key == SettingsRepository.KEY_FLOAT_OUTPUT || key == SettingsRepository.KEY_MULTI_APP_PLAYBACK) scheduleRebuild()
@@ -84,6 +263,10 @@ class PlaybackService : MediaSessionService() {
     }
 
     private val playerListener = object : Player.Listener {
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            focusResume.onPlayWhenReadyChanged(playWhenReady, reason)
+        }
+
         override fun onEvents(player: Player, events: Player.Events) {
             if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED)) {
                 app.lyricsHub.setCurrent(player.currentMediaItem?.mediaId)
@@ -99,6 +282,20 @@ class PlaybackService : MediaSessionService() {
             playCounter.onPlayerChanged()
         }
 
+        override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+            focusResume.onMediaItemChanged()
+            // 换成另一首由 onEvents 里的 id 比较处理；id 没变（单曲循环/同一首又播一遍）在这里单独计一次
+            if (mediaItem?.mediaId != null && mediaItem.mediaId == exoPlayer?.currentMediaItem?.mediaId &&
+                (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT || reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+            ) {
+                playCounter.onPlaythroughEnded()
+            }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED) playCounter.onPlaythroughEnded()
+        }
+
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
                 transitions?.onDiscontinuity()
@@ -109,22 +306,43 @@ class PlaybackService : MediaSessionService() {
 
         override fun onPlayerError(error: PlaybackException) {
             val player = exoPlayer ?: return
+            // 只记异常类型链（不含地址和路径），下次诊断日志能看出是网络、解析还是文件问题
+            VerboseLog.w("OlbyineRetry", "error ${error.errorCode} causes=" +
+                generateSequence(error.cause) { it.cause }.take(5).joinToString(" <- ") { it.javaClass.simpleName })
             val now = android.os.SystemClock.elapsedRealtime()
-            while (errorTimes.isNotEmpty() && now - errorTimes.first() > 10_000L) errorTimes.removeFirst()
-            if (errorTimes.size >= 3) {
-                runCatching { player.pause() }
-                return
-            }
-            errorTimes.addLast(now)
+            // 60 秒内的失败次数决定退避时长；读数据类错误（网络抖动、地址过期）多给几次机会
+            while (errorTimes.isNotEmpty() && now - errorTimes.first() > 60_000L) errorTimes.removeFirst()
+            val io = error.errorCode in 2000..2999
+            val limit = if (io) 6 else 3
             val index = player.currentMediaItemIndex
             val position = player.currentPosition.coerceAtLeast(0L)
+            if (errorTimes.size >= limit) {
+                errorTimes.clear()
+                // 这首实在放不了：有下一首就跳过去继续播，而不是停在那里没声音
+                if (player.hasNextMediaItem()) {
+                    handler.postDelayed({
+                        runCatching {
+                            player.seekToNextMediaItem()
+                            player.prepare()
+                            player.play()
+                        }
+                    }, 300L)
+                } else {
+                    runCatching { player.pause() }
+                }
+                return
+            }
+            val delay = if (io) longArrayOf(800L, 1_500L, 3_000L, 5_000L, 8_000L, 12_000L)[errorTimes.size] else 800L
+            errorTimes.addLast(now)
             handler.postDelayed({
                 runCatching {
+                    // 用户在等待期间自己换了歌或暂停了，就不再插手
+                    if (player.currentMediaItemIndex != index && player.playbackState != Player.STATE_IDLE) return@runCatching
                     player.seekTo(index, position)
                     player.prepare()
                     player.play()
                 }
-            }, 800L)
+            }, delay)
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -136,14 +354,171 @@ class PlaybackService : MediaSessionService() {
     }
 
     @OptIn(UnstableApi::class)
+    private val focusResume = FocusResume()
+
+    /**
+     * 被其他应用长期占用音频焦点（比如切去看视频）而暂停后，等那边停下来自动继续播放。
+     * 系统不会把焦点“还回来”，所以每秒看一次是否还有别的应用在出声：
+     * 先确认对方开始出声，再等它安静 2.5 秒就继续。对方 60 秒内一直没出声、
+     * 或者已经过了 90 分钟、或者用户自己点了播放 / 暂停 / 切歌，就不再等。
+     */
+    private inner class FocusResume {
+        private var watching = false
+        private var startedAt = 0L
+        private var sawOther = false
+        private var quietSince = 0L
+        private val tick = Runnable { step() }
+
+        /** 正在等待的这首，用户换歌了就不再自动续播。 */
+        private var itemId: String? = null
+
+        fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // 只有“正在播放时被别的应用抢走焦点”才进入等待；用户自己暂停、点播放、切歌都会取消等待，
+            // 所以用户暂停后别的应用放完，这边也绝不会自己开始播放
+            if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) start() else cancel()
+        }
+
+        fun onMediaItemChanged() {
+            if (watching && exoPlayer?.currentMediaItem?.mediaId != itemId) cancel()
+        }
+
+        /** 除本应用外是否还有媒体 / 游戏声音在播放。比单看 isMusicActive 可靠，视频应用也能识别。 */
+        private fun othersPlaying(audio: AudioManager?): Boolean {
+            audio ?: return false
+            val configs = runCatching { audio.activePlaybackConfigurations }.getOrDefault(emptyList())
+            val media = configs.any {
+                val usage = it.audioAttributes.usage
+                usage == android.media.AudioAttributes.USAGE_MEDIA || usage == android.media.AudioAttributes.USAGE_GAME ||
+                    usage == android.media.AudioAttributes.USAGE_UNKNOWN
+            }
+            return media || audio.isMusicActive
+        }
+
+        private fun start() {
+            if (!handlesAudioFocus() || !app.settings.settings.value.resumeAfterOtherApp) return
+            itemId = exoPlayer?.currentMediaItem?.mediaId
+            watching = true
+            startedAt = android.os.SystemClock.elapsedRealtime()
+            sawOther = false
+            quietSince = 0L
+            handler.removeCallbacks(tick)
+            handler.postDelayed(tick, 1_000L)
+        }
+
+        fun cancel() {
+            watching = false
+            handler.removeCallbacks(tick)
+        }
+
+        private fun step() {
+            if (!watching) return
+            val player = exoPlayer
+            if (player == null || player.playWhenReady || player.currentMediaItem == null || player.currentMediaItem?.mediaId != itemId ||
+                !handlesAudioFocus() || !app.settings.settings.value.resumeAfterOtherApp
+            ) {
+                cancel()
+                return
+            }
+            val now = android.os.SystemClock.elapsedRealtime()
+            val othersPlaying = othersPlaying(getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+            when {
+                othersPlaying -> {
+                    sawOther = true
+                    quietSince = 0L
+                }
+                sawOther -> {
+                    if (quietSince == 0L) quietSince = now
+                    if (now - quietSince >= 2_500L) {
+                        cancel()
+                        player.play()
+                        return
+                    }
+                }
+                // 抢焦点的应用 60 秒内都没出声（比如只是打开了一下），就不再等
+                now - startedAt > 60_000L -> {
+                    cancel()
+                    return
+                }
+            }
+            if (now - startedAt > 90 * 60_000L) {
+                cancel()
+                return
+            }
+            handler.postDelayed(tick, 1_000L)
+        }
+    }
+
+    /** 熄屏时正在播放、并且打开了「锁屏播放界面」，就把锁屏界面拉起来，亮屏后显示在系统锁屏上面。 */
+    private val screenOffReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: android.content.Intent) {
+            if (intent.action == android.content.Intent.ACTION_SCREEN_ON) {
+                com.olbyine.music.AodActivity.screenTurnedOn()
+                return
+            }
+            if (intent.action != android.content.Intent.ACTION_SCREEN_OFF) return
+            val settings = app.settings.settings.value
+            if (!settings.lockScreenPlayer && !settings.aodPlayer) return
+            val player = exoPlayer ?: return
+            if (!player.playWhenReady || player.currentMediaItem == null) return
+            val television = (getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager)?.currentModeType ==
+                android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+            if (television) return
+            // 息屏显示：系统自带的息屏（ColorOS / 原生 AOD 等）开着时优先用系统的，不去盖掉它；
+            // 系统息屏关着（熄屏后屏幕真的全黑）才由我们以黑底低亮度点亮。
+            // 在我们的息屏显示里按电源键是想真正熄屏，这次就不再点亮
+            if (settings.aodPlayer && com.olbyine.music.AodActivity.shouldShowOnScreenOff() &&
+                (settings.aodOverSystem || !com.olbyine.music.AodActivity.systemAodEnabled(this@PlaybackService))
+            ) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    val power = getSystemService(android.os.PowerManager::class.java)
+                    val stillOff = power?.isInteractive == false
+                    val stillPlaying = exoPlayer?.playWhenReady == true
+                    when {
+                        !stillOff || !stillPlaying -> Unit
+                        // 屏幕进了低功耗显示状态 = 系统息屏正在显示，让给系统
+                        !settings.aodOverSystem && com.olbyine.music.AodActivity.systemAodShowing(this@PlaybackService) ->
+                            if (settings.lockScreenPlayer) runCatching { startActivity(com.olbyine.music.LockScreenActivity.intent(this@PlaybackService)) }
+                        else -> runCatching { startActivity(com.olbyine.music.AodActivity.intent(this@PlaybackService)) }
+                    }
+                }, 700L)
+                return
+            }
+            if (settings.lockScreenPlayer) runCatching { startActivity(com.olbyine.music.LockScreenActivity.intent(this@PlaybackService)) }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        androidx.core.content.ContextCompat.registerReceiver(
+            this, screenOffReceiver, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF).apply {
+                addAction(android.content.Intent.ACTION_SCREEN_ON)
+            },
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         UsbAudioDriver.init(applicationContext)
         notificationProvider = LyricNotificationProvider(this)
-        setMediaNotificationProvider(notificationProvider)
+        setMediaNotificationProvider(object : MediaNotification.Provider by notificationProvider {
+            override fun createNotification(
+                mediaSession: MediaSession,
+                mediaButtonPreferences: ImmutableList<CommandButton>,
+                actionFactory: MediaNotification.ActionFactory,
+                onNotificationChangedCallback: MediaNotification.Provider.Callback,
+            ): MediaNotification {
+                val player = sessionPlayer
+                val previous = player?.restrictNotificationCommands ?: false
+                player?.restrictNotificationCommands = app.listenTogether.state.value.room != null
+                return try {
+                    notificationProvider.createNotification(mediaSession, mediaButtonPreferences, actionFactory, onNotificationChangedCallback)
+                } finally {
+                    player?.restrictNotificationCommands = previous
+                }
+            }
+        })
         floatOutput = wantsFloatOutput()
         audioFocusHandled = handlesAudioFocus()
         usbMode = UsbAudioDriver.enabled
+        LinkAudio.streamFactory = dataSourceFactory()
+        LinkAudio.addListener(muteListener)
         val player = buildPlayer(floatOutput)
         val wrapped = DacVolumePlayer(player)
         exoPlayer = player
@@ -151,7 +526,25 @@ class PlaybackService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, wrapped)
             .setSessionActivity(com.olbyine.music.MainActivity.openPlayerIntent(this))
             .setBitmapLoader(EmbeddedBitmapLoader(this))
+            .setCallback(sessionCallback)
             .build()
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                refreshTrackButtons()
+            }
+        })
+        refreshTrackButtons()
+        scope.launch {
+            app.listenTogether.state.map { it.room != null }.distinctUntilChanged().collect {
+                refreshListenTogetherCommands()
+            }
+        }
+        scope.launch { app.netease.liked.collect { refreshTrackButtons() } }
+        scope.launch { app.lxPlaylists.revision.drop(1).collect { refreshTrackButtons() } }
+        scope.launch { runCatching { app.netease.likedIds() } }
+        scope.launch {
+            app.settings.settings.map { it.floatingLyrics }.distinctUntilChanged().collect { refreshTrackButtons() }
+        }
         preferences.registerOnSharedPreferenceChangeListener(preferenceListener)
         UsbAudioDriver.addReadyListener(driverListener)
         scope.launch {
@@ -204,7 +597,7 @@ class PlaybackService : MediaSessionService() {
             if (spec.uri.scheme == "kw") {
                 val id = spec.uri.lastPathSegment?.toLongOrNull() ?: throw IOException("无效的歌曲 ID")
                 val url = try {
-                    resolveKuwoUrl(id)
+                    resolveKuwoUrl(id, spec.uri.getQueryParameter("q"))
                 } catch (error: Exception) {
                     throw IOException(error.message ?: "洛雪音乐无法播放这首歌", error)
                 }
@@ -213,7 +606,11 @@ class PlaybackService : MediaSessionService() {
             if (spec.uri.scheme != "ncm") return@Factory spec
             val id = spec.uri.lastPathSegment?.toLongOrNull() ?: throw IOException("无效的网易云歌曲")
             val url = try {
-                app.netease.playUrl(id, spec.uri.getQueryParameter("q") ?: app.settings.settings.value.neteaseQuality)
+                if (spec.uri.getQueryParameter("lx") == "1") {
+                    resolveLxNeteaseUrl(id, spec.uri.getQueryParameter("q"))
+                } else {
+                    app.netease.playUrl(id, spec.uri.getQueryParameter("q") ?: neteaseStreamQuality())
+                }
             } catch (error: Exception) {
                 throw IOException(error.message ?: "网易云无法播放这首歌", error)
             }
@@ -224,8 +621,57 @@ class PlaybackService : MediaSessionService() {
     /**
      * 洛雪自定义源优先：脚本声明了 kw 源就交给脚本取地址，失败再退回内置的酷我直链。
      */
-    private fun resolveKuwoUrl(id: Long): String {
-        val quality = app.settings.settings.value.kuwoQuality
+    private val probeClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    private fun lxUrlPlayable(url: String): Boolean {
+        if (!url.startsWith("http")) return false
+        val path = url.substringBefore('#').substringBefore('?').lowercase()
+        if (ENCRYPTED_SUFFIXES.any { path.endsWith(it) }) return false
+        return runCatching {
+            val request = okhttp3.Request.Builder()
+                .url(url)
+                .header("Range", "bytes=0-2047")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36")
+                .build()
+            probeClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use false
+                val type = response.header("Content-Type").orEmpty().lowercase()
+                if (type.startsWith("text/") || type.contains("json") || type.contains("html") || type.contains("xml")) return@use false
+                if (type.startsWith("audio/") || type.contains("octet-stream") || type.contains("flac")) return@use true
+                val bytes = response.body?.let { body -> runCatching { body.source().readByteArray(2048) }.getOrNull() }
+                    ?: return@use false
+                audioMagic(bytes)
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun audioMagic(bytes: ByteArray): Boolean {
+        if (bytes.size < 4) return false
+        val head = String(bytes, 0, 4, Charsets.ISO_8859_1)
+        if (head.startsWith("ID3") || head == "fLaC" || head.startsWith("OggS") || head.startsWith("RIFF")) return true
+        if (head.startsWith("#!AM")) return true
+        if (bytes.size > 11 && String(bytes, 4, 4, Charsets.ISO_8859_1) == "ftyp") return true
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        return b0 == 0xFF && (b1 and 0xE0) == 0xE0
+    }
+
+    private fun neteaseStreamQuality(): String = app.settings.settings.value.let {
+        if (com.olbyine.music.data.NetworkState.onCellular()) it.neteaseQualityMobile else it.neteaseQualityWifi
+    }
+
+    private fun kuwoStreamQuality(): String = app.settings.settings.value.let {
+        if (com.olbyine.music.data.NetworkState.onCellular()) it.kuwoQualityMobile else it.kuwoQualityWifi
+    }
+
+    private fun resolveKuwoUrl(id: Long, requested: String? = null): String {
+        val quality = requested?.takeIf { it.isNotBlank() } ?: kuwoStreamQuality()
         val song = app.kuwo.song(id)
         val musicInfo = org.json.JSONObject()
             .put("songmid", id.toString())
@@ -237,21 +683,85 @@ class PlaybackService : MediaSessionService() {
             .put("interval", if ((song?.durationMs ?: 0L) > 0L) "${song!!.durationMs / 1000}s" else "")
             .put("source", "kw")
         val scripts = runCatching { app.lxScripts.enabled() }.getOrDefault(emptyList())
+        val tried = HashSet<String>()
         scripts.forEach { script ->
             val info = runCatching {
-                kotlinx.coroutines.runBlocking { app.lxRunner.prepare(script) }
+                kotlinx.coroutines.runBlocking {
+                    kotlinx.coroutines.withTimeoutOrNull(SCRIPT_PREPARE_BUDGET_MS) { app.lxRunner.prepare(script) }
+                }
             }.onFailure { error ->
                 app.lxScripts.markFailed(script.id, error.message ?: "初始化失败")
             }.getOrNull() ?: return@forEach
             if (!script.initialized) app.lxScripts.markInitialized(script.id, info)
             val kw = info.firstOrNull { it.key == "kw" } ?: return@forEach
             val level = com.olbyine.music.data.KuwoClient.resolveQuality(quality, kw.qualitys) ?: return@forEach
-            val url = runCatching {
-                kotlinx.coroutines.runBlocking { app.lxRunner.musicUrl(script, "kw", level, musicInfo) }
-            }.getOrNull()
-            if (!url.isNullOrBlank()) return url
+            val levels = if (level == "flac24bit" || level == "hires") listOf(level, "flac") else listOf(level)
+            levels.forEach { tryLevel ->
+                val url = runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        kotlinx.coroutines.withTimeoutOrNull(SCRIPT_URL_BUDGET_MS) { app.lxRunner.musicUrl(script, "kw", tryLevel, musicInfo) }
+                    }
+                }.getOrNull()
+                if (!url.isNullOrBlank() && tried.add(url) && lxUrlPlayable(url)) return url
+            }
         }
         return app.kuwo.playUrlBlocking(id, quality)
+    }
+
+    private fun resolveLxNeteaseUrl(id: Long, requested: String?): String {
+        val nativeQuality = requested?.takeIf(String::isNotBlank) ?: neteaseStreamQuality()
+        val quality = when (nativeQuality) {
+            "standard" -> "128k"
+            "higher" -> "192k"
+            "exhigh" -> "320k"
+            "lossless" -> "flac"
+            "hires", "jyeffect", "sky", "jymaster" -> "flac24bit"
+            else -> nativeQuality
+        }
+        val entry = app.lxPlaylists.all().asSequence().flatMap { it.songs.asSequence() }
+            .firstOrNull { it.source == "wy" && it.id == id }?.original
+        val musicInfo = org.json.JSONObject()
+            .put("source", "wy")
+            .put("songmid", id.toString())
+            .put("songId", id.toString())
+            .put("id", "wy_$id")
+            .put("name", entry?.name.orEmpty())
+            .put("singer", entry?.singer.orEmpty())
+            .put("albumName", entry?.albumName.orEmpty())
+            .put("interval", entry?.interval.orEmpty())
+            .put("meta", org.json.JSONObject().put("songId", id.toString()).put("albumName", entry?.albumName.orEmpty()))
+        val scripted = resolveLxScriptUrl("wy", quality, musicInfo)
+        if (scripted != null) return scripted
+        return app.netease.playUrl(id, nativeQuality)
+    }
+
+    private fun resolveLxScriptUrl(source: String, quality: String, musicInfo: org.json.JSONObject): String? {
+        val scripts = runCatching { app.lxScripts.enabled() }.getOrDefault(emptyList())
+        val tried = HashSet<String>()
+        scripts.forEach { script ->
+            val info = runCatching {
+                kotlinx.coroutines.runBlocking {
+                    kotlinx.coroutines.withTimeoutOrNull(SCRIPT_PREPARE_BUDGET_MS) { app.lxRunner.prepare(script) }
+                }
+            }.onFailure { error ->
+                app.lxScripts.markFailed(script.id, error.message ?: "初始化失败")
+            }.getOrNull() ?: return@forEach
+            if (!script.initialized) app.lxScripts.markInitialized(script.id, info)
+            val available = info.firstOrNull { it.key == source } ?: return@forEach
+            val level = com.olbyine.music.data.KuwoClient.resolveQuality(quality, available.qualitys) ?: return@forEach
+            val levels = if (level == "flac24bit" || level == "hires") listOf(level, "flac") else listOf(level)
+            levels.forEach { requestedLevel ->
+                val url = runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        kotlinx.coroutines.withTimeoutOrNull(SCRIPT_URL_BUDGET_MS) {
+                            app.lxRunner.musicUrl(script, source, requestedLevel, musicInfo)
+                        }
+                    }
+                }.getOrNull()
+                if (!url.isNullOrBlank() && tried.add(url) && lxUrlPlayable(url)) return url
+            }
+        }
+        return null
     }
 
     @OptIn(UnstableApi::class)
@@ -277,7 +787,7 @@ class PlaybackService : MediaSessionService() {
                         ),
                     )
                 }
-                return builder.build()
+                return MuteGateSink(builder.build())
             }
 
             override fun buildAudioRenderers(
@@ -434,6 +944,7 @@ class PlaybackService : MediaSessionService() {
         val playWhenReady = resume ?: old.playWhenReady
         val repeat = old.repeatMode
         val shuffle = old.shuffleModeEnabled
+        val shuffleOrder = old.playOrder()
         val parameters = old.playbackParameters
         old.pause()
         old.removeListener(playerListener)
@@ -447,6 +958,7 @@ class PlaybackService : MediaSessionService() {
             fresh.setMediaItems(items, index.coerceIn(0, items.lastIndex), position)
             fresh.repeatMode = repeat
             fresh.shuffleModeEnabled = shuffle
+            applyShuffleOrder(fresh, shuffleOrder)
             fresh.playbackParameters = parameters
             fresh.prepare()
             fresh.playWhenReady = playWhenReady
@@ -468,6 +980,10 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(screenOffReceiver) }
+        focusResume.cancel()
+        LinkAudio.removeListener(muteListener)
+        LinkAudio.streamFactory = null
         scope.cancel()
         handler.removeCallbacksAndMessages(null)
         lyricOutputs?.stop()
@@ -496,6 +1012,7 @@ class PlaybackService : MediaSessionService() {
         private var lastPosition = -1L
         private var counted = false
         private var running = false
+        private var knownDurationMs = 0L
 
         private val tick = object : Runnable {
             override fun run() {
@@ -508,6 +1025,7 @@ class PlaybackService : MediaSessionService() {
                 val delta = position - lastPosition
                 if (lastPosition >= 0 && delta in 1..3_000) heardMs += delta
                 lastPosition = position
+                if (player.duration > 0) knownDurationMs = player.duration
                 val duration = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
                 val needed = minOf(30_000L, duration / 2).coerceAtLeast(8_000L)
                 val id = mediaId
@@ -527,8 +1045,23 @@ class PlaybackService : MediaSessionService() {
             val seconds = (heardMs / 1000L).toInt()
             val songId = id.takeIf { it.startsWith("ncm:") }?.removePrefix("ncm:")?.toLongOrNull() ?: return
             if (seconds < 10) return
+            // 切歌后 exoPlayer.duration 已经是下一首的时长，用上一首记下来的
+            val total = knownDurationMs
+            val finished = seconds >= 30 || (total > 0L && seconds * 1000L >= total * 9 / 10)
+            val onWifi = runCatching {
+                val manager = getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                val caps = manager.getNetworkCapabilities(manager.activeNetwork)
+                caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+            }.getOrDefault(false)
             heardMs = 0L
-            app.appScope.launch { runCatching { app.netease.scrobble(songId, 0L, seconds) } }
+            app.appScope.launch {
+                runCatching {
+                    app.netease.scrobble(
+                        songId, 0L, seconds, finished = finished, source = "list", onWifi = onWifi,
+                        totalSeconds = (total / 1000L).toInt(),
+                    )
+                }
+            }
         }
 
         fun onPlayerChanged() {
@@ -539,6 +1072,7 @@ class PlaybackService : MediaSessionService() {
                 mediaId = id
                 heardMs = 0L
                 counted = false
+                knownDurationMs = player.duration.coerceAtLeast(0L)
                 lastPosition = player.currentPosition
             }
             if (player.isPlaying && !running) {
@@ -552,20 +1086,37 @@ class PlaybackService : MediaSessionService() {
             lastPosition = exoPlayer?.currentPosition ?: -1L
         }
 
+        /** 同一首重新开始（单曲循环、重复播放同一首）或整个队列播完：这一遍算一次，立即上报。 */
+        fun onPlaythroughEnded() {
+            report()
+            heardMs = 0L
+            counted = false
+            lastPosition = exoPlayer?.currentPosition ?: -1L
+        }
+
         fun stop() {
             handler.removeCallbacks(tick)
             running = false
         }
+    }
+
+    private companion object {
+        const val ACTION_FAVORITE = "com.olbyine.music.FAVORITE"
+        const val ACTION_DESKTOP_LYRIC = "com.olbyine.music.DESKTOP_LYRIC"
+        private val ENCRYPTED_SUFFIXES = listOf(".mgg", ".mflac", ".mfla", ".mmp4", ".m4a.lz", ".qmc0", ".qmc2", ".qmc3", ".qmcflac", ".qmcogg", ".tm0", ".tm2", ".tm3")
+        private const val SCRIPT_PREPARE_BUDGET_MS = 8_000L
+        private const val SCRIPT_URL_BUDGET_MS = 12_000L
     }
 }
 
 @OptIn(UnstableApi::class)
 private class DacVolumePlayer(player: Player) : ForwardingPlayer(player) {
     private val listeners = CopyOnWriteArraySet<Player.Listener>()
+    var restrictNotificationCommands = false
 
     private fun trace(action: String) {
         val stack = Throwable().stackTrace.drop(2).take(6).joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
-        android.util.Log.w("OlbyinePlayCmd", "$action thread=${Thread.currentThread().name} $stack")
+        VerboseLog.w("OlbyinePlayCmd", "$action thread=${Thread.currentThread().name} $stack")
     }
 
     override fun play() {
@@ -639,7 +1190,7 @@ private class DacVolumePlayer(player: Player) : ForwardingPlayer(player) {
     }
 
     override fun getAvailableCommands(): Player.Commands {
-        val base = super.getAvailableCommands()
+        val base = ListenTogetherSessionPolicy.availableCommands(super.getAvailableCommands(), restrictNotificationCommands, false)
         if (!remote) return base
         return base.buildUpon()
             .addAll(
@@ -652,7 +1203,8 @@ private class DacVolumePlayer(player: Player) : ForwardingPlayer(player) {
             .build()
     }
 
-    override fun isCommandAvailable(command: Int): Boolean = when (command) {
+    override fun isCommandAvailable(command: Int): Boolean =
+        !ListenTogetherSessionPolicy.blocksCommand(restrictNotificationCommands, false, command) && when (command) {
         Player.COMMAND_GET_DEVICE_VOLUME,
         Player.COMMAND_SET_DEVICE_VOLUME,
         Player.COMMAND_SET_DEVICE_VOLUME_WITH_FLAGS,

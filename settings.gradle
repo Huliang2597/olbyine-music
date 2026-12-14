@@ -16,3 +16,6 @@ dependencyResolutionManagement {
 rootProject.name = "Olbyine"
 include(":app")
 include(":alac-decoder")
+include(":xposed-stub")
+include(":lyrickt")
+project(":lyrickt").projectDir = file("third_party/LyricKt/lyrics")

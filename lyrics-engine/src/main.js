@@ -289,6 +289,7 @@ player.addEventListener("line-click", (event) => {
 });
 
 host.addEventListener("click", () => callAndroid("onTap"));
+host.addEventListener("wheel", () => requestUpdate(2000), { passive: true });
 
 const touching = new Set();
 const pointerStartY = new Map();
@@ -335,8 +336,20 @@ function frame(frameTime) {
     player.setCurrentTime(time);
     lastRenderedPosition = time;
   }
+  if (
+    touching.size === 0 &&
+    player.scrollState.isAutoAlignSuspended &&
+    player.scrollEngine.canResumeAutoAlign
+  ) {
+    player.resetScroll();
+    player.calcLayout("playback-tick");
+    animateUntil = Math.max(animateUntil, frameTime + 1200);
+  }
   player.update(delta);
-  if (playback.isPlaying || touching.size > 0 || frameTime < animateUntil) {
+  if (
+    playback.isPlaying || touching.size > 0 ||
+    player.scrollState.isAutoAlignSuspended || frameTime < animateUntil
+  ) {
     frameRequest = requestAnimationFrame(frame);
   } else {
     lastFrameAt = null;

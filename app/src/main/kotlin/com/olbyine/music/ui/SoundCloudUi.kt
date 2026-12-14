@@ -53,7 +53,9 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Mail
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
@@ -372,13 +374,91 @@ private fun ScSearch(seed: String?, bottomPadding: Dp) {
     var input by rememberSaveable(seed) { mutableStateOf(seed.orEmpty()) }
     var query by rememberSaveable(seed) { mutableStateOf(seed.orEmpty()) }
     var kind by rememberSaveable { mutableStateOf(ScSearchKind.TRACKS) }
+    val searchContext = androidx.compose.ui.platform.LocalContext.current
+    val history = remember(searchContext) { com.olbyine.music.data.SearchHistory(searchContext, "soundcloud") }
+    var recent by remember { mutableStateOf(history.load()) }
+    var suggestions by remember { mutableStateOf(emptyList<String>()) }
+    val submit: (String) -> Unit = { raw ->
+        val trimmed = raw.trim()
+        input = raw
+        query = trimmed
+        if (trimmed.isNotEmpty()) {
+            recent = history.record(trimmed)
+            suggestions = emptyList()
+        }
+    }
+    LaunchedEffect(input, query) {
+        if (input.isBlank() || input.trim() == query) {
+            suggestions = emptyList()
+        } else {
+            kotlinx.coroutines.delay(220L)
+            suggestions = runCatching { sc.client.searchSuggestions(input.trim()) }.getOrDefault(emptyList())
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { OlbyineSearchField(input, { input = it }, "搜索曲目、歌单、艺人") }
+            Box(Modifier.weight(1f)) { OlbyineSearchField(input, { input = it; if (it.isBlank()) query = "" }, "搜索曲目、歌单、艺人", onSubmit = { submit(input) }) }
             Spacer(Modifier.width(8.dp))
-            PillButton("搜索", { query = input.trim() }, enabled = input.isNotBlank())
+            PillButton("搜索", { submit(input) }, enabled = input.isNotBlank())
         }
-        if (query.isBlank()) {
+        val showSuggest = input.isNotBlank() && input.trim() != query && suggestions.isNotEmpty()
+        if (showSuggest || query.isBlank()) {
+            if (showSuggest) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
+                    items(suggestions, key = { "sg$it" }) { suggestion ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { submit(suggestion) }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            StyledIcon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(12.dp))
+                            Text(suggestion, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                return@Column
+            }
+            Column(Modifier.fillMaxWidth()) {
+                if (recent.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StyledIcon(Icons.Rounded.History, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(6.dp))
+                        Text("搜索历史", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        Text(
+                            "清空",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable {
+                                history.clear()
+                                recent = emptyList()
+                            }.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                    FlowRow(
+                        Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        recent.forEach { word ->
+                            Text(
+                                word,
+                                Modifier.clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .07f))
+                                    .clickable { submit(word) }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
+                Box(Modifier.weight(1f)) {
+                    EmptyState(Icons.Rounded.Waves, "在 SoundCloud 上搜索", Modifier.fillMaxSize(), message = "独立音乐人、混音、Remix 和播客")
+                }
+            }
             EmptyState(Icons.Rounded.Waves, "在 SoundCloud 上搜索", Modifier.fillMaxSize(), message = "独立音乐人、混音、Remix 和播客")
             return@Column
         }
@@ -833,7 +913,7 @@ private fun ScMine(account: ScUser, bottomPadding: Dp, onSignOut: () -> Unit) {
 @Composable
 private fun ScLoginCard(onLogin: () -> Unit) {
     Box(Modifier.fillMaxSize().wrapContentHeight(Alignment.Top, unbounded = false), contentAlignment = Alignment.TopCenter) { Column(
-        Modifier.widthIn(max = 640.dp).fillMaxWidth().wrapContentHeight().padding(16.dp).clip(RoundedCornerShape(28.dp))
+        Modifier.widthIn(max = 640.dp).fillMaxWidth().wrapContentHeight().padding(16.dp).clip(RoundedCornerShape(20.dp))
             .background(Brush.linearGradient(listOf(ScOrange, Color(0xFFFF2D55))))
             .padding(22.dp),
     ) {
@@ -967,7 +1047,7 @@ internal fun ScCommentsSheet(client: SoundCloudClient, trackId: Long, title: Str
     val scAtTop by remember(scListState) {
         androidx.compose.runtime.derivedStateOf { scListState.firstVisibleItemIndex == 0 && scListState.firstVisibleItemScrollOffset <= 2 }
     }
-    GlassBottomSheet(onDismissRequest = onDismiss, dismissBlocked = !scAtTop) {
+    GlassBottomSheet(onDismissRequest = onDismiss, dismissBlocked = !scAtTop, protectContentScroll = true) {
         Column(Modifier.fillMaxWidth().height(sheetHeight).imePadding()) {
             Column(Modifier.padding(horizontal = 22.dp)) {
                 Text("评论", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -1271,6 +1351,7 @@ private fun ScCommentRow(comment: ScComment) {
                 Text(
                     "@ " + formatDuration(comment.atMs),
                     Modifier.clip(CircleShape).background(ScOrange.copy(alpha = .14f)).padding(horizontal = 7.dp, vertical = 1.dp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     fontSize = 11.sp,
                     color = ScOrange,
                 )

@@ -69,8 +69,12 @@ fun OlbyineTheme(
     artworkColors: List<Int>?,
     useWallpaper: Boolean,
     style: com.olbyine.music.data.UiStyle = com.olbyine.music.data.UiStyle.MATERIAL,
+    animeTheme: String = "",
+    themeAccent: Long = 0L,
+    expressive: Boolean = false,
     content: @Composable () -> Unit,
 ) {
+    OlbyineTokens.expressive = expressive
     val dark = when (themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.DARK -> true
@@ -80,8 +84,11 @@ fun OlbyineTheme(
     val monet = style == com.olbyine.music.data.UiStyle.MATERIAL
     val wallpaper = useWallpaper && Build.VERSION.SDK_INT >= 31
     val artworkSeed = remember(artworkColors) { artworkColors?.let(::seedFromArtwork) }
-    val scheme = remember(artworkSeed, dark, wallpaper, style) {
+    val animeSeed = if (themeAccent != 0L) Color(themeAccent.toInt()).copy(alpha = 1f) else AnimeThemes.seed(animeTheme)
+    val scheme = remember(artworkSeed, dark, wallpaper, style, animeSeed) {
         when {
+            // 二次元主题用固定的主题色，不跟封面和壁纸走，背景插画和界面才配得上
+            animeSeed != null -> MonetScheme.generate(animeSeed, dark)
             !monet -> StylePalettes.scheme(style, dark)
             wallpaper -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
             else -> MonetScheme.generate(artworkSeed ?: OlbyinePink, dark)
@@ -102,17 +109,33 @@ fun OlbyineTheme(
             val activity = view.context as? Activity ?: return@SideEffect
             @Suppress("DEPRECATION")
             activity.window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= 29) activity.window.isNavigationBarContrastEnforced = false
             @Suppress("DEPRECATION")
             activity.window.statusBarColor = android.graphics.Color.TRANSPARENT
         }
     }
-    CompositionLocalProvider(LocalPlayerColorScheme provides playerScheme) {
-        MaterialTheme(
-            colorScheme = scheme,
-            shapes = OlbyineShapes,
-            typography = OlbyineTypography,
-            content = content,
-        )
+    val finalScheme = remember(scheme, expressive, dark) { if (expressive) ExpressiveDesign.scheme(scheme, dark) else scheme }
+    val finalPlayer = remember(playerScheme, expressive) { if (expressive) ExpressiveDesign.scheme(playerScheme, true) else playerScheme }
+    CompositionLocalProvider(LocalPlayerColorScheme provides finalPlayer, LocalExpressive provides expressive) {
+        if (expressive) {
+            // 官方 Material 3 Expressive 主题（Material3 1.5）：带 Expressive 动效方案，
+            // 组件库里的按钮、开关、滑块、进度条等会自动换成 Expressive 外观与弹簧动效
+            @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+            androidx.compose.material3.MaterialExpressiveTheme(
+                colorScheme = finalScheme,
+                motionScheme = androidx.compose.material3.MotionScheme.expressive(),
+                shapes = ExpressiveDesign.shapes,
+                typography = ExpressiveDesign.typography,
+                content = content,
+            )
+        } else {
+            MaterialTheme(
+                colorScheme = finalScheme,
+                shapes = OlbyineShapes,
+                typography = OlbyineTypography,
+                content = content,
+            )
+        }
     }
 }
 
@@ -122,6 +145,7 @@ internal val LocalPlayerColorScheme = staticCompositionLocalOf { MonetScheme.gen
 internal fun PlayerTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = LocalPlayerColorScheme.current,
+        motionScheme = MaterialTheme.motionScheme,
         shapes = MaterialTheme.shapes,
         typography = MaterialTheme.typography,
         content = content,

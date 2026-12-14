@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -52,49 +53,86 @@ class NeteaseDownloader(private val context: Context) {
         val extras = saveLyrics || saveCover
         val base = baseName(song)
         val relative = if (extras) "$FOLDER/$base/" else "$FOLDER/"
-        val audioName = uniqueName(base, extension, relative)
-        val stem = audioName.substringBeforeLast('.')
-        val temp = File(workDir(), "audio-$stem.$extension")
+        val temp = File(workDir(), "pending-${song.id}.$extension")
         var written = 0L
+        var completed = false
         try {
-            val request = Request.Builder()
+            var skip = if (temp.exists()) temp.length() else 0L
+            if (info.sizeBytes > 0L && skip >= info.sizeBytes) {
+                temp.delete()
+                skip = 0L
+            }
+            val builder = Request.Builder()
                 .url(info.url)
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-                .build()
-            client.newCall(request).execute().use { response ->
+            if (skip > 0L) builder.header("Range", "bytes=$skip-")
+            client.newCall(builder.build()).execute().use { response ->
                 if (!response.isSuccessful) error("下载失败（HTTP ${response.code}）")
                 val body = response.body ?: error("下载失败（服务器没有返回内容）")
-                val total = info.sizeBytes.takeIf { it > 0L } ?: body.contentLength().takeIf { it > 0L } ?: 0L
+                val partial = response.code == 206 && skip > 0L
+                if (skip > 0L && !partial) {
+                    temp.delete()
+                    skip = 0L
+                }
+                val length = body.contentLength().takeIf { it > 0L } ?: 0L
+                val total = info.sizeBytes.takeIf { it > 0L }
+                    ?: if (partial) (skip + length).takeIf { length > 0L } ?: 0L else length
+                written = skip
+                if (skip > 0L) onProgress(written, total)
                 body.byteStream().use { input ->
-                    temp.outputStream().use { output ->
+                    java.io.FileOutputStream(temp, skip > 0L).use { output ->
                         val buffer = ByteArray(64 * 1024)
+                        var sinceCheck = 0L
                         while (true) {
                             val read = input.read(buffer)
                             if (read <= 0) break
                             output.write(buffer, 0, read)
                             written += read
                             onProgress(written, total)
+                            sinceCheck += read
+                            if (sinceCheck >= 256 * 1024) {
+                                sinceCheck = 0L
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            }
                         }
                         output.flush()
                     }
                 }
             }
             if (written <= 0L) error("下载到的文件是空的")
+            val actual = AudioTagWriter.detectExtension(temp, extension)
+            val audioName = uniqueName(base, actual, relative)
+            val stem = audioName.substringBeforeLast('.')
             val cover = if (info.coverUrl.isNotBlank()) fetchCover(info.coverUrl) else null
-            AudioTagWriter.write(
-                temp,
-                extension,
-                AudioTags(
-                    title = song.title,
-                    artist = song.artist,
-                    album = song.album,
-                    albumArtist = song.artists.firstOrNull().orEmpty(),
-                    trackNumber = 0,
-                    year = 0,
-                    cover = cover,
-                ),
+            val baseTags = AudioTags(
+                title = song.title,
+                artist = song.artist,
+                album = song.album,
+                albumArtist = song.artists.firstOrNull().orEmpty(),
+                trackNumber = 0,
+                year = 0,
+                cover = null,
             )
-            val uri = publishAudio(temp, audioName, extension, song, relative)
+            val pristine = File(temp.parentFile, temp.name + ".raw")
+            val keepPristine = runCatching { temp.copyTo(pristine, overwrite = true); true }.getOrDefault(false)
+            fun restore() {
+                if (keepPristine) runCatching { pristine.copyTo(temp, overwrite = true) }
+            }
+            fun embed(bytes: ByteArray?): Boolean {
+                restore()
+                if (!AudioTagWriter.write(temp, actual, baseTags.copy(cover = bytes))) return false
+                return bytes == null || AudioTagWriter.coverSize(temp, actual) > 0
+            }
+            if (AudioTagWriter.supports(actual)) {
+                if (!embed(cover) && cover != null) {
+                    val retry = fetchCover(info.coverUrl)
+                    if (retry != null && !retry.contentEquals(cover)) embed(retry)
+                }
+            }
+            runCatching { pristine.delete() }
+            val tagged = AudioTagWriter.supports(actual) && AudioTagWriter.tagPresent(temp, actual)
+            val coverEmbedded = AudioTagWriter.supports(actual) && AudioTagWriter.coverSize(temp, actual) > 0
+            val uri = publishAudio(temp, audioName, actual, song, relative)
             val coverUri = if (saveCover && cover != null) {
                 writeAux("$stem.jpg", "image/jpeg", cover, relative)
             } else {
@@ -106,6 +144,7 @@ class NeteaseDownloader(private val context: Context) {
             } else {
                 null
             }
+            completed = true
             DownloadedSong(
                 fileName = audioName,
                 folder = relative.trimEnd('/'),
@@ -115,13 +154,14 @@ class NeteaseDownloader(private val context: Context) {
                 audioUri = uri.toString(),
                 lyricsUri = lyricsUri,
                 coverUri = coverUri,
-                tagged = AudioTagWriter.supports(extension),
-                coverEmbedded = cover != null && AudioTagWriter.supports(extension),
+                tagged = tagged,
+                coverEmbedded = coverEmbedded,
             )
         } finally {
-            runCatching { temp.delete() }
+            if (completed) runCatching { temp.delete() }
             runCatching { File(temp.parentFile, temp.name + ".tag").delete() }
             runCatching { File(temp.parentFile, temp.name + ".bak").delete() }
+            runCatching { File(temp.parentFile, temp.name + ".raw").delete() }
         }
     }
 
@@ -259,6 +299,24 @@ class NeteaseDownloader(private val context: Context) {
     }.getOrNull()
 
     private fun workDir(): File = File(context.cacheDir, "downloads").apply { mkdirs() }
+
+    suspend fun clearPending() = withContext(Dispatchers.IO) {
+        runCatching {
+            workDir().listFiles()?.forEach { file ->
+                if (file.name.startsWith("pending-")) file.delete()
+            }
+        }
+        Unit
+    }
+
+    suspend fun discard(songId: Long) = withContext(Dispatchers.IO) {
+        runCatching {
+            workDir().listFiles()?.forEach { file ->
+                if (file.name.startsWith("pending-$songId.")) file.delete()
+            }
+        }
+        Unit
+    }
 
     private fun uniqueName(base: String, extension: String, relative: String): String {
         val existing = existingNames(relative)

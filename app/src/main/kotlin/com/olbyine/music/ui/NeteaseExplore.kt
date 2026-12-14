@@ -2,6 +2,10 @@
 
 package com.olbyine.music.ui
 
+import androidx.compose.material.icons.rounded.Leaderboard
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.DynamicFeed
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
@@ -9,6 +13,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -43,7 +49,9 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mail
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.rounded.Whatshot
@@ -63,6 +71,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -74,6 +84,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import com.olbyine.music.data.HapticArea
 import com.olbyine.music.data.NeteaseArtist
 import com.olbyine.music.data.NeteaseClient
@@ -91,8 +102,18 @@ import java.util.Locale
 
 internal val LocalNeteaseComments = staticCompositionLocalOf<((Long, String) -> Unit)?> { null }
 
-internal enum class NeteaseTab(val label: String) {
-    MINE("我的"), DISCOVER("发现"), CHARTS("排行榜"), SEARCH("搜索"), MESSAGES("消息"),
+internal enum class NeteaseTab(
+    val label: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val hint: String,
+) {
+    MINE("我的", Icons.Rounded.Person, ""),
+    EVENTS("动态", Icons.Rounded.DynamicFeed, "关注的人发的动态、分享的歌和歌单"),
+    RECENT("最近", Icons.Rounded.History, "账号里最近播放过的歌曲"),
+    DISCOVER("发现", Icons.Rounded.Explore, "推荐歌单和歌单广场"),
+    CHARTS("排行榜", Icons.Rounded.Leaderboard, "网易云官方榜单"),
+    SEARCH("搜索", Icons.Rounded.Search, "搜索歌曲、歌单、专辑和歌手"),
+    MESSAGES("消息", Icons.Rounded.Mail, "私信"),
 }
 
 private val NeteaseRed = Color(0xFFE5303C)
@@ -195,8 +216,9 @@ internal fun NeteaseCoverCard(playlist: NeteasePlaylistSummary, onClick: () -> U
     Column(modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(6.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             UrlImage(
-                playlist.coverUrl?.let { "$it?param=400y400" },
+                playlist.coverUrl?.let { "$it?param=1024y1024" },
                 Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                edge = 1024,
             )
             if (playlist.playCount > 0) {
                 Text(
@@ -250,7 +272,7 @@ internal fun NeteaseDiscover(client: NeteaseClient, signedIn: Boolean, bottomPad
     LazyVerticalGrid(
         columns = GridCells.Adaptive(140.dp),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = bottomPadding + 24.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = LocalNcmHomeTop.current, bottom = bottomPadding + 24.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -368,7 +390,7 @@ internal fun NeteaseCharts(client: NeteaseClient, bottomPadding: Dp, onOpen: (Ne
     LazyVerticalGrid(
         columns = GridCells.Adaptive(140.dp),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = bottomPadding + 24.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = LocalNcmHomeTop.current, bottom = bottomPadding + 24.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -397,6 +419,10 @@ internal fun NeteaseSearch(
     var input by rememberSaveable { mutableStateOf("") }
     var keyword by rememberSaveable { mutableStateOf("") }
     var type by rememberSaveable { mutableStateOf(SearchType.SONG) }
+    val searchContext = LocalContext.current
+    val history = remember(searchContext) { com.olbyine.music.data.SearchHistory(searchContext, "netease") }
+    var recent by remember { mutableStateOf(history.load()) }
+    var suggestions by remember { mutableStateOf(emptyList<String>()) }
     val (hot, _) = rememberLoad(Unit) { client.hotSearches() }
     val songs = remember(keyword, type) { mutableStateListOf<NeteaseSong>() }
     val collections = remember(keyword, type) { mutableStateListOf<NeteasePlaylistSummary>() }
@@ -427,32 +453,96 @@ internal fun NeteaseSearch(
         }
     }
     LaunchedEffect(keyword, type) { loadMore() }
-    val submit: (String) -> Unit = { query -> input = query; keyword = query.trim() }
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
-                OlbyineSearchField(input, { input = it }, "搜索歌曲、歌单、专辑、歌手")
-            }
-            Spacer(Modifier.width(8.dp))
-            PillButton("搜索", { submit(input) }, enabled = input.isNotBlank(), height = 42.dp)
+    val submit: (String) -> Unit = { query ->
+        val trimmed = query.trim()
+        input = query
+        keyword = trimmed
+        if (trimmed.isNotEmpty()) {
+            recent = history.record(trimmed)
+            suggestions = emptyList()
         }
-        if (keyword.isBlank()) {
-            val words = hot.value.orEmpty()
-            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StyledIcon(Icons.Rounded.Whatshot, null, Modifier.size(18.dp), tint = NeteaseRed)
-                    Spacer(Modifier.width(6.dp))
-                    Text("热搜", style = MaterialTheme.typography.titleSmall)
+    }
+    LaunchedEffect(input, keyword) {
+        if (input.isBlank() || input.trim() == keyword) {
+            suggestions = emptyList()
+        } else {
+            kotlinx.coroutines.delay(220L)
+            suggestions = runCatching { client.searchSuggestions(input.trim()) }.getOrDefault(emptyList())
+        }
+    }
+    // 搜索框和分类标签浮在列表上面，列表滚到它们下面时逐级变模糊（和首页顶栏一样），不再在标签下沿一刀切
+    val homeTop = LocalNcmHomeTop.current
+    val headerShown = LocalNcmHeaderShown.current
+    val listSource = rememberBackdropSource()
+    var controlsPx by remember { mutableStateOf(0) }
+    val controlsHeight = with(androidx.compose.ui.platform.LocalDensity.current) { controlsPx.toDp() }
+    val listTop = homeTop + controlsHeight
+    val showSuggest = input.isNotBlank() && input.trim() != keyword && suggestions.isNotEmpty()
+    val showResults = !(showSuggest || keyword.isBlank())
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < .5f
+    val blurTint = colors.background.copy(alpha = if (LocalPageBackdrop.current) (if (dark) .52f else .58f) else (if (dark) .80f else .84f))
+    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().backdropSource(listSource)) {
+        if (showSuggest || keyword.isBlank()) {
+            if (showSuggest) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, top = listTop, end = 10.dp, bottom = bottomPadding + 24.dp)) {
+                    items(suggestions, key = { "sg$it" }) { suggestion ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { submit(suggestion) }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            StyledIcon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(12.dp))
+                            Text(suggestion, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
+                    }
                 }
-                Spacer(Modifier.height(10.dp))
-                FlowChips(words, "", submit)
+                return@Column
+            }
+            val words = hot.value.orEmpty()
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = listTop, bottom = bottomPadding + 24.dp)) {
+                if (recent.isNotEmpty()) {
+                    item(key = "recent-title") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 14.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            StyledIcon(Icons.Rounded.History, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(6.dp))
+                            Text("搜索历史", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                            Text(
+                                "清空",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable {
+                                    history.clear()
+                                    recent = emptyList()
+                                }.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    item(key = "recent-chips") {
+                        Box(Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) { FlowChips(recent, "", submit) }
+                    }
+                }
+                item(key = "hot-title") {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        StyledIcon(Icons.Rounded.Whatshot, null, Modifier.size(18.dp), tint = NeteaseRed)
+                        Spacer(Modifier.width(6.dp))
+                        Text("热搜", style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+                item(key = "hot-chips") {
+                    Box(Modifier.padding(horizontal = 18.dp)) { FlowChips(words, "", submit) }
+                }
             }
             return@Column
         }
-        PillTabs(SearchType.entries.map { it to it.label }, type, { type = it }, Modifier.padding(vertical = 10.dp))
         LazyColumn(
             Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp),
+            contentPadding = PaddingValues(start = 10.dp, top = listTop, end = 10.dp, bottom = bottomPadding + 24.dp),
         ) {
             when (type) {
                 SearchType.SONG -> itemsIndexed(songs, key = { index, it -> "s$index:${it.id}" }) { index, song ->
@@ -507,11 +597,40 @@ internal fun NeteaseSearch(
             }
         }
     }
+    if (controlsPx > 0) {
+        // 从屏幕顶端一直盖到搜索栏下方 28dp：和首页顶栏的模糊连成一整片，顶栏下沿不再有一道接缝；
+        // 顶栏收起时跟着一起收
+        Box(
+            Modifier.fillMaxWidth().height(listTop + 28.dp)
+                .graphicsLayer { translationY = -size.height * .35f * (1f - headerShown()) }
+                .gradualBlur(listSource, BlurEdge.TOP, strength = 22.dp, layers = 5, tint = blurTint, solid = listTop * .7f, reveal = headerShown),
+        )
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(top = homeTop).onSizeChanged { controlsPx = it.height }
+            .graphicsLayer {
+                // 和首页顶栏一样随列表滑动收起：整排往上移出屏幕并淡出
+                val hidden = 1f - headerShown()
+                translationY = -(homeTop.toPx() + size.height) * hidden
+                alpha = 1f - hidden
+            },
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                OlbyineSearchField(input, { input = it; if (it.isBlank()) keyword = "" }, "搜索歌曲、歌单、专辑、歌手", onSubmit = { submit(input) })
+            }
+            Spacer(Modifier.width(8.dp))
+            PillButton("搜索", { submit(input) }, enabled = input.isNotBlank(), height = 42.dp)
+        }
+        if (showResults) PillTabs(SearchType.entries.map { it to it.label }, type, { type = it }, Modifier.padding(vertical = 10.dp))
+        else Spacer(Modifier.height(4.dp))
+    }
+    }
 }
 
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-internal fun NeteaseSongRow(song: NeteaseSong, current: Boolean, onClick: () -> Unit) {
+internal fun NeteaseSongRow(song: NeteaseSong, current: Boolean, number: Int? = null, onClick: () -> Unit) {
     val comments = LocalNeteaseComments.current
     val highlight by androidx.compose.animation.animateColorAsState(
         if (current) MaterialTheme.colorScheme.primary.copy(alpha = .08f) else Color.Transparent,
@@ -524,6 +643,7 @@ internal fun NeteaseSongRow(song: NeteaseSong, current: Boolean, onClick: () -> 
         label = "row-title",
     )
     var copyMenu by remember { mutableStateOf(false) }
+    val shareContext = LocalContext.current
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
             .background(highlight)
@@ -537,8 +657,21 @@ internal fun NeteaseSongRow(song: NeteaseSong, current: Boolean, onClick: () -> 
             title = song.title,
             artist = song.artists.joinToString(" / "),
             album = song.album,
+            albumId = song.albumId,
+            coverUrl = song.coverUrl,
         )
         val playing = LocalIsPlaying.current()
+        if (number != null) {
+            Text(
+                "$number",
+                Modifier.width(26.dp),
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(6.dp))
+        }
         Box(Modifier.size(48.dp)) {
             UrlImage(song.coverUrl?.replace("600y600", "160y160"), Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest))
             PlayingCoverScrim(current, playing, 10.dp)
@@ -548,13 +681,13 @@ internal fun NeteaseSongRow(song: NeteaseSong, current: Boolean, onClick: () -> 
             Text(song.title, style = MaterialTheme.typography.titleSmall, color = titleInk,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (song.unavailable) {
+                if (song.unavailable && !LocalLxNeteaseFallback.current) {
                     Badge("不可播放", filled = true)
                     Spacer(Modifier.width(5.dp))
                 }
                 val push = LocalNcmPush.current
                 if (song.mvId > 0 && push != null) {
-                    Box(Modifier.clip(RoundedCornerShape(5.dp)).clickable { push(NcmRoute.Mv(song.mvId)) }) {
+                    Box(Modifier.clip(RoundedCornerShape(6.dp)).clickable { push(NcmRoute.Mv(song.mvId)) }) {
                         Badge("MV", color = NeteaseRed)
                     }
                     Spacer(Modifier.width(5.dp))
@@ -586,6 +719,7 @@ internal fun NeteaseSongRow(song: NeteaseSong, current: Boolean, onClick: () -> 
                 onToggle = { like.toggle(song.id) },
                 iconSize = 20.dp,
                 minSize = 40.dp,
+                onShare = { shareNeteaseSong(shareContext, song.title, song.artists.joinToString(" / "), song.id) },
             )
         }
     }
@@ -601,17 +735,21 @@ internal class NeteaseLikeActions(
 
 internal val LocalNeteaseLike = staticCompositionLocalOf<NeteaseLikeActions?> { null }
 
+internal fun <T> unseenComments(page: List<T>, ids: MutableSet<Long>, id: (T) -> Long): List<T> =
+    page.filter { ids.add(id(it)) }
+
 @Composable
-internal fun NeteaseCommentsSheet(client: NeteaseClient, songId: Long, title: String, onDismiss: () -> Unit) {
-    val hot = remember(songId) { mutableStateListOf<NeteaseComment>() }
-    val latest = remember(songId) { mutableStateListOf<NeteaseComment>() }
-    var total by remember(songId) { mutableStateOf(0) }
-    var more by remember(songId) { mutableStateOf(true) }
-    var loading by remember(songId) { mutableStateOf(false) }
-    var error by remember(songId) { mutableStateOf<String?>(null) }
-    var draft by remember(songId) { mutableStateOf("") }
-    var replyTo by remember(songId) { mutableStateOf<NeteaseComment?>(null) }
-    var thread by remember(songId) { mutableStateOf<NeteaseComment?>(null) }
+internal fun NeteaseCommentsSheet(client: NeteaseClient, threadId: String, title: String, onDismiss: () -> Unit) {
+    val hot = remember(threadId) { mutableStateListOf<NeteaseComment>() }
+    val latest = remember(threadId) { mutableStateListOf<NeteaseComment>() }
+    val latestIds = remember(threadId) { HashSet<Long>() }
+    var total by remember(threadId) { mutableStateOf(0) }
+    var more by remember(threadId) { mutableStateOf(true) }
+    var loading by remember(threadId) { mutableStateOf(false) }
+    var error by remember(threadId) { mutableStateOf<String?>(null) }
+    var draft by remember(threadId) { mutableStateOf("") }
+    var replyTo by remember(threadId) { mutableStateOf<NeteaseComment?>(null) }
+    var thread by remember(threadId) { mutableStateOf<NeteaseComment?>(null) }
     var sending by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
@@ -623,9 +761,9 @@ internal fun NeteaseCommentsSheet(client: NeteaseClient, songId: Long, title: St
             error = null
             scope.launch {
                 try {
-                    val page = client.comments(songId, offset = latest.size, before = latest.lastOrNull()?.time ?: 0)
+                    val page = client.comments(threadId, offset = latest.size, before = latest.lastOrNull()?.time ?: 0)
                     if (hot.isEmpty()) hot += page.hot
-                    latest += page.latest.filter { new -> latest.none { it.id == new.id } }
+                    latest.addAll(unseenComments(page.latest, latestIds) { it.id })
                     total = page.total
                     more = page.more && page.latest.isNotEmpty()
                 } catch (failure: Throwable) {
@@ -636,8 +774,8 @@ internal fun NeteaseCommentsSheet(client: NeteaseClient, songId: Long, title: St
             }
         }
     }
-    LaunchedEffect(songId) { loadMore() }
-    val likedOverrides = remember(songId) { androidx.compose.runtime.mutableStateMapOf<Long, Boolean>() }
+    LaunchedEffect(threadId) { loadMore() }
+    val likedOverrides = remember(threadId) { androidx.compose.runtime.mutableStateMapOf<Long, Boolean>() }
     val toggleLike: (NeteaseComment) -> Unit = { comment ->
         if (!client.signedIn) {
             error = "登录网易云后可以点赞"
@@ -645,7 +783,7 @@ internal fun NeteaseCommentsSheet(client: NeteaseClient, songId: Long, title: St
             val next = !(likedOverrides[comment.id] ?: comment.liked)
             likedOverrides[comment.id] = next
             scope.launch {
-                runCatching { client.likeComment(songId, comment.id, next) }
+                runCatching { client.likeComment(threadId, comment.id, next) }
                     .onFailure {
                         likedOverrides[comment.id] = !next
                         error = it.message ?: "操作失败"
@@ -653,31 +791,31 @@ internal fun NeteaseCommentsSheet(client: NeteaseClient, songId: Long, title: St
             }
         }
     }
-    val replies = remember(thread?.id) { mutableStateListOf<NeteaseComment>() }
-    var replyCursor by remember(thread?.id) { mutableStateOf<Long?>(-1L) }
-    var repliesLoading by remember(thread?.id) { mutableStateOf(false) }
+    val replies = remember(threadId, thread?.id) { mutableStateListOf<NeteaseComment>() }
+    val replyIds = remember(threadId, thread?.id) { HashSet<Long>() }
+    var replyCursor by remember(threadId, thread?.id) { mutableStateOf<Long?>(-1L) }
+    var repliesLoading by remember(threadId, thread?.id) { mutableStateOf(false) }
     val loadReplies: () -> Unit = {
         val parent = thread
         val cursor = replyCursor
         if (parent != null && cursor != null && !repliesLoading) {
             repliesLoading = true
             scope.launch {
-                runCatching { client.commentReplies(songId, parent.id, cursor) }
-                    .onSuccess { (page, next) -> replies += page.filter { new -> replies.none { it.id == new.id } }; replyCursor = next }
-                    .onFailure { error = it.message ?: "回复加载失败"; replyCursor = null }
+                runCatching { client.commentReplies(threadId, parent.id, cursor) }
+                    .onSuccess { (page, next) -> replies.addAll(unseenComments(page, replyIds) { it.id }); replyCursor = next }
+                    .onFailure { if (it is CancellationException) throw it; error = it.message ?: "回复加载失败"; replyCursor = null }
                 repliesLoading = false
             }
         }
     }
-    LaunchedEffect(thread?.id) { if (thread != null) loadReplies() }
+    LaunchedEffect(threadId, thread?.id) { if (thread != null) loadReplies() }
     val sheetHeight = (LocalConfiguration.current.screenHeightDp * .86f).dp
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    val atTop by remember(listState) {
-        androidx.compose.runtime.derivedStateOf {
-            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 2
-        }
-    }
-    GlassBottomSheet(onDismissRequest = onDismiss, dismissBlocked = !atTop) {
+    // 不再用 dismissBlocked：它是靠拒绝“收起”实现的，会把点空白处、返回键也一起拦掉，列表一滑过就关不掉。
+    // 翻列表时不误拉面板，交给 protectContentScroll 处理
+    GlassBottomSheet(onDismissRequest = onDismiss, protectContentScroll = true) {
+        // 在“回复”页按返回：先回到评论列表
+        androidx.activity.compose.BackHandler(enabled = thread != null) { thread = null; replyTo = null }
         Column(Modifier.fillMaxWidth().height(sheetHeight).imePadding()) {
             val parent = thread
             Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -754,7 +892,7 @@ internal fun NeteaseCommentsSheet(client: NeteaseClient, songId: Long, title: St
                             sending = true
                             scope.launch {
                                 try {
-                                    if (target != null) client.replyComment(songId, target.id, text) else client.postComment(songId, text)
+                                    if (target != null) client.replyComment(threadId, target.id, text) else client.postComment(threadId, text)
                                     haptics.confirm(HapticArea.MENUS)
                                     val posted = System.currentTimeMillis()
                                     val me = client.account.value
@@ -768,7 +906,11 @@ internal fun NeteaseCommentsSheet(client: NeteaseClient, songId: Long, title: St
                                         likedCount = 0,
                                         replyTo = target?.let { "@${it.user}：${it.content}" },
                                     )
-                                    if (thread != null) replies += mine else {
+                                    if (thread != null) {
+                                        replyIds.add(mine.id)
+                                        replies += mine
+                                    } else {
+                                        latestIds.add(mine.id)
                                         latest.add(0, mine)
                                         total += 1
                                     }
@@ -804,7 +946,7 @@ private fun CommentRow(
     liked: Boolean = comment.liked,
     onLike: ((NeteaseComment) -> Unit)? = null,
 ) {
-    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onReply(comment) }.padding(horizontal = 6.dp, vertical = 8.dp)) {
+    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).semantics { isTraversalGroup = true }.clickable { onReply(comment) }.padding(horizontal = 6.dp, vertical = 8.dp)) {
         UrlImage(
             comment.avatarUrl,
             Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest).clickable { onUser(comment) },
@@ -819,7 +961,7 @@ private fun CommentRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(comment.content, style = MaterialTheme.typography.bodyMedium)
+            EmojiText(comment.content, style = MaterialTheme.typography.bodyMedium)
             if (comment.replyTo != null) {
                 Text(
                     comment.replyTo,
@@ -831,7 +973,7 @@ private fun CommentRow(
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(dateFormat.format(Date(comment.time)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .7f))
+                Text(remember(comment.time) { dateFormat.format(Date(comment.time)) }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .7f))
                 if (onReplies != null && comment.replyCount > 0) {
                     Spacer(Modifier.width(12.dp))
                     Text(
@@ -874,7 +1016,7 @@ private fun CommentRow(
 internal fun NeteaseMessages(client: NeteaseClient, signedIn: Boolean, bottomPadding: Dp, onLogin: () -> Unit) {
     val openChat = LocalNeteaseChat.current
     if (!signedIn) {
-        EmptyState(Icons.Rounded.Mail, "登录后查看私信", Modifier.fillMaxSize(), message = "私信需要登录网易云音乐") {
+        EmptyState(Icons.Rounded.Mail, "登录后查看私信", Modifier.fillMaxSize().padding(top = LocalNcmHomeTop.current), message = "私信需要登录网易云音乐") {
             PillButton("登录", onLogin)
         }
         return
@@ -883,7 +1025,7 @@ internal fun NeteaseMessages(client: NeteaseClient, signedIn: Boolean, bottomPad
     val (threads, retry) = rememberLoad(Unit) { client.messageThreads() }
     var opened by remember { mutableStateOf(setOf<Long>()) }
     val list = threads.value.orEmpty().map { if (it.userId in opened) it.copy(unread = 0) else it }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = LocalNcmHomeTop.current, bottom = bottomPadding + 24.dp)) {
         if (list.isEmpty()) {
             if (threads.loading) skeletonRows(7, avatar = true)
             else item(key = "state") {
@@ -916,7 +1058,7 @@ internal fun NeteaseMessages(client: NeteaseClient, signedIn: Boolean, bottomPad
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            item.nickname,
+                            NeteaseRemarks.display(item.userId, item.nickname),
                             Modifier.weight(1f, fill = false),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = if (item.unread > 0) FontWeight.SemiBold else null,

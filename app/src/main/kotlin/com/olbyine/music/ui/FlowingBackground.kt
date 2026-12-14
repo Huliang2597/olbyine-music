@@ -35,6 +35,7 @@ import kotlin.math.max
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
+import com.olbyine.music.diagnostics.VerboseLog
 
 private const val BACKGROUND_WARP = false
 
@@ -48,6 +49,8 @@ internal fun FlowingBackground(
     style: String = "ios",
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val paused = LocalMotionPaused.current
+    val pausedRef = androidx.compose.runtime.rememberUpdatedState(paused)
     val reduceMotion = LocalReduceMotion.current
     val viewRef = remember { arrayOfNulls<FlowingBackgroundView>(1) }
     val key = AlbumTexture.keyFor(coverPath, fallbackColors, seed)
@@ -56,13 +59,13 @@ internal fun FlowingBackground(
         if (texture?.key == key) return@LaunchedEffect
         texture = AlbumTexture.cached(key) ?: withContext(Dispatchers.Default) {
             runCatching { AlbumTexture.create(coverPath, fallbackColors, seed) }
-                .onFailure { Log.w("OlbyineBackground", "Unable to prepare artwork texture", it) }
+                .onFailure { VerboseLog.w("OlbyineBackground", "Unable to prepare artwork texture", it) }
                 .getOrNull()
         }
     }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, _ ->
-            viewRef[0]?.setWindowActive(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+            viewRef[0]?.setWindowActive(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !pausedRef.value)
         }
         lifecycle.addObserver(observer)
         onDispose {
@@ -75,7 +78,7 @@ internal fun FlowingBackground(
         factory = { context ->
             FlowingBackgroundView(context).also { view ->
                 viewRef[0] = view
-                view.setWindowActive(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+                view.setWindowActive(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !paused)
             }
         },
         update = { view ->
@@ -83,6 +86,7 @@ internal fun FlowingBackground(
             view.beatReactive = beatReactive
             view.iosStyle = style == "ios"
             view.still = reduceMotion
+            view.setWindowActive(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !paused)
         },
         modifier = modifier,
     )
@@ -221,7 +225,7 @@ private class FlowingBackgroundView(context: Context) : View(context), Choreogra
     private val choreographer = Choreographer.getInstance()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val runtimeShader = if (Build.VERSION.SDK_INT >= 33) {
-        runCatching { RuntimeShader(FLOW_AGSL) }.onFailure { Log.w("OlbyineBackground", "Flow shader unavailable", it) }.getOrNull()
+        runCatching { RuntimeShader(FLOW_AGSL) }.onFailure { VerboseLog.w("OlbyineBackground", "Flow shader unavailable", it) }.getOrNull()
     } else null
     private var shaderFailed = false
     private var current: AlbumTexture? = null
@@ -260,9 +264,11 @@ private class FlowingBackgroundView(context: Context) : View(context), Choreogra
         setUseCompositingLayer(true, Paint(Paint.FILTER_BITMAP_FLAG))
     } else null
     private val iosMaterial = if (Build.VERSION.SDK_INT >= 33) {
-        runCatching { RuntimeShader(IOS_MATERIAL_AGSL) }.onFailure { Log.w("OlbyineBackground", "iOS material unavailable", it) }.getOrNull()
+        runCatching { RuntimeShader(IOS_MATERIAL_AGSL) }.onFailure { VerboseLog.w("OlbyineBackground", "iOS material unavailable", it) }.getOrNull()
     } else null
     private val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private var iosEffect: android.graphics.RenderEffect? = null
+    private var iosEffectKey = 0
     private val layerRect = android.graphics.RectF()
 
     private val lowResNode = if (Build.VERSION.SDK_INT >= 29) android.graphics.RenderNode("olbyine-flow").apply {
@@ -433,18 +439,24 @@ private class FlowingBackgroundView(context: Context) : View(context), Choreogra
             node.pivotY = 0f
             node.scaleX = width.toFloat() / w
             node.scaleY = height.toFloat() / h
-            val blur = RenderEffect.createBlurEffect(w * .085f, w * .085f, Shader.TileMode.MIRROR)
             val material = iosMaterial
-            val effect = if (Build.VERSION.SDK_INT >= 33 && material != null) {
+            if (material != null) {
                 material.setFloatUniform("resolution", w.toFloat(), h.toFloat())
                 material.setFloatUniform("time", flowSeconds)
                 material.setFloatUniform("scrim", .18f - .08f * pulse)
                 val average = texture.average
                 material.setFloatUniform("fallback", average[0], average[1], average[2])
                 material.setFloatUniform("warpAmount", if (BACKGROUND_WARP) 1f else 0f)
-                RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(material, "content"), blur)
-            } else blur
-            node.setRenderEffect(effect)
+            }
+            val key = w * 100_003 + h + if (material != null) 1 else 0
+            if (iosEffectKey != key || iosEffect == null) {
+                val blur = RenderEffect.createBlurEffect(w * .07f, w * .07f, Shader.TileMode.MIRROR)
+                iosEffect = if (Build.VERSION.SDK_INT >= 33 && material != null) {
+                    RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(material, "content"), blur)
+                } else blur
+                iosEffectKey = key
+            }
+            node.setRenderEffect(iosEffect)
             val target = node.beginRecording(w, h)
             previous?.let { if (mix < 1f) drawIosLayers(target, it, w, h, (1f - mix) * fadeIn) }
             drawIosLayers(target, texture, w, h, (if (previous == null) 1f else mix) * fadeIn)

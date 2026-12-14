@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.sin
+import com.olbyine.music.diagnostics.VerboseLog
 
 internal object GlassMotion {
     var frame by mutableIntStateOf(0)
@@ -154,7 +155,7 @@ internal fun Modifier.glass(
     val shaders = remember(style.lens, style.dispersion, style.highlight.alpha > 0f) {
         if (Build.VERSION.SDK_INT >= 33) {
             runCatching { GlassShaders(style.lens, style.dispersion, style.highlight.alpha > 0f) }
-                .onFailure { Log.w("OlbyineGlass", "Glass shaders unavailable", it) }
+                .onFailure { VerboseLog.w("OlbyineGlass", "Glass shaders unavailable", it) }
                 .getOrNull()
         } else null
     }
@@ -218,7 +219,7 @@ internal fun Modifier.glass(
                     )
                 } else {
                     val full = androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height)
-                    val sampled = drawSources(effectLayer, source, extraSources, own, style, progress, shaders,
+                    val sampled = style.blur > 0.dp && drawSources(effectLayer, source, extraSources, own, style, progress, shaders,
                         region = full, blurScale = materialize, radius = radius)
                     if (sampled && style.tintFalloff) {
                         val tint = style.tint.copy(alpha = style.tint.alpha * materialize)
@@ -234,7 +235,7 @@ internal fun Modifier.glass(
                     } else if (sampled) {
                         drawRect(style.tint.copy(alpha = style.tint.alpha * materialize))
                     } else {
-                        drawRect(style.fallback.copy(alpha = style.fallback.alpha * materialize))
+                        drawRect(style.fallback.copy(alpha = maxOf(style.fallback.alpha, .97f) * materialize))
                     }
                     if (sharpSources.isNotEmpty()) {
                         drawSources(sharpLayer, null, sharpSources, own, style.copy(blur = 0.dp, saturation = 1f), progress, shaders,
@@ -473,7 +474,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSources(
         return true
     }
     effectLayer.renderEffect = if (lensActive) {
-        glassEffect(style, blurPx, left - padding, top - padding, shaders, progress, radius)
+        cachedGlassEffect(effectLayer, style, blurPx, left - padding, top - padding, shaders, progress, radius)
     } else {
         cachedEffect(effectLayer, style, blurPx)
     }
@@ -506,6 +507,36 @@ private fun cachedEffect(layer: GraphicsLayer, style: GlassStyle, blurPx: Float)
         effect = android.graphics.RenderEffect.createBlurEffect(rounded, rounded, effect, Shader.TileMode.CLAMP)
     }
     return effect.asComposeRenderEffect().also { effectCache[layer] = CachedEffect(rounded, style.saturation, it) }
+}
+
+private data class LensKey(
+    val blur: Float, val offsetX: Int, val offsetY: Int, val width: Float, val height: Float, val radius: Float,
+    val progress: Float, val style: GlassStyle, val density: Float,
+)
+
+private class CachedLens(val key: LensKey, val effect: androidx.compose.ui.graphics.RenderEffect)
+
+private val lensCache = java.util.WeakHashMap<GraphicsLayer, CachedLens>()
+
+/** 透镜效果参数没变（静止时、只有背景内容在动时）就复用上一帧的 RenderEffect，不再每帧重建着色器链。 */
+@androidx.annotation.RequiresApi(31)
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.cachedGlassEffect(
+    layer: GraphicsLayer,
+    style: GlassStyle,
+    blurPx: Float,
+    offsetX: Int,
+    offsetY: Int,
+    shaders: GlassShaders?,
+    progress: Float,
+    radius: Float,
+): androidx.compose.ui.graphics.RenderEffect {
+    val key = LensKey(
+        kotlin.math.round(blurPx * 4f) / 4f, offsetX, offsetY, size.width, size.height, radius,
+        kotlin.math.round(progress * 1000f) / 1000f, style, density,
+    )
+    lensCache[layer]?.let { if (it.key == key) return it.effect }
+    return glassEffect(style, key.blur, offsetX, offsetY, shaders, key.progress, radius)
+        .also { lensCache[layer] = CachedLens(key, it) }
 }
 
 private class SampledLayer(val layer: GraphicsLayer, val origin: Offset, val scaleX: Float, val scaleY: Float)

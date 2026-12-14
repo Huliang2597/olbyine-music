@@ -59,6 +59,8 @@ data class Track(
 
     val isOnline: Boolean get() = uri.startsWith("ncm://") || uri.startsWith("sc://") || uri.startsWith("kw://") || id.startsWith("nd:")
 
+    val neteaseSongId: Long? get() = com.olbyine.music.data.neteaseSongIdOf(id, uri)
+
     val albumOwner: String
         get() = albumArtist?.takeIf(String::isNotBlank)
             ?: artist.split(" / ", "/", "、", ";", " & ", ",").firstOrNull()?.trim()?.takeIf(String::isNotBlank)
@@ -144,6 +146,11 @@ data class UserSettings(
     val statusBarLyricsEnabled: Boolean = false,
     val automaticLyricsEnabled: Boolean = false,
     val showLyricPreview: Boolean = true,
+    val fullScreenCover: Boolean = false,
+    /** 全屏封面上缘渐隐的高度（dp），封面不贴顶时生效 */
+    val fullCoverTopFadeDp: Float = 44f,
+    /** 全屏封面下缘渐隐（含渐进模糊）占封面高度的比例 */
+    val fullCoverBottomFade: Float = .20f,
     val lyricFontWeight: Int = 700,
     val lyricFontPath: String? = null,
     val usbBitPerfectEnabled: Boolean = true,
@@ -160,10 +167,23 @@ data class UserSettings(
     val customBackgroundBlur: Float = 0.35f,
     val customBackgroundDim: Float = 0.35f,
     val customBackgroundOnPlayer: Boolean = false,
+    /** 二次元主题：""=关闭，sakura / starry / summer。 */
+    val animeTheme: String = "",
+    /** Material 3 Expressive 界面（Beta）。 */
+    val expressiveBeta: Boolean = false,
+    /** 自定义播放页设计 id，空 = 默认播放页。 */
+    val playerDesignId: String = "",
+    /** 自定义主题设计 id，空 = 不用。 */
+    val themeDesignId: String = "",
+    /** 主题设计带的强调色，0 = 跟随封面。 */
+    val themeAccent: Long = 0L,
     val motionCover: Boolean = true,
     val motionBackground: Boolean = false,
-    val beatPulse: Boolean = true,
+    val beatPulse: Boolean = false,
     val lyricBlur: Boolean = false,
+    val lyricPlayedOpacity: Float = .85f,
+    val lyricWordByWord: Boolean = true,
+
     val lyricTranslation: Boolean = true,
     val lyricRomanization: Boolean = true,
     val lyricSubScale: Float = .5f,
@@ -185,11 +205,20 @@ data class UserSettings(
     val notificationLyrics: Boolean = false,
     val bluetoothLyrics: Boolean = false,
     val floatingLyrics: Boolean = false,
+    /** 熄屏时在锁屏上显示 Olbyine 自己的播放界面（逐字歌词 + 流动背景）。 */
+    val lockScreenPlayer: Boolean = false,
+    /** 息屏显示：播放时熄屏，黑底低亮度显示时间、歌曲和播放控制（类似 AOD）。 */
+    val aodPlayer: Boolean = false,
+    /** 系统自带息屏开着时，播放中也改用 Olbyine 的息屏（系统息屏不显示白名单外播放器的控件）。 */
+    val aodOverSystem: Boolean = false,
+    val lockScreenStyle: String = "classic",
     val floatingLyricsMode: String = "karaoke",
     val floatingLyricsLocked: Boolean = false,
     val floatingLyricsColor: Int = 0,
+    val widgetStyle: Int = 0,
+    val widgetFps: Float = 30f,
     val transitionMode: TransitionMode = TransitionMode.OFF,
-    val crossfadeSeconds: Int = 6,
+    val crossfadeSeconds: Float = 6f,
     val floatOutput: Boolean = false,
     val eqEnabled: Boolean = false,
     val eqPreset: String = "flat",
@@ -206,12 +235,17 @@ data class UserSettings(
     val neteaseDownloadQuality: String = "exhigh",
     val neteaseDownloadLyrics: Boolean = true,
     val neteaseDownloadCover: Boolean = false,
-    val kuwoQuality: String = "320k",
+    val kuwoQualityWifi: String = "320k",
+    val kuwoQualityMobile: String = "320k",
+    val openPlayerOnPlay: Boolean = true,
     val autoUpdateCheck: Boolean = true,
-    val neteaseQuality: String = "exhigh",
+    val neteaseQualityWifi: String = "exhigh",
+    val neteaseQualityMobile: String = "exhigh",
     val playerFullscreen: String = "off",
     val keepScreenOn: Boolean = false,
     val multiAppPlayback: Boolean = false,
+    /** 被其他应用打断后，等那边停止播放自动继续。 */
+    val resumeAfterOtherApp: Boolean = true,
     val startPage: String = "library",
     val startLibrarySection: String = "ALL",
     val startStreamingProvider: String = "netease",
@@ -349,3 +383,10 @@ data class StoredLyrics(
     val confidence: Double? = null,
     val instrumental: Boolean = false,
 )
+
+fun neteaseSongIdOf(id: String?, uri: String?): Long? {
+    if (id != null && id.startsWith("ncm:")) return id.removePrefix("ncm:").toLongOrNull()
+    val link = uri ?: return null
+    if (!link.startsWith("ncm://song/")) return null
+    return link.removePrefix("ncm://song/").substringBefore('?').substringBefore('#').toLongOrNull()
+}

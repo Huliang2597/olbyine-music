@@ -88,6 +88,13 @@ internal class SpringValue(initial: Float, private val scope: CoroutineScope) {
         }
     }
 
+    fun prepare(to: Float) {
+        job?.cancel()
+        job = null
+        dragging = false
+        target = to
+    }
+
     fun snap(to: Float) {
         job?.cancel()
         job = null
@@ -131,9 +138,14 @@ internal fun Modifier.excludeFromSheetGestures(): Modifier = composed {
 @Stable
 internal class SharedArtworkState {
     internal var pageCoordinates: LayoutCoordinates? = null
+    var ready by mutableStateOf(false)
     var bounds by mutableStateOf<Rect?>(null)
     var scale: State<Float> = mutableFloatStateOf(1f)
     var transitioning: () -> Boolean = { false }
+    /** 展开后封面的圆角（像素）；为 null 时使用默认的封面圆角。全屏封面时为 0。 */
+    var fullCornerPx by mutableStateOf<Float?>(null)
+    /** 播放页展开进度（0 收起，1 完全展开），供全屏封面在动画末段与过渡封面交叉淡入。 */
+    var progress: () -> Float = { 1f }
 }
 
 private enum class DragAxis { UNDECIDED, SHEET, PAGER, REJECTED }
@@ -143,11 +155,14 @@ internal fun PlayerSheetHost(
     sheet: SpringValue,
     pager: SpringValue,
     collapsedBounds: () -> Rect,
+    collapsedArtworkBounds: () -> Rect?,
+    collapsedCorner: androidx.compose.ui.unit.Dp = MiniCorner,
     lyricsAvailable: Boolean,
     shared: SharedArtworkState,
     onSheetReleased: (open: Boolean, velocity: Float) -> Unit,
     onPagerReleased: (page: Int, velocity: Float) -> Unit,
     background: @Composable () -> Unit,
+    miniSurface: @Composable () -> Unit,
     miniRow: @Composable () -> Unit,
     artwork: (@Composable () -> Unit)?,
     playerPage: @Composable () -> Unit,
@@ -160,7 +175,7 @@ internal fun PlayerSheetHost(
     val exclusions = remember { GestureExclusions() }
     val contentSource = rememberBackdropSource()
     val hostCoordinates = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    val currentBounds by rememberUpdatedState(collapsedBounds)
+    val currentRootBounds by rememberUpdatedState(collapsedBounds)
     val currentLyricsAvailable by rememberUpdatedState(lyricsAvailable)
     val currentInfoAvailable by rememberUpdatedState(infoPage != null)
     val currentSheetReleased by rememberUpdatedState(onSheetReleased)
@@ -168,16 +183,26 @@ internal fun PlayerSheetHost(
     val currentGesturesEnabled by rememberUpdatedState(gesturesEnabled)
     val currentSplit by rememberUpdatedState(split)
     val density = LocalDensity.current
-    val miniCorner = with(density) { MiniCorner.toPx() }
+    val currentArtworkBounds by rememberUpdatedState(collapsedArtworkBounds)
+    val currentBounds: () -> Rect = {
+        val bounds = currentRootBounds()
+        val origin = hostCoordinates[0]?.takeIf { it.isAttached }?.localToRoot(Offset.Zero) ?: Offset.Zero
+        bounds.translate(-origin)
+    }
+    val miniCorner = with(density) { collapsedCorner.toPx() }
     val miniArtInset = with(density) { MiniArtInset.toPx() }
     val miniArtSize = with(density) { MiniArtSize.toPx() }
     val miniArtCorner = with(density) { OlbyineTokens.Corner.thumb.toPx() }
     val fullArtCorner = with(density) { OlbyineTokens.Corner.artwork.toPx() }
     shared.transitioning = { sheet.value < 0.999f || sheet.dragging }
+    shared.progress = { sheet.value }
     var hostSize by remember { mutableStateOf(Size.Zero) }
     val edgePull = remember { mutableFloatStateOf(0f) }
     val edgeScope = rememberCoroutineScope()
     val edgeJob = remember { arrayOfNulls<Job>(1) }
+    DisposableEffect(shared) {
+        onDispose { shared.ready = false }
+    }
 
     Box(
         Modifier
@@ -185,6 +210,7 @@ internal fun PlayerSheetHost(
             .onGloballyPositioned {
                 hostCoordinates[0] = it
                 hostSize = Size(it.size.width.toFloat(), it.size.height.toFloat())
+                shared.ready = it.size.width > 0 && it.size.height > 0
             }
             .pointerInput(Unit) {
                 val topRegion = 120.dp.toPx()
@@ -230,12 +256,13 @@ internal fun PlayerSheetHost(
                                 if (axis == DragAxis.REJECTED) break
                                 claimedAt = total
                                 startValue = if (axis == DragAxis.SHEET) sheet.value else pager.value
+                                if (axis == DragAxis.SHEET) {
+                                    sheet.drag(playerSheetDragProgress(startValue, total.y, viewConfiguration.touchSlop, currentBounds().top))
+                                }
                                 change.consume()
                             }
                             DragAxis.SHEET -> {
-                                val dy = total.y - claimedAt.y
-                                val anchor = currentBounds().top.coerceAtLeast(1f)
-                                sheet.drag((startValue - dy / anchor).coerceIn(0f, 1f))
+                                sheet.drag(playerSheetDragProgress(startValue, total.y, viewConfiguration.touchSlop, currentBounds().top))
                                 change.consume()
                             }
                             DragAxis.PAGER -> {
@@ -291,18 +318,33 @@ internal fun PlayerSheetHost(
                     val rect = cardRect(p, currentBounds(), size)
                     shape = CardShape(rect, miniCorner * sqrt(1f - p))
                     clip = true
-                    alpha = (p / 0.08f).coerceIn(0f, 1f)
-                }
-                .background(Color(0xFF0B0B0E)),
+                },
         ) {
+            val miniBounds = currentBounds()
+            Box(
+                Modifier
+                    .size(with(density) { miniBounds.width.toDp() }, with(density) { miniBounds.height.toDp() })
+                    .graphicsLayer {
+                        val p = sheet.value.coerceIn(0f, 1f)
+                        val rect = cardRect(p, currentBounds(), hostSize)
+                        translationX = rect.left
+                        translationY = rect.top
+                        alpha = (1f - p / .18f).coerceIn(0f, 1f)
+                    },
+            ) { miniSurface() }
             androidx.compose.runtime.CompositionLocalProvider(LocalGestureExclusions provides exclusions) {
                 val pagesLayer = Modifier.fillMaxSize().graphicsLayer {
                     val p = sheet.value.coerceIn(0f, 1f)
                     translationY = cardRect(p, currentBounds(), size).top
-                    alpha = ((p - 0.28f) / 0.5f).coerceIn(0f, 1f)
+                    alpha = playerContentAlpha(p)
                 }
-                Box(Modifier.fillMaxSize().backdropSource(contentSource)) {
-                background()
+                Box(Modifier.fillMaxSize().backdropSource(contentSource).graphicsLayer {
+                    alpha = (sheet.value / .18f).coerceIn(0f, 1f)
+                }) {
+                Box(Modifier.fillMaxSize().graphicsLayer {
+                    val p = sheet.value.coerceIn(0f, 1f)
+                    translationY = cardRect(p, currentBounds(), size).top
+                }) { background() }
                 Box(pagesLayer) {
                 Box(if (split) Modifier.fillMaxHeight().fillMaxWidth(.5f).clipToBounds() else Modifier.fillMaxSize()) {
                     if (infoPage != null) {
@@ -341,7 +383,7 @@ internal fun PlayerSheetHost(
                 }
                 overlay(contentSource)
             }
-            val bounds = collapsedBounds()
+            val bounds = currentBounds()
             Box(
                 Modifier
                     .size(with(density) { bounds.width.toDp() }, with(density) { bounds.height.toDp() })
@@ -350,14 +392,20 @@ internal fun PlayerSheetHost(
                         val rect = cardRect(p, currentBounds(), hostSize)
                         translationX = rect.left
                         translationY = rect.top
-                        alpha = (1f - p / 0.32f).coerceIn(0f, 1f)
+                        alpha = playerMiniAlpha(p)
                     },
             ) { miniRow() }
             val full = shared.bounds
+            // 全屏封面模式：这张封面只当迷你条上的小封面用，保持原大小和圆角，跟着迷你条一起移动、淡出；
+            // 大封面由跟随页面滑动的全屏封面负责（避免放大时变形、圆角对不上，以及和动态封面叠图）
+            val miniOnly = shared.fullCornerPx != null
             if (artwork != null && full != null && full.width > 0f) {
                 Box(
                     Modifier
-                        .size(with(density) { full.width.toDp() }, with(density) { full.height.toDp() })
+                        .then(
+                            if (miniOnly) Modifier.size(with(density) { miniArtSize.toDp() })
+                            else Modifier.size(with(density) { full.width.toDp() }, with(density) { full.height.toDp() }),
+                        )
                         .graphicsLayer {
                             val p = sheet.value.coerceIn(0f, 1f)
                             val visible = (sheet.value < 0.999f || sheet.dragging) && abs(pager.value) < 0.5f
@@ -366,21 +414,43 @@ internal fun PlayerSheetHost(
                                 return@graphicsLayer
                             }
                             val mini = currentBounds()
-                            val cardTop = cardRect(p, mini, hostSize).top
+                            val origin = hostCoordinates[0]?.takeIf { it.isAttached }?.localToRoot(Offset.Zero) ?: Offset.Zero
+                            val miniArt = currentArtworkBounds()?.translate(-origin) ?: Rect(
+                                mini.left + miniArtInset,
+                                mini.center.y - miniArtSize / 2f,
+                                mini.left + miniArtInset + miniArtSize,
+                                mini.center.y + miniArtSize / 2f,
+                            )
+                            if (miniOnly) {
+                                val card = cardRect(p, mini, hostSize)
+                                transformOrigin = TransformOrigin(0f, 0f)
+                                val s = miniArt.width / miniArtSize
+                                scaleX = s
+                                scaleY = s
+                                translationX = miniArt.left + (card.left - mini.left) - pager.value * hostSize.width + edgePull.floatValue
+                                translationY = miniArt.top + (card.top - mini.top)
+                                shape = RoundedCornerShape(miniArtCorner / s)
+                                clip = true
+                                alpha = playerMiniAlpha(p) * (1f - abs(pager.value) * 2f).coerceIn(0f, 1f)
+                                return@graphicsLayer
+                            }
                             val coverScale = shared.scale.value
                             val targetWidth = full.width * coverScale
-                            val targetLeft = full.center.x - targetWidth / 2f
-                            val targetTop = full.center.y - full.height * coverScale / 2f + cardTop
-                            val startLeft = mini.left + miniArtInset
-                            val startTop = mini.center.y - miniArtSize / 2f
-                            val width = lerpFloat(miniArtSize, targetWidth, p)
-                            val scaleValue = width / full.width
+                            val targetHeight = full.height * coverScale
+                            val target = Rect(
+                                full.center.x - targetWidth / 2f,
+                                full.center.y - targetHeight / 2f,
+                                full.center.x + targetWidth / 2f,
+                                full.center.y + targetHeight / 2f,
+                            )
+                            val rect = playerArtworkRect(p, miniArt, target)
+                            val scaleValue = rect.width / full.width
                             transformOrigin = TransformOrigin(0f, 0f)
                             scaleX = scaleValue
-                            scaleY = scaleValue
-                            translationX = lerpFloat(startLeft, targetLeft, p)
-                            translationY = lerpFloat(startTop, targetTop, p)
-                            val corner = lerpFloat(miniArtCorner, fullArtCorner, p) / scaleValue
+                            scaleY = rect.height / full.height
+                            translationX = rect.left - pager.value * hostSize.width + edgePull.floatValue
+                            translationY = rect.top
+                            val corner = lerpFloat(miniArtCorner, shared.fullCornerPx ?: fullArtCorner, p) / scaleValue
                             shape = RoundedCornerShape(corner)
                             clip = true
                             alpha = (1f - abs(pager.value) * 2f).coerceIn(0f, 1f)

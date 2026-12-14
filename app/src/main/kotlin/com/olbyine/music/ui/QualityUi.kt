@@ -57,31 +57,54 @@ import java.util.Locale
 
 internal val LocalNeteaseQuality = staticCompositionLocalOf<Pair<String, (String) -> Unit>?> { null }
 
+internal val LocalKuwoQuality = staticCompositionLocalOf<Pair<String, (String) -> Unit>?> { null }
+
+internal fun kuwoQualityBadge(level: String): String = when (level) {
+    "flac24bit" -> "Hi-Res"
+    "flac" -> "无损"
+    "320k" -> "320k"
+    "192k" -> "192k"
+    else -> "128k"
+}
+
 @Composable
 internal fun QualityBadge(track: Track, shine: Modifier) {
     var open by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
     val ncmId = track.id.removePrefix("ncm:").toLongOrNull()?.takeIf { track.id.startsWith("ncm:") }
+    val kwId = track.id.removePrefix("kw:").toLongOrNull()?.takeIf { track.id.startsWith("kw:") }
     val quality = LocalNeteaseQuality.current
+    val kuwoQuality = LocalKuwoQuality.current
     val streams by NowPlayingFormat.streams.collectAsState()
     val label = when {
         ncmId != null -> NeteaseClient.qualityBadge(streams[ncmId]?.level ?: quality?.first ?: "exhigh")
+        kwId != null -> kuwoQualityBadge(kuwoQuality?.first ?: "320k")
         track.id.startsWith("sc:") -> null
         else -> track.formatLabel()
     } ?: return
-    val picker = if (ncmId != null) quality else null
+    val picker = when {
+        ncmId != null -> quality
+        kwId != null -> kuwoQuality
+        else -> null
+    }
     Box(
         Modifier
             .clip(RoundedCornerShape(6.dp))
-            .pressable(label = "音质") {
+            .clickable {
                 haptics.light(HapticArea.MENUS)
                 open = true
-            },
+            }
+            .padding(horizontal = 4.dp, vertical = 8.dp),
     ) {
         Badge(label, shine)
         if (picker != null) {
             OlbyineDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                NeteaseQualityMenu(
+                if (ncmId == null) {
+                    KuwoQualityMenu(current = picker.first, onPick = { level ->
+                        open = false
+                        if (level != picker.first) picker.second(level)
+                    })
+                } else NeteaseQualityMenu(
                     current = picker.first,
                     served = streams[ncmId]?.let { NeteaseClient.qualityBadge(it.level) + (it.bitrate.takeIf { br -> br > 0 }?.let { br -> " · ${br / 1000} kbps" } ?: "") },
                     onPick = { level ->
@@ -231,6 +254,19 @@ private fun AudioChain(stages: List<Pair<String, String>>) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun KuwoQualityMenu(current: String, onPick: (String) -> Unit) {
+    Text(
+        "无损 / Hi-Res 需要自定义源支持，内置直链最高 320k",
+        Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    com.olbyine.music.data.KuwoClient.QUALITIES.forEach { (level, label) ->
+        GlassMenuItem(label, onClick = { onPick(level) }, selected = level == current)
     }
 }
 

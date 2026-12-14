@@ -92,7 +92,7 @@ internal fun BackupPage(viewModel: MainViewModel) {
         )
     }
     SettingsGroup("导出与恢复") {
-        LinkRow(Icons.Rounded.FileDownload, "导出为 JSON 文件", "把配置、登录信息、下载记录等保存到手机任意位置") {
+        LinkRow(Icons.Rounded.FileDownload, "导出为 JSON 文件", "把配置、登录信息、WebDAV 音乐账号、洛雪歌单等保存到手机任意位置") {
             exportLauncher.launch("olbyine-backup.json")
         }
         GroupDivider()
@@ -147,7 +147,7 @@ internal fun BackupPage(viewModel: MainViewModel) {
         }
     }
     Text(
-        "备份内容：软件设置、网易云 / SoundCloud / Spotify / Navidrome / WebDAV 的登录凭据与 Cookie、下载记录、播放来源等。" +
+        "备份内容：软件设置、网易云 / SoundCloud / Spotify / Navidrome 的登录凭据与 Cookie、在线服务里 WebDAV 音乐的账号密码、下载记录、播放来源、洛雪歌单等。" +
             "文件是明文 JSON，请放在自己信任的 WebDAV 目录里。",
         Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
         style = MaterialTheme.typography.bodySmall,

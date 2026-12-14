@@ -17,6 +17,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && opensTvScreen(intent)) {
+            startActivity(Intent(this, TvActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            finish()
+            return
+        }
         enableEdgeToEdge()
         if (savedInstanceState == null) handleRedirect(intent)
         setContent {
@@ -27,6 +32,9 @@ class MainActivity : ComponentActivity() {
                 artworkColors = state.artworkColors.takeIf { state.currentTrack != null },
                 useWallpaper = !state.settings.dynamicAccentEnabled,
                 style = state.settings.uiStyle,
+                animeTheme = state.settings.animeTheme,
+                themeAccent = if (state.settings.themeDesignId.isNotBlank()) state.settings.themeAccent else 0L,
+                expressive = state.settings.expressiveBeta,
             ) {
                 OlbyineApp(state = state, lyrics = lyrics, viewModel = viewModel)
             }
@@ -64,7 +72,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (opensTvScreen(intent)) {
+            startActivity(Intent(this, TvActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
         handleRedirect(intent)
+    }
+
+    /** 电视上从桌面图标或媒体通知进来时，改去电视界面；从电视界面点「打开完整界面」进来的不拦。 */
+    private fun opensTvScreen(intent: Intent?): Boolean {
+        if (intent?.getBooleanExtra(TvActivity.EXTRA_FULL_UI, false) == true) return false
+        val action = intent?.action
+        if (action != null && action != Intent.ACTION_MAIN && action != ACTION_OPEN_PLAYER) return false
+        return TvActivity.isTelevision(this)
     }
 
     private fun handleRedirect(intent: Intent?) {

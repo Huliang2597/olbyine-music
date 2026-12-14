@@ -66,9 +66,14 @@ internal fun Modifier.trackTouches(origin: TouchOrigin): Modifier = pointerInput
 
 private var nextPageId = 0L
 
-internal class PageEntry<T>(val route: T, val origin: Offset?, val rect: androidx.compose.ui.geometry.Rect? = null) {
+internal class PageEntry<T>(
+    val route: T,
+    val origin: Offset?,
+    val rect: androidx.compose.ui.geometry.Rect? = null,
+    opened: Boolean = false,
+) {
     val id = nextPageId++
-    val progress = Animatable(0f)
+    val progress = Animatable(if (opened) 1f else 0f)
     var leaving by mutableStateOf(false)
     var gesture by mutableFloatStateOf(0f)
     var edge by mutableIntStateOf(BackEventCompat.EDGE_LEFT)
@@ -90,6 +95,12 @@ internal class PageStackState<T : Any> {
         if (top == route) return
         val rect = AppTouchOrigin.recentBounds()
         entries += PageEntry(route, AppTouchOrigin.last.takeIf { it.isSpecified }, rect)
+    }
+
+    /** 页面重新进入组合时，把原本就开着的子页面直接放回去：已经是打开状态，不再从卡片放大播一遍打开动画。 */
+    fun restore(route: T) {
+        if (top == route) return
+        entries += PageEntry(route, null, opened = true)
     }
 
     fun pop() {

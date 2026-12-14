@@ -51,13 +51,13 @@ internal val LocalGlassTuning = staticCompositionLocalOf { GlassTuning() }
 internal val LocalOnGlass = compositionLocalOf { false }
 
 internal fun GlassStyle.tuned(tuning: GlassTuning, dark: Boolean): GlassStyle {
-    if (blur <= 0.dp) return this
-    val blurScale = tuning.blur * if (dark) 1f else 1.2f
     val rim = (highlight.alpha * tuning.highlight * if (dark) 1.25f else 1f).coerceIn(0f, 1f)
-    val veil = (tint.alpha * tuning.opacity).coerceIn(0f, 1f)
+    val base = (tint.alpha * tuning.opacity).coerceIn(0f, 1f)
+    val veil = if (blur <= 0.dp) (base * 1.35f).coerceIn(0f, .96f) else base
     return copy(
-        blur = blur * blurScale,
+        blur = blur * tuning.blur * if (dark) 1f else 1.2f,
         tint = if (dark) tint.copy(alpha = veil) else androidx.compose.ui.graphics.lerp(tint, Color.Black, .04f).copy(alpha = veil),
+        fallback = if (blur <= 0.dp) fallback.copy(alpha = maxOf(fallback.alpha, .94f)) else fallback,
         highlight = highlight.copy(alpha = rim),
         refractionAmount = refractionAmount * tuning.refraction,
         refractionHeight = refractionHeight * sqrt(tuning.refraction.coerceAtLeast(0f)),

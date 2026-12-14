@@ -35,7 +35,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import android.content.Intent
+import android.widget.Toast
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.Leaderboard
@@ -77,6 +84,7 @@ import com.olbyine.music.data.HapticArea
 import com.olbyine.music.data.NeteaseClient
 import com.olbyine.music.data.NeteasePlaylistSummary
 import com.olbyine.music.data.NeteaseSong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.grid.items as gridItems
@@ -154,7 +162,7 @@ internal fun NeteaseRankingScreen(
 }
 
 @Composable
-internal fun NeteaseSavedAlbumsScreen(client: NeteaseClient, onBack: () -> Unit, onOpen: (NeteasePlaylistSummary) -> Unit) {
+internal fun NeteaseSavedAlbumsScreen(client: NeteaseClient, onBack: () -> Unit, onOpen: (NeteasePlaylistSummary) -> Unit, onOpenArtist: (Long?, String) -> Unit, onDownloadSongs: (List<NeteaseSong>) -> Unit) {
     val (state, retry) = rememberLoad(Unit) {
         val all = ArrayList<NeteasePlaylistSummary>()
         var offset = 0
@@ -166,6 +174,9 @@ internal fun NeteaseSavedAlbumsScreen(client: NeteaseClient, onBack: () -> Unit,
         }
         all
     }
+    val context = LocalContext.current
+    var downloading by remember { mutableStateOf<Long?>(null) }
+    var artistChoices by remember { mutableStateOf<Pair<NeteasePlaylistSummary, List<Pair<Long, String>>>?>(null) }
     val removed = remember { mutableStateListOf<Long>() }
     val albums = state.value.orEmpty().filter { it.id !in removed }
     val scope = rememberCoroutineScope()
@@ -176,13 +187,14 @@ internal fun NeteaseSavedAlbumsScreen(client: NeteaseClient, onBack: () -> Unit,
         verticalArrangement = Arrangement.spacedBy(6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }, key = "head") { ExtrasHeader("收藏的专辑", state.value?.let { "${albums.size} 张 · 长按可取消收藏" }, onBack) }
+        item(span = { GridItemSpan(maxLineSpan) }, key = "head") { ExtrasHeader("收藏的专辑", state.value?.let { "${albums.size} 张 · 长按查看更多操作" }, onBack) }
         if (albums.isEmpty()) {
             if (state.loading) skeletonCards(6)
             else item(span = { GridItemSpan(maxLineSpan) }, key = "state") { LoadingOrError(false, state.error ?: "还没有收藏专辑", retry) }
         }
         gridItems(albums, key = { it.id }) { album ->
             var menu by remember { mutableStateOf(false) }
+            var unsaving by remember { mutableStateOf(false) }
             Column(
                 itemMotion().fillMaxWidth().clip(RoundedCornerShape(20.dp))
                     .combinedClickable(onClick = { onOpen(album) }, onLongClick = { menu = true })
@@ -194,10 +206,49 @@ internal fun NeteaseSavedAlbumsScreen(client: NeteaseClient, onBack: () -> Unit,
                         Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest),
                     )
                     OlbyineDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        val push = LocalNcmPush.current
+                        if (push != null) {
+                            GlassMenuItem("专辑鉴赏", {
+                                menu = false
+                                push(NcmRoute.AlbumShowcase(album.id, album.name, album.coverUrl))
+                            }, icon = Icons.Rounded.ViewInAr)
+                        }
+                        GlassMenuItem(if (downloading == album.id) "正在读取专辑…" else "下载", {
+                            menu = false
+                            if (downloading == null) {
+                                downloading = album.id
+                                scope.launch {
+                                    try {
+                                        val songs = client.albumSongs(album.id)
+                                        check(songs.isNotEmpty()) { "这张专辑暂无可下载歌曲" }
+                                        onDownloadSongs(songs)
+                                    } catch (error: Throwable) {
+                                        if (error is CancellationException) throw error
+                                        Toast.makeText(context, error.message ?: "读取专辑失败，请重试", Toast.LENGTH_SHORT).show()
+                                    } finally { downloading = null }
+                                }
+                            }
+                        }, icon = Icons.Rounded.Download, enabled = downloading == null)
+                        GlassMenuItem("分享", {
+                            menu = false
+                            val text = "分享专辑《${album.name}》${album.creator.takeIf(String::isNotBlank)?.let { " - $it" }.orEmpty()}：https://music.163.com/album?id=${album.id}"
+                            runCatching {
+                                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                                    .putExtra(Intent.EXTRA_TEXT, text).putExtra(Intent.EXTRA_SUBJECT, album.name), "分享专辑"))
+                            }.onFailure { Toast.makeText(context, "暂时无法打开分享", Toast.LENGTH_SHORT).show() }
+                        }, icon = Icons.Rounded.Share)
+                        GlassMenuItem("歌手", {
+                            menu = false
+                            val artists = album.artists
+                            when (artists.size) {
+                                0 -> Toast.makeText(context, "暂无这张专辑的歌手信息", Toast.LENGTH_SHORT).show()
+                                1 -> onOpenArtist(artists[0].first.takeIf { it > 0L }, artists[0].second)
+                                else -> artistChoices = album to artists
+                            }
+                        }, icon = Icons.Rounded.Person)
                         GlassMenuItem("取消收藏", {
                             menu = false
-                            removed += album.id
-                            scope.launch { if (runCatching { client.setAlbumSaved(album.id, false) }.isFailure) removed -= album.id }
+                            unsaving = true
                         }, icon = Icons.Rounded.DeleteOutline)
                     }
                 }
@@ -211,7 +262,26 @@ internal fun NeteaseSavedAlbumsScreen(client: NeteaseClient, onBack: () -> Unit,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (unsaving) {
+                ConfirmDialog(
+                    title = "取消收藏？",
+                    message = "《${album.name}》会从收藏的专辑里移除，专辑本身仍然保留。",
+                    confirmLabel = "取消收藏",
+                    onConfirm = {
+                        removed += album.id
+                        scope.launch { if (runCatching { client.setAlbumSaved(album.id, false) }.isFailure) removed -= album.id }
+                    },
+                    onDismiss = { unsaving = false },
+                )
+            }
         }
+    }
+    artistChoices?.let { (_, artists) ->
+        ArtistSelectionDialog(
+            artists = artists.map { (id, name) -> id.takeIf { it > 0L } to name },
+            onDismissRequest = { artistChoices = null },
+            onSelect = onOpenArtist,
+        )
     }
 }
 
@@ -241,9 +311,17 @@ private fun PodcastRow(podcast: NeteaseClient.Podcast, onClick: () -> Unit, modi
 @Composable
 internal fun NeteasePodcastsScreen(client: NeteaseClient, onBack: () -> Unit, onOpen: (NeteaseClient.Podcast) -> Unit) {
     val (mine, _) = rememberLoad(client.signedIn) { client.subscribedPodcasts() }
+    val (created, _) = rememberLoad(client.signedIn) { client.myPodcasts() }
     val (hot, retry) = rememberLoad(Unit) { client.hotPodcasts() }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 4.dp, end = 4.dp, bottom = 32.dp + LocalOverlayMiniInset.current)) {
-        item(key = "head") { ExtrasHeader("播客", "订阅的电台和正在流行的节目", onBack) }
+        item(key = "head") { ExtrasHeader("播客", "我的播客、订阅的电台和正在流行的节目", onBack) }
+        val own = created.value.orEmpty()
+        if (own.isNotEmpty()) {
+            item(key = "own-title") { Overline("我的播客", itemMotion().padding(start = 16.dp, top = 4.dp, bottom = 4.dp)) }
+            items(own, key = { "own:${it.id}" }) { podcast -> PodcastRow(podcast, { onOpen(podcast) }, itemMotion()) }
+        } else if (client.signedIn && created.loading) {
+            skeletonRows(2, tag = "-own")
+        }
         val subscribed = mine.value.orEmpty()
         if (subscribed.isNotEmpty()) {
             item(key = "mine-title") { Overline("我订阅的", itemMotion().padding(start = 16.dp, top = 4.dp, bottom = 4.dp)) }
@@ -495,6 +573,7 @@ internal fun NeteasePlaylistManager(client: NeteaseClient, onBack: () -> Unit, o
     var reordered by remember { mutableStateOf(false) }
     var tagging by remember { mutableStateOf<NeteasePlaylistSummary?>(null) }
     var deleting by remember { mutableStateOf<NeteasePlaylistSummary?>(null) }
+    var unsavingSaved by remember { mutableStateOf<NeteasePlaylistSummary?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
@@ -540,17 +619,28 @@ internal fun NeteasePlaylistManager(client: NeteaseClient, onBack: () -> Unit, o
         itemsIndexed(saved, key = { _, it -> "saved:${it.id}" }) { _, playlist ->
             ManagedRow(playlist, onClick = { onOpen(playlist) }) {
                 GhostIconButton(Icons.Rounded.BookmarkRemove, "取消收藏", {
-                    saved.remove(playlist)
-                    scope.launch {
-                        if (runCatching { client.setPlaylistSaved(playlist.id, false) }.isFailure) {
-                            saved += playlist
-                            notice = "取消收藏失败"
-                        }
-                    }
+                    unsavingSaved = playlist
                 }, size = 36.dp, iconSize = 19.dp)
             }
         }
         item(key = "bottom") { Spacer(Modifier.navigationBarsPadding()) }
+    }
+    unsavingSaved?.let { playlist ->
+        ConfirmDialog(
+            title = "取消收藏？",
+            message = "「${playlist.name}」会从收藏的歌单里移除，歌单本身仍然保留。",
+            confirmLabel = "取消收藏",
+            onConfirm = {
+                saved.remove(playlist)
+                scope.launch {
+                    if (runCatching { client.setPlaylistSaved(playlist.id, false) }.isFailure) {
+                        saved += playlist
+                        notice = "取消收藏失败"
+                    }
+                }
+            },
+            onDismiss = { unsavingSaved = null },
+        )
     }
     tagging?.let { playlist ->
         PlaylistTagsDialog(client, playlist, onDismiss = { tagging = null }) { tags ->

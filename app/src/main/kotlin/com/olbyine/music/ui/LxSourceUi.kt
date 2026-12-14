@@ -48,7 +48,23 @@ internal fun LxCustomSourceSection(onMessage: (String) -> Unit) {
     val haptics = rememberHaptics()
 
     fun refresh() {
+        val all = store.all()
+        val firstOn = all.firstOrNull { it.enabled }
+        if (firstOn != null && all.count { it.enabled } > 1) {
+            all.filter { it.enabled && it.id != firstOn.id }.forEach { store.update(it.copy(enabled = false)) }
+        }
         scripts = store.all()
+    }
+
+    fun enableOnly(target: LxScript) {
+        store.all().forEach { row ->
+            if (row.id == target.id) {
+                store.update(row.copy(enabled = true))
+            } else if (row.enabled) {
+                store.update(row.copy(enabled = false))
+            }
+        }
+        refresh()
     }
 
     fun initialize(script: LxScript) {
@@ -59,14 +75,15 @@ internal fun LxCustomSourceSection(onMessage: (String) -> Unit) {
             initializing = initializing - script.id
             result.fold(
                 onSuccess = { sources ->
-                    store.update(script.copy(sources = sources, initialized = true, lastError = "", enabled = true))
+                    store.update(script.copy(sources = sources, initialized = true, lastError = ""))
+                    enableOnly(script)
                     refresh()
                     haptics.confirm(com.olbyine.music.data.HapticArea.MENUS)
                     onMessage("「${script.name}」初始化成功：" + sources.joinToString("、") { it.name })
                 },
                 onFailure = { error ->
                     val message = error.message ?: "初始化失败"
-                    store.update(script.copy(initialized = false, lastError = message, enabled = false))
+                    store.update(script.copy(initialized = false, lastError = message))
                     refresh()
                     onMessage("「${script.name}」初始化失败：$message")
                 },
@@ -172,11 +189,12 @@ internal fun LxCustomSourceSection(onMessage: (String) -> Unit) {
                     checked = script.enabled,
                     onCheckedChange = { checked ->
                         if (checked && !script.initialized) {
+                            enableOnly(script)
                             initialize(script)
                         } else {
-                            store.update(script.copy(enabled = checked))
+                            if (checked) enableOnly(script) else store.update(script.copy(enabled = false))
                             refresh()
-                            onMessage(if (checked) "已启用「${script.name}」" else "已停用「${script.name}」")
+                            onMessage(if (checked) "已启用「${script.name}」，其它自定义源已停用" else "已停用「${script.name}」")
                         }
                     },
                 )

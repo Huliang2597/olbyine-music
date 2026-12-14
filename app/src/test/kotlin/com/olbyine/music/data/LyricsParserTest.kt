@@ -186,4 +186,64 @@ class LyricsParserTest {
         val text = """{"tx":"作词 : 张三"}""" + "\n" + "[00:01.00]第一句\n[00:02.00]第二句"
         assertEquals(listOf("第一句", "第二句"), LyricsParser.parse(text).lines.map { it.text })
     }
+
+    @Test
+    fun mergesConsecutiveRepeatedLines() {
+        val document = LyricsParser.parse(
+            """
+            [00:18.18]It's "zhongguo"
+            [00:19.57]It's "zhongguo"
+            [00:21.32]It's zhongguo no more "china"
+            """.trimIndent(),
+        )
+
+        assertEquals(2, document.lines.size)
+        assertEquals("It's \"zhongguo\"", document.lines[0].text)
+        assertEquals(21_320L, document.lines[0].endMs)
+    }
+
+    @Test
+    fun keepsSameLineWhenFarApart() {
+        val document = LyricsParser.parse(
+            """
+            [00:05.00]副歌
+            [00:40.00]副歌
+            """.trimIndent(),
+        )
+
+        assertEquals(2, document.lines.size)
+    }
+
+    @Test
+    fun clampsOverlappingLineDurations() {
+        val document = LyricsParser.parse(
+            """
+            [1000,5000](1000,5000,0)第一句
+            [2000,4000](2000,4000,0)第二句
+            """.trimIndent(),
+        )
+
+        assertEquals(2, document.lines.size)
+        assertEquals(2_000L, document.lines[0].endMs)
+        assertEquals(6_000L, document.lines[1].endMs)
+    }
+
+    @Test
+    fun clipsWordsToLineEnd() {
+        val document = LyricsParser.parse(
+            """
+            [1000,1500](0,1,0)It's (9000,1,0)zhongguo
+            [2500,1000](0,500,0)下一句
+            """.trimIndent(),
+        )
+
+        val first = document.lines[0]
+        assertEquals(2_500L, first.endMs)
+        assertEquals(2, first.words.size)
+        assertEquals("It's ", first.words[0].text)
+        assertEquals("zhongguo", first.words[1].text)
+        assertTrue(first.words.all { it.startMs >= 1_000L && it.endMs <= 2_500L })
+    }
+
+
 }

@@ -153,6 +153,11 @@ internal fun OlbyineSlider(
                     progressBarRangeInfo = ProgressBarRangeInfo(value, valueRange, steps)
                     setProgress { target -> currentChange(snap(target)); currentFinished?.invoke(); true }
                 }
+                .dpadAdjust(enabled) { step ->
+                    val unit = if (steps > 0) span / (steps + 1) else span / 20f
+                    currentChange(snap((currentValue + step * unit).coerceIn(valueRange.start, valueRange.endInclusive)))
+                    currentFinished?.invoke()
+                }
                 .pointerInput(enabled, valueRange, steps) {
                     if (!enabled) return@pointerInput
                     detectTapGestures(

@@ -31,7 +31,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.olbyine.music.data.LyricLine
 import com.olbyine.music.data.LyricsDocument
+import com.olbyine.music.data.mergeSimultaneousLines
 import com.olbyine.music.playback.PlaybackState
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -62,14 +64,18 @@ internal fun AmllLyricsView(
     fadeTopDp: Float = 0f,
     fadeBottomDp: Float = 0f,
     lineBlur: Boolean = false,
+    playedOpacity: Float = .85f,
+    wordByWord: Boolean = true,
     showTranslation: Boolean = true,
     showRoman: Boolean = true,
     subScale: Float = .5f,
     doubleTapSeek: Boolean = true,
     alignPosition: Float = .5f,
+    onLongPress: ((Int?) -> Unit)? = null,
 ) {
     val latestLineTap = rememberUpdatedState(onLineTap)
     val latestTouching = rememberUpdatedState(onTouching)
+    val latestLongPress = rememberUpdatedState(onLongPress)
     val host = remember {
         AmllViewHost(
             onLineTap = { latestLineTap.value(it) },
@@ -80,11 +86,13 @@ internal fun AmllLyricsView(
     val foreground = MaterialTheme.colorScheme.onBackground
     val fontScale = LocalDensity.current.fontScale
     val reduceMotion = LocalReduceMotion.current
-    val styleJson = remember(fontSize, fontScale, fontWeight, fontPath, inactiveOpacity, foreground, reduceMotion, lineBlur, showTranslation, showRoman, subScale, doubleTapSeek, alignPosition, lineGap) {
+    val styleJson = remember(fontSize, fontScale, fontWeight, fontPath, inactiveOpacity, foreground, reduceMotion, lineBlur, showTranslation, showRoman, subScale, doubleTapSeek, alignPosition, lineGap, playedOpacity, wordByWord) {
         JSONObject()
             .put("alignPosition", alignPosition.coerceIn(.15f, .85f).toDouble())
             .put("reduceMotion", reduceMotion)
             .put("lineBlur", lineBlur)
+            .put("playedOpacity", playedOpacity.coerceIn(.2f, 1.2f).toDouble())
+            .put("wordByWord", wordByWord)
             .put("showTranslation", showTranslation)
             .put("showRoman", showRoman)
             .put("subScale", subScale.coerceIn(.3f, 1f).toDouble())
@@ -132,6 +140,11 @@ internal fun AmllLyricsView(
         modifier = modifier,
         factory = { context ->
             WebView(context).apply {
+                val longPress = AmllLongPressWatcher(context) { x, y ->
+                    evaluateJavascript(amllLineProbeScript(x, y)) { raw ->
+                        latestLongPress.value?.invoke(amllLineIndexOfProbe(document.lines, raw, offsetMs))
+                    }
+                }
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -158,12 +171,28 @@ internal fun AmllLyricsView(
                 webViewClient = AmllAssetClient(context, host)
                 host.attach(this)
                 addJavascriptInterface(AmllJavascriptBridge(host), "OlbyineAndroid")
-                setOnTouchListener { _, event ->
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> host.nativeTouching(true)
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> host.nativeTouching(false)
+                setOnTouchListener { view, event ->
+                    return@setOnTouchListener when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            host.nativeTouching(true)
+                            longPress.down(view, event.x, event.y)
+                            false
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            longPress.move(view, event.x, event.y)
+                            false
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            host.nativeTouching(false)
+                            longPress.up(view)
+                        }
+                        MotionEvent.ACTION_CANCEL -> {
+                            host.nativeTouching(false)
+                            longPress.up(view)
+                            false
+                        }
+                        else -> false
                     }
-                    false
                 }
                 loadUrl(AMLL_PAGE_URL)
             }
@@ -364,6 +393,7 @@ private class AmllViewHost(
         forceSeek = false
     }
 
+
     private fun invoke(method: String, payload: String) {
         val safeJson = payload.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
         view?.evaluateJavascript("window.OlbyineLyrics && window.OlbyineLyrics.$method($safeJson);", null)
@@ -449,7 +479,7 @@ private class AmllAssetClient(context: Context, private val host: AmllViewHost) 
 
 private fun amllDocumentJson(document: LyricsDocument, rawTtml: String?): String {
     val lines = JSONArray()
-    document.lines.forEach { line ->
+    mergeSimultaneousLines(document.lines).forEach { line ->
         val words = JSONArray()
         line.words.forEach { word ->
             words.put(JSONObject().put("word", word.text).put("startTime", word.startMs).put("endTime", word.endMs))
@@ -492,3 +522,82 @@ private fun lyricMaskScript(topDp: Float, bottomDp: Float): String {
 private const val AMLL_ASSET_HOST ="appassets.androidplatform.net"
 private const val AMLL_PAGE_URL = "https://$AMLL_ASSET_HOST/assets/amll/index.html"
 private val AMLL_IMMUTABLE_ASSET = Regex("""amll/assets/.+-[A-Za-z0-9_-]{8}\.(?:js|css)""")
+private fun amllLineProbeScript(x: Float, y: Float): String {
+    val px = String.format(Locale.US, "%.1f", x)
+    val py = String.format(Locale.US, "%.1f", y)
+    return """(function(){try{var dpr=window.devicePixelRatio||1;var x=$px/dpr,y=$py/dpr;var host=document.getElementById('lyrics');if(!host)return null;var node=host,top=-1;for(var depth=0;depth<10;depth++){var found=null,index=-1;var kids=node.children;for(var i=0;i<kids.length;i++){var r=kids[i].getBoundingClientRect();if(r.height<=0)continue;if(y>=r.top&&y<=r.bottom){found=kids[i];index=i;break}}if(!found)break;if(node===host)top=index;node=found}var texts=[];var cur=node;for(var k=0;k<4&&cur&&cur!==host;k++){var t=(cur.textContent||'').replace(/\s+/g,' ').trim();if(t)texts.push(t);cur=cur.parentElement}var stamp=null;var s=node.querySelector?node.querySelector('[data-start-time]'):null;if(s&&s.dataset&&s.dataset.startTime!=null)stamp=String(s.dataset.startTime);return [stamp,texts,top]}catch(e){return null}})()"""
+}
+
+private fun amllLineIndexOfProbe(lines: List<LyricLine>, raw: String?, offsetMs: Long): Int? {
+    val payload = raw?.trim()?.takeIf { it.isNotEmpty() && it != "null" } ?: return null
+    val array = runCatching { org.json.JSONArray(payload) }.getOrNull() ?: return null
+    val stamp = if (array.isNull(0)) null else array.optString(0).toDoubleOrNull()?.toLong()
+    val texts = runCatching {
+        val list = array.optJSONArray(1) ?: return@runCatching emptyList()
+        (0 until list.length()).map { list.optString(it) }.filter { it.isNotBlank() }
+    }.getOrDefault(emptyList())
+    val top = if (array.length() > 2 && !array.isNull(2)) array.optInt(2, -1) else -1
+    texts.forEach { text ->
+        val exact = lines.indexOfFirst { it.text.trim() == text }
+        if (exact >= 0) return exact
+    }
+    stamp?.let { time -> lineIndexAtTime(lines, time - offsetMs)?.let { return it } }
+    if (top in lines.indices && texts.isNotEmpty()) {
+        val candidate = lines[top].text.trim()
+        if (candidate.isNotEmpty() && texts.any { it.contains(candidate) || candidate.contains(it) }) return top
+    }
+    texts.forEach { text ->
+        amllLineIndexOf(lines, text)?.let { return it }
+    }
+    return null
+}
+
+private fun amllLineIndexOf(lines: List<LyricLine>, raw: String?): Int? {
+    val text = raw?.trim()?.takeIf { it.isNotEmpty() && it != "null" } ?: return null
+    lines.forEachIndexed { index, line ->
+        val candidate = line.text.trim()
+        if (candidate.isNotEmpty() && (candidate == text || text.startsWith(candidate))) return index
+    }
+    lines.forEachIndexed { index, line ->
+        val candidate = line.text.trim()
+        if (candidate.length >= 4 && text.contains(candidate)) return index
+    }
+    return null
+}
+
+private fun lineIndexAtTime(lines: List<LyricLine>, positionMs: Long): Int? {
+    var best = -1
+    lines.forEachIndexed { index, line -> if (line.startMs <= positionMs) best = index }
+    return best.takeIf { it >= 0 }
+}
+
+private class AmllLongPressWatcher(context: Context, private val onFire: (Float, Float) -> Unit) {
+    private val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var downX = 0f
+    private var downY = 0f
+    private var fired = false
+    private val runnable = Runnable {
+        fired = true
+        onFire(downX, downY)
+    }
+
+    fun down(view: View, x: Float, y: Float) {
+        downX = x
+        downY = y
+        fired = false
+        view.removeCallbacks(runnable)
+        view.postDelayed(runnable, 430L)
+    }
+
+    fun move(view: View, x: Float, y: Float) {
+        if (fired) return
+        if (abs(x - downX) > slop || abs(y - downY) > slop) view.removeCallbacks(runnable)
+    }
+
+    fun up(view: View): Boolean {
+        view.removeCallbacks(runnable)
+        val consume = fired
+        fired = false
+        return consume
+    }
+}

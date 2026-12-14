@@ -332,21 +332,31 @@
   }
 
   window.lx = {
-    version: 2,
+    version: '2.0.0',
     env: 'mobile',
+    currentScriptInfo: { name: '', description: '', version: '', author: '', homepage: '', rawScript: '' },
     EVENT_NAMES: { request: 'request', inited: 'inited', updateAlert: 'updateAlert' },
-    on: function (name, handler) { handlers[name] = handler; },
+    on: function (name, handler) {
+      if (name !== 'request' && name !== 'inited' && name !== 'updateAlert') return Promise.reject(new Error('The event is not supported: ' + name));
+      handlers[name] = handler;
+      return Promise.resolve();
+    },
     send: function (name, data) {
       if (name === 'inited') {
         var status = !data || data.status !== false;
         var payload = data && data.sources ? data.sources : {};
         var message = data && data.message ? String(data.message) : '';
         try { window.__lxReportInited(JSON.stringify(payload), status, message); } catch (e) {}
-        return;
+        return Promise.resolve();
       }
       try { OlbyineLx.send(String(name), JSON.stringify(data == null ? null : data)); } catch (e) {}
+      return Promise.resolve();
     },
     request: function (url, options, callback) {
+      options = options || {};
+      if (options.timeout && typeof options.timeout === 'number' && options.timeout > 0) {
+        options.timeout = Math.min(options.timeout, 60000);
+      }
       var id = ++reqSeq;
       httpPending[id] = callback;
       try { OlbyineLx.request(id, String(url), JSON.stringify(options || {})); } catch (e) {
@@ -407,6 +417,35 @@
   };
   window.__lxBoot = function (code) {
     try {
+      if (window.lx) {
+        var raw = String(code || '');
+        var meta = { name: '', description: '', version: '', author: '', homepage: '', rawScript: raw };
+        var head = null;
+        if (raw.indexOf('/*!') === 0) {
+          var close = raw.indexOf('*/', 3);
+          if (close > 0) head = raw.substring(3, close);
+        }
+        var pick = function (key) {
+          var rows = String(head || '').split(String.fromCharCode(10));
+          for (var i = 0; i < rows.length; i++) {
+            var t = rows[i];
+            while (t.length && (t.charAt(0) === ' ' || t.charAt(0) === String.fromCharCode(9) || t.charAt(0) === '*')) t = t.substring(1);
+            if (t.indexOf('@' + key) === 0) {
+              var v = t.substring(key.length + 1);
+              while (v.length && (v.charAt(0) === ' ' || v.charAt(0) === String.fromCharCode(9))) v = v.substring(1);
+              while (v.length && (v.charAt(v.length - 1) === ' ' || v.charAt(v.length - 1) === String.fromCharCode(9) || v.charAt(v.length - 1) === String.fromCharCode(13))) v = v.substring(0, v.length - 1);
+              return v;
+            }
+          }
+          return '';
+        };
+        meta.name = pick('name');
+        meta.description = pick('description');
+        meta.version = pick('version');
+        meta.author = pick('author');
+        meta.homepage = pick('homepage');
+        window.lx.currentScriptInfo = meta;
+      }
       (new Function(code))();
     } catch (e) {
       OlbyineLx.bootError((e && e.message) || String(e));

@@ -29,6 +29,7 @@ internal object UsbAudioNative {
         feedbackMicroframes: Int,
         ringMs: Int,
         dither: Int,
+        diagnosticsEnabled: Boolean,
     ): Long
     @JvmStatic external fun nativeWrite(handle: Long, buffer: ByteBuffer, offset: Int, length: Int, encoding: Int, channels: Int, gain: Float): Int
     @JvmStatic external fun nativeSetPaused(handle: Long, paused: Boolean)
@@ -40,5 +41,10 @@ internal object UsbAudioNative {
     @JvmStatic external fun nativeFailed(handle: Long): Boolean
     @JvmStatic external fun nativeMeasuredRate(handle: Long): Double
     @JvmStatic external fun nativeError(handle: Long): String
+    @JvmStatic external fun nativeSetDiagnosticsEnabled(handle: Long, enabled: Boolean)
+    @JvmStatic external fun nativeDiagnosticSnapshot(handle: Long): LongArray
+    @JvmStatic external fun nativeDiagnosticErrors(handle: Long): LongArray
     @JvmStatic external fun nativeStop(handle: Long)
+    @JvmStatic external fun nativeSetDraining(handle: Long, draining: Boolean)
+    @JvmStatic external fun nativeStringDescriptor(fd: Int, index: Int): String?
 }

@@ -26,6 +26,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -33,6 +36,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Visibility
@@ -67,6 +72,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -120,23 +126,24 @@ private fun DialogWindowLook(blur: Boolean, bottom: Boolean, progress: () -> Flo
     val window = (view.parent as? DialogWindowProvider)?.window
     val maxBlur = with(density) { 36.dp.roundToPx() }
     val maxDim = if (blur) .22f else .42f
-    DisposableEffect(window, blur, bottom) {
+    val blurEnabled = blur && LocalGlassTuning.current.blur > 0f
+    DisposableEffect(window, blurEnabled, bottom) {
         window?.let {
             it.setWindowAnimations(0)
             it.setDimAmount(0f)
             if (bottom) it.setGravity(android.view.Gravity.BOTTOM)
-            if (blur && Build.VERSION.SDK_INT >= 31) it.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            if (blurEnabled && Build.VERSION.SDK_INT >= 31) it.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
         }
         onDispose { }
     }
-    LaunchedEffect(window, blur) {
+    LaunchedEffect(window, blurEnabled) {
         val target = window ?: return@LaunchedEffect
         var lastRadius = -1
         androidx.compose.runtime.snapshotFlow { progress().coerceIn(0f, 1f) }.collect { p ->
             runCatching {
                 target.setDimAmount(maxDim * p)
                 val radius = (maxBlur * p).toInt()
-                if (blur && Build.VERSION.SDK_INT >= 31 && radius != lastRadius) {
+                if (blurEnabled && Build.VERSION.SDK_INT >= 31 && radius != lastRadius) {
                     target.attributes = target.attributes.apply { blurBehindRadius = radius }
                     lastRadius = radius
                 }
@@ -144,6 +151,8 @@ private fun DialogWindowLook(blur: Boolean, bottom: Boolean, progress: () -> Flo
         }
     }
 }
+
+internal val LocalGlassDialogDismiss = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
 
 @Composable
 internal fun GlassDialog(
@@ -194,15 +203,19 @@ internal fun GlassDialog(
         )
     }
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+      TvFocusHost(LocalIsTv.current) {
         DialogWindowLook(blur, bottom = hyper) { appear.value }
         val corner = when (style) { UiStyle.COLOROS -> 26.dp; else -> 32.dp }
         val shape = RoundedCornerShape(corner)
         val pane = when {
+            LocalGlassTuning.current.blur <= 0f -> colors.surfaceContainer.copy(alpha = .97f)
             style == UiStyle.IOS && blur -> if (dark) Color(0xFF2C2C2E).copy(alpha = .78f) else Color(0xFFF7F7F9).copy(alpha = .82f)
             else -> colors.surfaceContainer
         }
         val density = androidx.compose.ui.platform.LocalDensity.current
         val rise = with(density) { 220.dp.toPx() }
+        val paneMax = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * .86f).dp
+        val paneScroll = rememberScrollState()
         Column(
             Modifier
                 .padding(horizontal = if (hyper) 12.dp else 30.dp, vertical = if (hyper) 12.dp else 24.dp)
@@ -231,6 +244,8 @@ internal fun GlassDialog(
                 .shadow(if (style == UiStyle.IOS) 0.dp else 24.dp, shape, ambientColor = Color.Black.copy(alpha = .25f), spotColor = Color.Black.copy(alpha = .25f))
                 .clip(shape)
                 .background(pane)
+                .heightIn(max = paneMax)
+                .verticalScroll(paneScroll)
                 .padding(top = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -243,11 +258,12 @@ internal fun GlassDialog(
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(10.dp))
+            CompositionLocalProvider(LocalGlassDialogDismiss provides dismiss) {
             CompositionLocalProvider(
                 LocalContentColor provides colors.onSurfaceVariant,
                 LocalTextStyle provides MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
             ) {
-                Box(Modifier.weight(1f, fill = false).padding(horizontal = 24.dp), contentAlignment = Alignment.TopCenter) {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp), contentAlignment = Alignment.TopCenter) {
                     CompositionLocalProvider(LocalOnGlass provides true) { text() }
                 }
             }
@@ -276,7 +292,9 @@ internal fun GlassDialog(
                     }
                 }
             }
+            }
         }
+      }
     }
 }
 
@@ -377,21 +395,39 @@ internal fun GlassBottomSheet(
     onDismissRequest: () -> Unit,
     sheetState: SheetState? = null,
     dismissBlocked: Boolean = false,
+    protectContentScroll: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val blocked = androidx.compose.runtime.rememberUpdatedState(dismissBlocked)
     val ownState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
-        confirmValueChange = { value -> value != androidx.compose.material3.SheetValue.Hidden || !blocked.value },
+        // dismissBlocked 是靠拒绝“收起”实现的，会连点空白处、返回键一起拦掉（列表滑过一点面板就关不掉）。
+        // 开了 protectContentScroll 的面板，翻列表不会误拉面板，就不再拦
+        confirmValueChange = { value -> value != androidx.compose.material3.SheetValue.Hidden || !blocked.value || protectContentScroll },
     )
     val state = sheetState ?: ownState
+    // 手指还按在面板上（正在拖）时不要因为内容尺寸变化去把面板弹回展开位置，否则会拉不下来
+    val touching = remember { mutableStateOf(false) }
+    val touchWatch = Modifier.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                touching.value = event.changes.any { it.pressed }
+            }
+        }
+    }
+    val contentScroll = touchWatch.then(if (protectContentScroll) Modifier.protectSheetContentScroll() else Modifier)
     val anchored = remember(state) { mutableIntStateOf(0) }
-    LaunchedEffect(anchored.intValue, state.isVisible) {
-        if (anchored.intValue > 0 && state.isVisible) runCatching { state.expand() }
+    LaunchedEffect(anchored.intValue, state.isVisible, touching.value) {
+        // 正在往下收的时候内容尺寸变了也不要再弹回去
+        if (anchored.intValue > 0 && state.isVisible && !touching.value &&
+            state.currentValue == androidx.compose.material3.SheetValue.Expanded &&
+            state.targetValue == androidx.compose.material3.SheetValue.Expanded
+        ) runCatching { state.expand() }
     }
     if (LocalStyleSpec.current.style == UiStyle.MATERIAL) {
         ModalBottomSheet(onDismissRequest = onDismissRequest, sheetState = state) {
-            Column(Modifier.onSizeChanged { anchored.intValue = it.height }) { content() }
+            Column(Modifier.heightIn(max = sheetMaxHeight()).then(contentScroll).onSizeChanged { anchored.intValue = it.height }) { content() }
         }
         return
     }
@@ -402,7 +438,8 @@ internal fun GlassBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = state,
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-        containerColor = paneColor(blur),
+        // 面板几乎不透明：窗口模糊只是衬底，下面的播放按钮、歌词不能透上来
+        containerColor = colors.surfaceContainerHigh.copy(alpha = if (!blur) .98f else if (colors.background.luminance() < .5f) .93f else .95f),
         contentColor = colors.onSurface,
         tonalElevation = 0.dp,
         scrimColor = Color.Black.copy(alpha = .24f),
@@ -415,6 +452,8 @@ internal fun GlassBottomSheet(
         if (blur) WindowBlurBehind(radius = 36.dp) { shown.floatValue }
         Column(
             Modifier
+                .heightIn(max = sheetMaxHeight())
+                .then(contentScroll)
                 .onSizeChanged { size -> anchored.intValue = size.height }
                 .onGloballyPositioned { coordinates ->
                 val window = coordinates.findRootCoordinates().size.height.toFloat()
@@ -548,3 +587,19 @@ internal fun GlassTextField(
         },
     )
 }
+
+
+/** 弹出面板内容的最大高度：面板顶端（含拖动条）不越过状态栏和前置摄像头的下沿，全屏隐藏状态栏时也一样。 */
+@Composable
+internal fun sheetMaxHeight(): androidx.compose.ui.unit.Dp {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height
+    val status = sheetStatusTop()
+    val cutout = WindowInsets.displayCutout.getTop(density)
+    val top = maxOf(status, cutout)
+    return with(density) { (window - top).toDp() } - 25.dp - 8.dp
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun sheetStatusTop(): Int = WindowInsets.statusBarsIgnoringVisibility.getTop(androidx.compose.ui.platform.LocalDensity.current)

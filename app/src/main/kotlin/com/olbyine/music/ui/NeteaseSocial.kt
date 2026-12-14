@@ -11,6 +11,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Add
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -47,7 +51,18 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -68,6 +83,8 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.EmojiEmotions
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
@@ -75,6 +92,9 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.animation.animateContentSize
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.CircularProgressIndicator
@@ -88,10 +108,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.animation.core.spring
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -144,7 +166,7 @@ internal val LocalOpenArtist = staticCompositionLocalOf<((Long?, String) -> Unit
 internal val LocalOpenArtistWith = staticCompositionLocalOf<((Long?, String, List<Pair<Long, String>>) -> Unit)?> { null }
 
 @Composable
-internal fun NeteaseChatScreen(client: NeteaseClient, thread: NeteaseThread, onBack: () -> Unit) {
+internal fun NeteaseChatScreen(client: NeteaseClient, thread: NeteaseThread, onBack: () -> Unit, currentTrackId: String? = null) {
     val messages = remember(thread.userId) { mutableStateListOf<NeteaseMessage>() }
     var loading by remember(thread.userId) { mutableStateOf(true) }
     var error by remember(thread.userId) { mutableStateOf<String?>(null) }
@@ -156,6 +178,38 @@ internal fun NeteaseChatScreen(client: NeteaseClient, thread: NeteaseThread, onB
     val openProfile = LocalNeteaseProfile.current
     val density = LocalDensity.current
     val imeBottom = WindowInsets.ime.getBottom(density)
+    var viewer by remember { mutableStateOf<String?>(null) }
+    var emojiOpen by remember { mutableStateOf(false) }
+    var plusOpen by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var picking by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val together = LocalListenTogether.current
+    val toast: (String) -> Unit = { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
+    val reloadNow: suspend () -> Unit = {
+        runCatching { client.messageHistory(thread.userId) }.onSuccess { fresh ->
+            messages.clear()
+            messages += fresh
+            if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+    val sendResource: (String, Long, String) -> Unit = { type, id, title ->
+        if (!sending) {
+            sending = true
+            scope.launch {
+                runCatching { client.sendResource(thread.userId, type, id) }
+                    .onSuccess { toast("已发送「$title」"); reloadNow() }
+                    .onFailure { if (it is CancellationException) throw it; toast(it.message ?: "发送失败") }
+                sending = false
+            }
+        }
+    }
+    if (menuOpen) ChatMenuSheet(client, thread, onDismiss = { menuOpen = false }, onCleared = { messages.clear() })
+    if (picking) ResourcePickerSheet(client, onDismiss = { picking = false }) { type, id, title -> picking = false; plusOpen = false; sendResource(type, id, title) }
+    viewer?.let { url ->
+        val all = messages.mapNotNull { it.picture?.url }
+        ImageViewer(all.ifEmpty { listOf(url) }, all.indexOf(url).coerceAtLeast(0), onDismiss = { viewer = null })
+    }
     LaunchedEffect(thread.userId) {
         while (true) {
             try {
@@ -210,12 +264,13 @@ internal fun NeteaseChatScreen(client: NeteaseClient, thread: NeteaseThread, onB
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(thread.nickname, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(NeteaseRemarks.display(thread.userId, thread.nickname), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 androidx.compose.animation.AnimatedVisibility(status.value != null) {
                     Text(status.value.orEmpty(), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             GhostIconButton(Icons.Rounded.Person, "主页", { openProfile?.invoke(thread.userId) }, size = 40.dp, iconSize = 20.dp)
+            GhostIconButton(Icons.Rounded.MoreHoriz, "更多", { menuOpen = true }, size = 40.dp, iconSize = 20.dp)
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val bubbleMax = maxWidth * .78f
@@ -233,19 +288,28 @@ internal fun NeteaseChatScreen(client: NeteaseClient, thread: NeteaseThread, onB
                                 color = colors.onSurfaceVariant.copy(alpha = .7f),
                             )
                         }
-                        ChatRow(message, thread, bubbleMax, onCard = { card -> card.target?.let { target -> links?.invoke(target) } })
+                        ChatRow(message, thread, bubbleMax, onCard = { card -> card.target?.let { target -> links?.invoke(target) } }, onImage = { viewer = it })
                     }
                 }
             }
         }
-        Row(
+        Column(
             Modifier
                 .fillMaxWidth()
                 .background(if (material) colors.surfaceContainer else colors.background.copy(alpha = .96f))
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GhostIconButton(
+                if (emojiOpen) Icons.Rounded.Keyboard else Icons.Rounded.EmojiEmotions,
+                if (emojiOpen) "键盘" else "表情",
+                { emojiOpen = !emojiOpen; if (emojiOpen) plusOpen = false },
+                size = 40.dp,
+                iconSize = 22.dp,
+                tint = if (emojiOpen) colors.primary else colors.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(4.dp))
             BasicTextField(
                 value = draft,
                 onValueChange = { draft = it },
@@ -260,7 +324,18 @@ internal fun NeteaseChatScreen(client: NeteaseClient, thread: NeteaseThread, onB
                     }
                 },
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(4.dp))
+            val plusTurn by androidx.compose.animation.core.animateFloatAsState(if (plusOpen) 45f else 0f, spring(dampingRatio = .7f, stiffness = 500f), label = "plusTurn")
+            GhostIconButton(
+                Icons.Rounded.Add,
+                if (plusOpen) "收起" else "更多功能",
+                { plusOpen = !plusOpen; if (plusOpen) emojiOpen = false },
+                size = 40.dp,
+                iconSize = 24.dp,
+                tint = if (plusOpen) colors.primary else colors.onSurfaceVariant,
+                modifier = Modifier.graphicsLayer { rotationZ = plusTurn },
+            )
+            Spacer(Modifier.width(4.dp))
             OlbyineIconButton(
                 Icons.AutoMirrored.Rounded.Send,
                 "发送",
@@ -288,11 +363,44 @@ internal fun NeteaseChatScreen(client: NeteaseClient, thread: NeteaseThread, onB
                 enabled = draft.isNotBlank() && !sending,
             )
         }
+        androidx.compose.animation.AnimatedVisibility(
+            emojiOpen,
+            enter = androidx.compose.animation.expandVertically(spring(dampingRatio = .9f, stiffness = 420f)) + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.shrinkVertically(spring(dampingRatio = .9f, stiffness = 420f)) + androidx.compose.animation.fadeOut(),
+        ) {
+            EmojiPanel({ code -> if (draft.length + code.length <= 500) draft += code }, Modifier.padding(top = 8.dp))
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            plusOpen,
+            enter = androidx.compose.animation.expandVertically(spring(dampingRatio = .9f, stiffness = 420f)) + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.shrinkVertically(spring(dampingRatio = .9f, stiffness = 420f)) + androidx.compose.animation.fadeOut(),
+        ) {
+            val currentSong = currentTrackId?.takeIf { it.startsWith("ncm:") }?.removePrefix("ncm:")?.toLongOrNull()
+            ChatPlusPanel(
+                onMusic = { picking = true },
+                onCurrent = currentSong?.let { id -> {
+                    scope.launch {
+                        val title = runCatching { client.song(id)?.title }.getOrNull() ?: "当前播放"
+                        sendResource("song", id, title)
+                    }
+                    Unit
+                } },
+                onTogether = {
+                    val controller = together
+                    when {
+                        controller == null -> toast("一起听暂不可用")
+                        controller.state.value.room != null -> { controller.inviteFriend(thread.userId); toast("正在发送一起听邀请…"); scope.launch { delay(2500); reloadNow() } }
+                        else -> { controller.showPanel("setup"); toast("先开一个一起听房间，再在房间里点「私信邀请」") }
+                    }
+                },
+            )
+        }
+        }
     }
 }
 
 @Composable
-private fun ChatRow(message: NeteaseMessage, thread: NeteaseThread, bubbleMax: Dp, onCard: (NeteaseCard) -> Unit) {
+private fun ChatRow(message: NeteaseMessage, thread: NeteaseThread, bubbleMax: Dp, onCard: (NeteaseCard) -> Unit, onImage: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
         if (!message.fromMe) {
@@ -301,6 +409,7 @@ private fun ChatRow(message: NeteaseMessage, thread: NeteaseThread, bubbleMax: D
         }
         var menu by remember { mutableStateOf(false) }
         val context = LocalContext.current
+        val scope = rememberCoroutineScope()
         val copy: (String, String) -> Unit = { label, value ->
             context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(label, value))
             menu = false
@@ -309,7 +418,7 @@ private fun ChatRow(message: NeteaseMessage, thread: NeteaseThread, bubbleMax: D
             Modifier.widthIn(max = bubbleMax).combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = { message.card?.let(onCard) },
+                onClick = { message.picture?.let { onImage(it.url) } ?: message.card?.let(onCard) },
                 onLongClick = { menu = true },
             ),
             horizontalAlignment = if (message.fromMe) Alignment.End else Alignment.Start,
@@ -317,7 +426,26 @@ private fun ChatRow(message: NeteaseMessage, thread: NeteaseThread, bubbleMax: D
             OlbyineDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 if (message.text.isNotBlank()) GlassMenuItem("复制文字", { copy("私信", message.text) }, icon = Icons.Rounded.ContentCopy)
                 message.card?.target?.let { target ->
-                    if (target is NeteaseTarget.Web) GlassMenuItem("复制链接", { copy("链接", target.url) }, icon = Icons.Rounded.Link)
+                    val link = when (target) {
+                        is NeteaseTarget.Web -> target.url
+                        is NeteaseTarget.ListenTogether -> runCatching { com.olbyine.music.data.ListenTogetherProtocol.parseInvitation(target.url).link() }.getOrDefault(target.url)
+                        else -> null
+                    }
+                    if (link != null) GlassMenuItem("复制链接", { copy("链接", link) }, icon = Icons.Rounded.Link)
+                }
+                message.picture?.let { picture ->
+                    GlassMenuItem("保存图片", {
+                        menu = false
+                        scope.launch {
+                            val ok = saveRemoteImage(context, picture.url)
+                            android.widget.Toast.makeText(context, if (ok) "已保存到 图片/Olbyine" else "保存失败", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }, icon = Icons.Rounded.Download)
+                    GlassMenuItem("添加到表情包", {
+                        menu = false
+                        val added = StickerStore.add(context, picture.url)
+                        android.widget.Toast.makeText(context, if (added) "已添加到表情包" else "表情包里已经有了", android.widget.Toast.LENGTH_SHORT).show()
+                    }, icon = Icons.Rounded.EmojiEmotions)
                 }
                 if (message.raw.isNotBlank()) GlassMenuItem("复制原始数据", { copy("消息数据", message.raw) }, icon = Icons.Rounded.ContentCopy)
             }
@@ -330,7 +458,7 @@ private fun ChatRow(message: NeteaseMessage, thread: NeteaseThread, bubbleMax: D
                     else -> 16.dp
                 }
                 val tail = if (LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL) 4.dp else 6.dp
-                Text(
+                EmojiText(
                     message.text,
                     Modifier
                         .clip(RoundedCornerShape(topStart = corner, topEnd = corner, bottomStart = if (message.fromMe) corner else tail, bottomEnd = if (message.fromMe) tail else corner))
@@ -338,6 +466,19 @@ private fun ChatRow(message: NeteaseMessage, thread: NeteaseThread, bubbleMax: D
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     color = ink,
                     style = MaterialTheme.typography.bodyLarge,
+                )
+            }
+            message.picture?.let { picture ->
+                if (message.text.isNotBlank()) Spacer(Modifier.height(6.dp))
+                val ratio = picture.ratio.takeIf { it > 0f }?.coerceIn(.45f, 2.2f) ?: 1f
+                val width = if (picture.sticker) 132.dp else minOf(bubbleMax, 210.dp)
+                RemotePicture(
+                    picture.url,
+                    Modifier.width(width).aspectRatio(ratio)
+                        .clip(RoundedCornerShape(if (picture.sticker) 10.dp else 16.dp))
+                        .background(if (picture.sticker) Color.Transparent else colors.surfaceContainerHighest),
+                    fit = picture.sticker,
+                    maxEdge = 720,
                 )
             }
             message.card?.let { card ->
@@ -367,7 +508,7 @@ private fun chatBubbleColors(fromMe: Boolean): Pair<Color, Color> {
 @Composable
 private fun MessageCard(card: NeteaseCard, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val wide = card.label == "通知" && card.imageUrl != null
+    val wide = (card.label == "通知" || card.target is NeteaseTarget.ListenTogether) && card.imageUrl != null
     val (fill, _) = chatBubbleColors(false)
     Column(
         modifier
@@ -380,7 +521,7 @@ private fun MessageCard(card: NeteaseCard, modifier: Modifier = Modifier, onClic
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!wide) {
                 UrlImage(card.imageUrl?.let { if (it.contains("?")) it else "$it?param=160y160" }, Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)).background(colors.surfaceContainerHighest)) {
-                    StyledIcon(if (card.label == "一起听") Icons.Rounded.Groups else Icons.Rounded.Link, null, Modifier.padding(14.dp), tint = colors.onSurfaceVariant)
+                    StyledIcon(Icons.Rounded.Link, null, Modifier.padding(14.dp), tint = colors.onSurfaceVariant)
                 }
                 Spacer(Modifier.width(10.dp))
             }
@@ -419,6 +560,14 @@ internal fun NeteaseWebScreen(client: NeteaseClient, url: String, onBack: () -> 
     var title by remember(url) { mutableStateOf("") }
     var progress by remember(url) { mutableStateOf(0) }
     var web by remember { mutableStateOf<WebView?>(null) }
+    // 页面画出第一帧前先藏着，避免白底闪一下；活动页常见的反复跳转在这里截住
+    var painted by remember(url) { mutableStateOf(false) }
+    val reveal by androidx.compose.animation.core.animateFloatAsState(if (painted) 1f else 0f, androidx.compose.animation.core.tween(220), label = "webReveal")
+    val hops = remember(url) { ArrayList<Pair<String, Long>>() }
+    LaunchedEffect(url) {
+        kotlinx.coroutines.delay(2_500)
+        painted = true
+    }
     BackHandler(enabled = backEnabled) {
         val view = web
         if (view != null && view.canGoBack()) view.goBack() else onBack()
@@ -438,9 +587,10 @@ internal fun NeteaseWebScreen(client: NeteaseClient, url: String, onBack: () -> 
             }
         }
         AndroidView(
-            modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
+            modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().graphicsLayer { alpha = reveal },
             factory = { ctx ->
                 WebView(ctx).apply {
+                    setBackgroundColor(colors.background.toArgb())
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     if (desktopPage(url)) {
@@ -471,12 +621,38 @@ internal fun NeteaseWebScreen(client: NeteaseClient, url: String, onBack: () -> 
                         }
                     }
                     webViewClient = object : WebViewClient() {
+                        override fun onPageCommitVisible(view: WebView, url: String?) { painted = true }
+
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                            val target = request.url.toString()
-                            val scheme = request.url.scheme?.lowercase()
-                            if (scheme == "http" || scheme == "https") return false
+                            var target = request.url.toString()
+                            var scheme = request.url.scheme?.lowercase()
+                            if (scheme == "intent") {
+                                // 活动页唤起客户端用的 intent://，取出里面真正的地址
+                                val inner = runCatching { Intent.parseUri(target, Intent.URI_INTENT_SCHEME) }.getOrNull()
+                                val fallback = inner?.getStringExtra("browser_fallback_url")
+                                target = inner?.dataString ?: fallback ?: return true
+                                scheme = Uri.parse(target).scheme?.lowercase()
+                                if (scheme != "http" && scheme != "https" && scheme != "orpheus") return true
+                            }
+                            if (request.isForMainFrame) {
+                                val now = android.os.SystemClock.uptimeMillis()
+                                hops.removeAll { now - it.second > 4_000 }
+                                hops += target to now
+                                // 4 秒内跳回同一个地址 3 次以上就是跳转死循环，直接拦住不再刷新
+                                if (hops.count { it.first == target } >= 3) return true
+                            }
                             val resolved = com.olbyine.music.data.NeteaseLinks.resolve(target)
+                            if (resolved is NeteaseTarget.ListenTogether) {
+                                if (request.isForMainFrame) links?.invoke(resolved)
+                                return true
+                            }
+                            if (scheme == "http" || scheme == "https") {
+                                if (target == request.url.toString()) return false
+                                if (request.isForMainFrame) view.loadUrl(target)
+                                return true
+                            }
                             if (resolved != null && resolved !is NeteaseTarget.Web) links?.invoke(resolved)
+                            else if (resolved is NeteaseTarget.Web && request.isForMainFrame && resolved.url != view.url) view.loadUrl(resolved.url)
                             return true
                         }
                     }
@@ -534,16 +710,33 @@ internal fun NeteaseArtistScreen(
     val colors = MaterialTheme.colorScheme
     val artist = home.value
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    Box(Modifier.fillMaxSize().background(colors.background).clickable(remember { MutableInteractionSource() }, indication = null) {}) {
-        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 32.dp + LocalOverlayMiniInset.current)) {
-            item(key = "head") {
-                Box(Modifier.fillMaxWidth().clipToBounds()) {
-                    Box(Modifier.fillMaxWidth().height(260.dp).parallaxHeader(listState)) {
-                        UrlImage(artist?.coverUrl ?: artist?.avatarUrl, Modifier.fillMaxWidth().height(260.dp).background(colors.surfaceContainerHighest))
-                        Box(Modifier.fillMaxWidth().height(260.dp).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .35f), Color.Transparent, colors.background))))
-                    }
-                    Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 176.dp)) {
-                        UrlImage(artist?.avatarUrl, Modifier.size(92.dp).clip(CircleShape).border(2.dp, colors.background, CircleShape).background(colors.surfaceContainerHighest)) {
+    val followContext = LocalContext.current
+    val followScope = rememberCoroutineScope()
+    var followedNow by remember(artist?.id, artist?.followed, followedIds.value) {
+        mutableStateOf(artist?.followed == true || followedIds.value?.contains(artist?.id) == true)
+    }
+    var followPending by remember(artist?.id) { mutableStateOf(false) }
+    val toggleFollow: () -> Unit = toggle@{
+        if (!client.signedIn) {
+            android.widget.Toast.makeText(followContext, "关注艺人需要先登录网易云音乐", android.widget.Toast.LENGTH_SHORT).show()
+            return@toggle
+        }
+        val artistKey = artist?.id ?: return@toggle
+        if (followPending) return@toggle
+        val target = !followedNow
+        followedNow = target
+        followPending = true
+        followScope.launch {
+            runCatching { client.setFollowArtist(artistKey, target) }.onFailure { failure ->
+                followedNow = !target
+                android.widget.Toast.makeText(followContext, failure.message ?: "操作失败", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            followPending = false
+        }
+    }
+    val artistInfo: @Composable () -> Unit = {
+        Column {
+                        UrlImage(artist?.avatarUrl, Modifier.size(92.dp).clip(CircleShape).border(2.dp, colors.background, CircleShape).background(colors.surfaceContainerHighest), edge = 400) {
                             StyledIcon(Icons.Rounded.Person, null, Modifier.padding(24.dp), tint = colors.onSurfaceVariant)
                         }
                         Spacer(Modifier.height(10.dp))
@@ -606,6 +799,75 @@ internal fun NeteaseArtistScreen(
                             val account = artist?.accountUserId ?: 0L
                             if (account > 0) PillButton("个人主页", { onAccount(account) }, icon = Icons.Rounded.Person, style = PillStyle.TONAL, height = 40.dp)
                         }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(colors.background).clickable(remember { MutableInteractionSource() }, indication = null) {}) {
+        // 手机横屏：头图、头像、名字和按钮固定在左栏，右侧只滚动标签页和列表
+        val landscape = maxWidth > maxHeight && maxHeight < 500.dp
+        val sideInsets = WindowInsets.displayCutout.union(WindowInsets.navigationBars)
+        val panelWidth = minOf(maxWidth * .38f, 360.dp)
+        if (!landscape) {
+            ArtistHeroPage(
+                client = client,
+                artistName = artistName,
+                artist = artist,
+                songs = songs.value,
+                songsLoading = songs.loading || resolved.loading,
+                songsError = songs.error,
+                albums = albums.value,
+                albumsLoading = albums.loading || resolved.loading,
+                error = resolved.error ?: home.error,
+                onRetry = { retryId(); retryHome() },
+                followed = followedNow,
+                onToggleFollow = toggleFollow,
+                currentTrackId = currentTrackId,
+                siblings = roster.filter { it.second != artistName },
+                listState = listState,
+                screenHeight = maxHeight,
+                onBack = onBack,
+                onPlay = onPlay,
+                onOpenAlbum = onOpenAlbum,
+                onAccount = onAccount,
+                onOpenArtist = onOpenArtist,
+            )
+        } else Row(Modifier.fillMaxSize()) {
+        if (landscape) {
+            Box(Modifier.width(panelWidth).fillMaxHeight().clipToBounds()) {
+                UrlImage(artist?.coverUrl ?: artist?.avatarUrl, Modifier.fillMaxSize().background(colors.surfaceContainerHighest), edge = 1_280)
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .30f), Color.Transparent, colors.background.copy(alpha = .9f), colors.background))))
+                Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(.7f to Color.Transparent, 1f to colors.background)))
+                Box(
+                    Modifier.fillMaxSize()
+                        .windowInsetsPadding(sideInsets.only(WindowInsetsSides.Start))
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(start = 20.dp, end = 12.dp, top = 52.dp, bottom = 14.dp),
+                    contentAlignment = Alignment.BottomStart,
+                ) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) { artistInfo() }
+                }
+                Box(Modifier.windowInsetsPadding(sideInsets.only(WindowInsetsSides.Start)).statusBarsPadding().padding(10.dp)) {
+                    OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 40.dp, iconSize = 20.dp)
+                }
+            }
+        }
+        LazyColumn(
+            Modifier.weight(1f).fillMaxHeight()
+                .then(if (landscape) Modifier.windowInsetsPadding(sideInsets.only(WindowInsetsSides.End)) else Modifier),
+            state = listState,
+            contentPadding = PaddingValues(
+                top = if (landscape) WindowInsets.statusBars.asPaddingValues().calculateTopPadding() else 0.dp,
+                bottom = 32.dp + LocalOverlayMiniInset.current,
+            ),
+        ) {
+            if (!landscape) item(key = "head") {
+                Box(Modifier.fillMaxWidth().clipToBounds()) {
+                    Box(Modifier.fillMaxWidth().height(260.dp).parallaxHeader(listState)) {
+                        UrlImage(artist?.coverUrl ?: artist?.avatarUrl, Modifier.fillMaxWidth().height(260.dp).background(colors.surfaceContainerHighest), edge = 1_280)
+                        Box(Modifier.fillMaxWidth().height(260.dp).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .35f), Color.Transparent, colors.background))))
+                    }
+                    Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 176.dp)) {
+                        artistInfo()
                     }
                     Box(Modifier.statusBarsPadding().padding(10.dp)) {
                         OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 40.dp, iconSize = 20.dp)
@@ -689,6 +951,7 @@ internal fun NeteaseArtistScreen(
             }
             item(key = "bottom") { Spacer(Modifier.navigationBarsPadding()) }
         }
+        }
     }
 }
 
@@ -743,7 +1006,8 @@ internal fun SongWikiSection(
                             Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = ink.copy(alpha = .9f))
                         }
                     }
-                    wikiSections(current).filterNot { isContributors(it.title) }.forEach { section ->
+                    val wikiContext = LocalContext.current
+                    wikiSections(current).filterNot { isContributors(it.title) }.map(::splitWikiSection).forEach { section ->
                         Spacer(Modifier.height(12.dp))
                         if (section.title.isNotBlank()) {
                             Text(section.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
@@ -772,10 +1036,142 @@ internal fun SongWikiSection(
                                     }
                                 }
                             }
-                        } else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            section.entries.forEach { entry ->
+                        } else if (section.title.contains("相似")) {
+                            val wikiLinks = LocalNeteaseLinks.current
+                            val rowScope = rememberCoroutineScope()
+                            val similarExpanded = remember(track.id) { mutableStateMapOf<String, Boolean>() }
+                            val expanded = similarExpanded[section.title] == true
+                            val head = section.entries.take(3)
+                            val rest = section.entries.drop(3)
+                            val entryRow: @Composable (com.olbyine.music.data.NeteaseWikiEntry) -> Unit = { entry ->
+                                val (label, value) = wikiLabelValue(entry)
                                 Row(
-                                    Modifier.clip(RoundedCornerShape(12.dp)).background(ink.copy(alpha = .08f)).padding(horizontal = 10.dp, vertical = 7.dp),
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(ink.copy(alpha = .07f))
+                                        .then(
+                                            if (wikiLinks != null) {
+                                                Modifier.clickable { wikiOpenEntry(entry, client, wikiLinks, rowScope) { msg -> android.widget.Toast.makeText(wikiContext, msg, android.widget.Toast.LENGTH_SHORT).show() } }
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    val similarSongId = (entry.target as? com.olbyine.music.data.NeteaseTarget.Song)?.id
+                                    var fetchedCover by remember(entry.title, similarSongId) { mutableStateOf<String?>(null) }
+                                    LaunchedEffect(similarSongId, entry.imageUrl) {
+                                        if (entry.imageUrl == null && similarSongId != null) {
+                                            fetchedCover = runCatching { client.songDetails(listOf(similarSongId)).firstOrNull()?.coverUrl }.getOrNull()
+                                        }
+                                    }
+                                    val cover = entry.imageUrl ?: fetchedCover
+                                    val thumb = cover?.let { if (it.contains("?")) "$it&param=200y200" else "$it?param=200y200" }
+                                    if (thumb != null) {
+                                        UrlImage(thumb, Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)))
+                                    } else {
+                                        Box(Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)).background(ink.copy(alpha = .08f)))
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            entry.title.ifBlank { value },
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = ink.copy(alpha = .95f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val subtitle = if (label != null) value else entry.text
+                                        if (subtitle.isNotBlank()) {
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = ink.copy(alpha = .6f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                head.forEach { entryRow(it) }
+                                AnimatedVisibility(
+                                    visible = expanded,
+                                    enter = expandVertically(animationSpec = tween(260)) + fadeIn(animationSpec = tween(180)),
+                                    exit = shrinkVertically(animationSpec = tween(220)) + fadeOut(animationSpec = tween(120)),
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        rest.forEach { entryRow(it) }
+                                    }
+                                }
+                                if (section.entries.size > 3) {
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(ink.copy(alpha = .05f))
+                                            .clickable { similarExpanded[section.title] = !expanded }
+                                            .padding(vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        Text(
+                                            if (expanded) "收起" else "展开全部 " + section.entries.size + " 首",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = ink.copy(alpha = .72f),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            val reviewEntries = section.entries.filter { it.title.contains("乐评") || it.title.contains("歌评") }
+                            reviewEntries.forEach { entry ->
+                                val author = entry.title.substringAfter("乐评来自 ", "").trim()
+                                Column(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                        .background(ink.copy(alpha = .07f))
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("乐评", style = MaterialTheme.typography.labelLarge, color = ink.copy(alpha = .55f))
+                                        if (author.isNotBlank()) {
+                                            Spacer(Modifier.weight(1f))
+                                            Text(
+                                                author,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = ink.copy(alpha = .45f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    val body = entry.text.ifBlank { entry.title }
+                                    if (body.isNotBlank()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(body, style = MaterialTheme.typography.bodyMedium, color = ink.copy(alpha = .9f))
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            section.entries.filterNot { it.title.contains("乐评") || it.title.contains("歌评") }.forEach { entry ->
+                                val wikiLinks = LocalNeteaseLinks.current
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(ink.copy(alpha = .08f))
+                                        .then(
+                                            if (wikiLinks != null) {
+                                                val entryScope = rememberCoroutineScope()
+                                                Modifier.clickable { wikiOpenEntry(entry, client, wikiLinks, entryScope) { msg -> android.widget.Toast.makeText(wikiContext, msg, android.widget.Toast.LENGTH_SHORT).show() } }
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     if (entry.imageUrl != null) {
@@ -791,6 +1187,7 @@ internal fun SongWikiSection(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -886,6 +1283,58 @@ private fun wikiSections(state: SongWikiState): List<com.olbyine.music.data.Nete
     return merged
 }
 
+private fun wikiOpenEntry(
+    entry: com.olbyine.music.data.NeteaseWikiEntry,
+    client: com.olbyine.music.data.NeteaseClient,
+    links: (com.olbyine.music.data.NeteaseTarget) -> Unit,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onMissing: (String) -> Unit,
+) {
+    val direct = entry.target
+    if (direct != null) {
+        links(direct)
+        return
+    }
+    val title = entry.title.trim().ifBlank { entry.text.trim() }
+    if (title.isBlank()) return
+    val artist = entry.text.trim().takeIf { it.isNotBlank() && it != title && !it.contains("相似") }
+    val query = listOfNotNull(title, artist).joinToString(" ").trim().take(60)
+    scope.launch {
+        val songs = runCatching { client.search(query, 1) }.getOrNull()?.songs.orEmpty()
+        val match = songs.firstOrNull { song ->
+            val nameHit = song.title.contains(title, ignoreCase = true) || title.contains(song.title, ignoreCase = true)
+            val artistHit = artist == null || song.artist.contains(artist, ignoreCase = true) || artist.contains(song.artist, ignoreCase = true)
+            nameHit && artistHit
+        } ?: songs.firstOrNull { song ->
+            song.title.contains(title, ignoreCase = true) || title.contains(song.title, ignoreCase = true)
+        }
+        val target = match?.let { com.olbyine.music.data.NeteaseTarget.Song(it.id) }
+        if (target != null) {
+            links(target)
+        } else {
+            onMissing(title)
+        }
+    }
+}
+
+private fun splitWikiEntry(entry: com.olbyine.music.data.NeteaseWikiEntry): List<com.olbyine.music.data.NeteaseWikiEntry> {
+    val source = entry.title.trim().ifBlank { entry.text.trim() }
+    if (source.isEmpty()) return listOf(entry)
+    val parts = source.split("、", "；", ";", "|", "｜", " / ").map { it.trim() }.filter { it.isNotEmpty() }
+    if (parts.size <= 1) return listOf(entry)
+    return parts.map { part ->
+        entry.copy(
+            title = part,
+            text = entry.text.trim().takeIf { it.isNotEmpty() && it != source }.orEmpty(),
+        )
+    }
+}
+
+private fun splitWikiSection(section: com.olbyine.music.data.NeteaseWikiSection): com.olbyine.music.data.NeteaseWikiSection {
+    if (!section.title.contains("相似") && !section.title.contains("歌曲")) return section
+    return section.copy(entries = section.entries.flatMap { if (it.target != null) listOf(it) else splitWikiEntry(it) })
+}
+
 @Composable
 private fun WikiChip(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean, onClick: () -> Unit) {
     val ink = MaterialTheme.colorScheme.onBackground
@@ -901,12 +1350,13 @@ private fun WikiChip(text: String, icon: androidx.compose.ui.graphics.vector.Ima
 
 private val WikiKinds = listOf(3 to "歌曲", 1 to "歌手", 2 to "专辑", 5 to "逐字歌词", 6 to "歌词翻译", 4 to "MV", 101 to "补充专辑", 103 to "补充 MV")
 
-private fun wikiStatus(status: Int): Pair<String, Color> = when (status) {
+/** 审核状态：降了饱和度的语义色，深色底用浅一档、浅色底用深一档（原来是 iOS 高饱和蓝/橙/绿/红，跟封面抢眼）。 */
+private fun wikiStatus(status: Int, dark: Boolean): Pair<String, Color> = when (status) {
     0 -> "待审核" to Color(0xFF8E8E93)
-    1 -> "审核中" to Color(0xFF0A84FF)
-    4 -> "部分通过" to Color(0xFFFF9F0A)
-    5 -> "已通过" to Color(0xFF30D158)
-    -5 -> "未采纳" to Color(0xFFFF453A)
+    1 -> "审核中" to if (dark) Color(0xFF8AB0E6) else Color(0xFF2F5E9E)
+    4 -> "部分通过" to if (dark) Color(0xFFDDB36A) else Color(0xFF946200)
+    5 -> "已通过" to if (dark) Color(0xFF7CC79C) else Color(0xFF237A4B)
+    -5 -> "未采纳" to if (dark) Color(0xFFE59393) else Color(0xFFAD3D3D)
     else -> "状态 $status" to Color(0xFF8E8E93)
 }
 
@@ -1010,7 +1460,7 @@ private fun MyWikiHistory(client: NeteaseClient, onDismiss: () -> Unit, onSongTa
                 }
             }
             itemsIndexed(rows, key = { index, it -> "$kind:$index:${it.time}" }) { _, row ->
-                val (label, tint) = wikiStatus(row.status)
+                val (label, tint) = wikiStatus(row.status, colors.background.luminance() < .5f)
                 Row(itemMotion().fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(row.name.ifBlank { "（未命名）" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1086,7 +1536,7 @@ internal fun ShareSongSheet(
     }
     val link = if (scId != null) scLink else songId?.let(client::songLink)
     val card by produceState<android.graphics.Bitmap?>(null, track.id, link, lyricLine) {
-        value = withContext(Dispatchers.IO) { runCatching { ShareCard.render(context, track, lyricLine, link) }.getOrNull() }
+        value = withContext(Dispatchers.IO) { runCatching { ShareCard.render(context, track, listOfNotNull(lyricLine), link) }.getOrNull() }
     }
     var mode by remember { mutableStateOf(ShareMode.CARD) }
     var picked by remember { mutableStateOf(false) }
@@ -1196,449 +1646,9 @@ internal fun ShareSongSheet(
                         }
                     }, icon = Icons.AutoMirrored.Rounded.Send, enabled = selected.isNotEmpty() && !busy, modifier = Modifier.fillMaxWidth())
                 }
-                ShareMode.FEED -> {
-                    OlbyineTextField(note, { if (it.length <= 140) note = it }, "说点什么（最多 140 字）", minLines = 3)
-                    Spacer(Modifier.height(10.dp))
-                    PillButton(if (busy) "发布中…" else "分享到我的动态", {
-                        val id = songId ?: return@PillButton
-                        busy = true
-                        scope.launch {
-                            try {
-                                client.shareSongToFeed(id, note.trim())
-                                onMessage("已分享到网易云动态")
-                                onDismiss()
-                            } catch (failure: Throwable) {
-                                if (failure is CancellationException) throw failure
-                                onMessage(failure.message ?: "分享失败")
-                            }
-                            busy = false
-                        }
-                    }, icon = Icons.Rounded.Share, enabled = !busy, modifier = Modifier.fillMaxWidth())
-                }
+                ShareMode.FEED -> songId?.let { id -> EventComposer(client, null, songLocked = true, currentSongId = null, editing = null, onMessage = onMessage, onDone = onDismiss, initialSongId = id) }
             }
             Spacer(Modifier.navigationBarsPadding().height(16.dp))
         }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun ListenTogetherSheet(
-    state: MainViewModel.ListenTogetherUiState,
-    client: NeteaseClient,
-    currentSongId: Long?,
-    onCreate: () -> Unit,
-    onJoin: (String) -> Unit,
-    onLeave: () -> Unit,
-    onLogin: () -> Unit,
-    onMessage: (String) -> Unit,
-    onDismiss: () -> Unit,
-    onDismissSummary: () -> Unit = {},
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var historyOpen by remember { mutableStateOf(false) }
-    var link by remember { mutableStateOf("") }
-    var inviting by remember { mutableStateOf(false) }
-    var syncRaw by remember { mutableStateOf<String?>(null) }
-    var clock by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(15_000)
-            clock = System.currentTimeMillis()
-        }
-    }
-    val selected = remember { mutableStateListOf<Long>() }
-    val colors = MaterialTheme.colorScheme
-    val me = client.account.value?.userId
-    GlassBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                StyledIcon(Icons.Rounded.Groups, null, tint = NcmRed)
-                Spacer(Modifier.width(8.dp))
-                Text("网易云一起听", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            }
-            Text(
-                "和好友同步收听网易云上的歌。双方切歌、暂停、拖动进度都会同步给对方；本地歌曲不会同步。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(14.dp))
-            val room = state.room
-            when {
-                !client.signedIn -> PillButton("登录网易云", onLogin, icon = Icons.Rounded.Person)
-                room == null -> {
-                    PillButton(if (state.busy) "请稍候…" else "创建房间并邀请好友", onCreate, icon = Icons.Rounded.Groups, enabled = !state.busy, modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(16.dp))
-                    Overline("收到邀请？")
-                    Spacer(Modifier.height(6.dp))
-                    OlbyineTextField(link, { link = it }, "粘贴一起听邀请链接")
-                    Spacer(Modifier.height(8.dp))
-                    PillButton("加入房间", { onJoin(link) }, style = PillStyle.TONAL, enabled = link.isNotBlank() && !state.busy)
-                    Text("私信里收到的一起听邀请卡片，点一下也能直接加入。", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                }
-                else -> {
-                    val others = room.users.filter { it.userId != me }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                        val mine = room.users.firstOrNull { it.userId == me }
-                        RoomAvatar(mine?.avatarUrl ?: client.account.value?.avatarUrl, if (room.host) "我（房主）" else "我")
-                        Text(if (others.isEmpty()) "  ···  " else "  ♪  ", style = MaterialTheme.typography.titleLarge, color = NcmRed)
-                        if (others.isEmpty()) {
-                            RoomAvatar(null, "等待加入")
-                        } else {
-                            others.forEach { user -> RoomAvatar(user.avatarUrl, user.nickname) }
-                        }
-                    }
-                    val since = state.startedAt.takeIf { it > 0L }
-                    if (since != null) {
-                        val minutes = ((clock - since) / 60_000L).coerceAtLeast(0L)
-                        Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.Center) {
-                            Text(
-                                if (minutes <= 0L) "一起听了 不到 1 分钟" else "一起听了 ${togetherSpan(minutes)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    if (room.host) {
-                        val invite = client.listenInviteLink(room, currentSongId)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PillButton("邀请好友", { inviting = !inviting }, icon = Icons.AutoMirrored.Rounded.Send, height = 40.dp)
-                            PillButton("复制邀请链接", {
-                                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("一起听", invite))
-                                onMessage("已复制邀请链接")
-                            }, icon = Icons.Rounded.ContentCopy, style = PillStyle.TONAL, height = 40.dp)
-                        }
-                        RevealIn(inviting) {
-                            Spacer(Modifier.height(10.dp))
-                            FriendPicker(client, selected)
-                            PillButton("发送邀请", {
-                                scope.launch {
-                                    val ids = selected.toList()
-                                    val sent = runCatching {
-                                        if (currentSongId != null) client.shareSongToFriends(currentSongId, ids, "来和我一起听这首歌吧 $invite")
-                                        else ids.forEach { client.sendMessage(it, "来和我一起听歌吧 $invite") }
-                                    }
-                                    onMessage(if (sent.isSuccess) "已邀请 ${ids.size} 位好友" else sent.exceptionOrNull()?.message ?: "邀请发送失败")
-                                    inviting = false
-                                    selected.clear()
-                                }
-                            }, icon = Icons.AutoMirrored.Rounded.Send, enabled = selected.isNotEmpty(), modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-                        }
-                        if (currentSongId == null) {
-                            Text("当前播放的不是网易云歌曲，房间里暂时没有内容。", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                        }
-                    } else {
-                        Text("已和对方同步，双方都能切歌和暂停。", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    }
-                    others.firstOrNull()?.let { partner ->
-                        Spacer(Modifier.height(16.dp))
-                        Overline("和 ${partner.nickname} 聊天")
-                        Spacer(Modifier.height(6.dp))
-                        RoomChat(client, partner)
-                    }
-                    Text(
-                        "同步诊断",
-                        Modifier.padding(top = 12.dp).clip(CircleShape).clickable {
-                            val im = com.olbyine.music.data.ListenTogetherIm
-                            val chat = im.diagnostics() + "\n房间 chatRoomId：${room.chatRoomId ?: "无"}"
-                            syncRaw = chat + "\n\n" + (client.lastListenSyncRaw ?: "还没有拉到房间状态")
-                        }.padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    PillButton(if (room.host) "结束房间" else "退出房间", onLeave, style = PillStyle.OUTLINED, modifier = Modifier.fillMaxWidth())
-                }
-            }
-            syncRaw?.let { raw ->
-                OlbyineDialog(
-                    onDismissRequest = { syncRaw = null },
-                    title = "一起听同步诊断",
-                    confirmButton = { GlassTextButton(onClick = { syncRaw = null }) { Text("关闭") } },
-                    dismissButton = {
-                        GlassTextButton(onClick = { copyRoomText(context, raw) }) {
-                            Text("复制")
-                        }
-                    },
-                ) {
-                    Text(raw, style = MaterialTheme.typography.labelSmall, modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()))
-                }
-            }
-            state.message?.let { Text(it, Modifier.padding(top = 10.dp), color = colors.error, style = MaterialTheme.typography.bodySmall) }
-            Spacer(Modifier.navigationBarsPadding().height(16.dp))
-        }
-    }
-
-    state.summary?.let { summary ->
-        OlbyineDialog(
-            onDismissRequest = onDismissSummary,
-            title = if (summary.selfLeft) "你已退出一起听" else "对方已退出一起听",
-            confirmButton = { GlassTextButton(onClick = onDismissSummary) { Text("完成") } },
-            dismissButton = {
-                GlassTextButton(onClick = { historyOpen = !historyOpen }) {
-                    Text(if (historyOpen) "收起记录" else "查看聊天记录")
-                }
-            },
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SummaryStat("本次一起听了", "${summary.songs}", "首", Modifier.weight(1f))
-                    SummaryStat("本次陪伴彼此", togetherSpan(summary.minutes), "", Modifier.weight(1f))
-                }
-                RevealIn(historyOpen) {
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        "聊天记录",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 6.dp),
-                    )
-                    Column(
-                        Modifier.fillMaxWidth().heightIn(max = 240.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(colors.onSurface.copy(alpha = .04f))
-                            .verticalScroll(rememberScrollState())
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (summary.messages.isEmpty()) {
-                            Text("这次没有聊天记录", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                        }
-                        summary.messages.forEach { chat ->
-                            Column(
-                                Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (chat.mine) colors.primary.copy(alpha = .10f) else colors.surfaceContainerHighest.copy(alpha = .6f))
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        chat.nick.ifBlank { if (chat.mine) "我" else "对方" },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.onSurface,
-                                    )
-                                    Text(
-                                        " · " + togetherClock(chat.time),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                }
-                                Spacer(Modifier.height(2.dp))
-                                Text(chat.text, style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SummaryStat(label: String, value: String, unit: String, modifier: Modifier = Modifier) {
-    val colors = MaterialTheme.colorScheme
-    Column(
-        modifier.clip(RoundedCornerShape(16.dp)).background(colors.onSurface.copy(alpha = .05f)).padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-        Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            if (unit.isNotBlank()) {
-                Text(unit, Modifier.padding(start = 2.dp, bottom = 3.dp), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-            }
-        }
-    }
-}
-@Composable
-private fun RoomAvatar(url: String?, name: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(76.dp)) {
-        UrlImage(url, Modifier.size(56.dp).clip(CircleShape).border(2.dp, NcmRed.copy(alpha = .6f), CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
-            StyledIcon(Icons.Rounded.Person, null, Modifier.padding(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(name, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun RoomChat(client: NeteaseClient, partner: NeteaseFriend) {
-    val realtime by com.olbyine.music.data.ListenTogetherIm.connected.collectAsState()
-    if (realtime) RoomChatRealtime() else RoomChatDirect(client, partner)
-}
-
-private fun togetherSpan(minutes: Long): String {
-    val safe = minutes.coerceAtLeast(0L)
-    val hours = safe / 60L
-    val rest = safe % 60L
-    return when {
-        hours > 0L && rest > 0L -> "${hours} 小时 ${rest} 分钟"
-        hours > 0L -> "${hours} 小时"
-        rest > 0L -> "${rest} 分钟"
-        else -> "不到 1 分钟"
-    }
-}
-
-private fun togetherClock(time: Long): String {
-    val calendar = java.util.Calendar.getInstance().apply { timeInMillis = time }
-    return "%02d:%02d".format(calendar.get(java.util.Calendar.HOUR_OF_DAY), calendar.get(java.util.Calendar.MINUTE))
-}
-
-private fun copyRoomText(context: android.content.Context, text: String) {
-    runCatching {
-        val manager = context.applicationContext.getSystemService(android.content.ClipboardManager::class.java)
-        manager?.setPrimaryClip(android.content.ClipData.newPlainText("一起听消息", text))
-    }
-    android.widget.Toast.makeText(context, "已复制", android.widget.Toast.LENGTH_SHORT).show()
-}
-
-@Composable
-private fun RoomChatRealtime() {
-    val messages by com.olbyine.music.data.ListenTogetherIm.messages.collectAsState()
-    var draft by rememberSaveable { mutableStateOf("") }
-    val listState = rememberLazyListState()
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
-    }
-    val colors = MaterialTheme.colorScheme
-    val context = LocalContext.current
-    var menuFor by remember { mutableStateOf<String?>(null) }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.onSurface.copy(alpha = .05f)).padding(10.dp)) {
-        Text(
-            "一起听房间消息",
-            Modifier.padding(start = 4.dp, bottom = 6.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.onSurfaceVariant,
-        )
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp), state = listState, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (messages.isEmpty()) item { Text("打个招呼吧", Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
-            itemsIndexed(messages, key = { index, it -> "$index:${it.time}" }) { index, message ->
-                val itemKey = "$index:${message.time}"
-                Box(Modifier.fillMaxWidth(), contentAlignment = if (message.mine) Alignment.CenterEnd else Alignment.CenterStart) {
-                    Column(horizontalAlignment = if (message.mine) Alignment.End else Alignment.Start) {
-                        if (!message.mine && message.nick.isNotBlank()) {
-                            Text(message.nick, Modifier.padding(start = 6.dp, bottom = 2.dp), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                        }
-                        Text(
-                            message.text,
-                            Modifier.widthIn(max = 260.dp).clip(RoundedCornerShape(14.dp))
-                                .background(if (message.mine) colors.primary else colors.onSurface.copy(alpha = .08f))
-                                .combinedClickable(onClick = {}, onLongClick = { menuFor = itemKey })
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            color = if (message.mine) colors.onPrimary else colors.onSurface,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        OlbyineDropdownMenu(expanded = menuFor == itemKey, onDismissRequest = { menuFor = null }) {
-                            GlassMenuItem("复制", { menuFor = null; copyRoomText(context, message.text) }, icon = Icons.Rounded.ContentCopy)
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { OlbyineTextField(draft, { draft = it }, "说点什么…") }
-            Spacer(Modifier.width(8.dp))
-            OlbyineIconButton(Icons.AutoMirrored.Rounded.Send, "发送", {
-                val text = draft.trim()
-                if (text.isNotEmpty()) {
-                    com.olbyine.music.data.ListenTogetherIm.send(text)
-                    draft = ""
-                }
-            }, size = 44.dp, container = colors.primary, tint = colors.onPrimary, enabled = draft.isNotBlank())
-        }
-    }
-}
-
-@Composable
-private fun RoomChatDirect(client: NeteaseClient, partner: NeteaseFriend) {
-
-    val messages = remember(partner.userId) { mutableStateListOf<NeteaseMessage>() }
-    var draft by remember(partner.userId) { mutableStateOf("") }
-    var menuFor by remember(partner.userId) { mutableStateOf<String?>(null) }
-    val context = LocalContext.current
-    var sending by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
-    LaunchedEffect(partner.userId) {
-        while (true) {
-            runCatching { client.messageHistory(partner.userId) }.getOrNull()?.takeLast(30)?.let { fresh ->
-                if (fresh.size != messages.size || fresh.lastOrNull()?.time != messages.lastOrNull()?.time) {
-                    messages.clear()
-                    messages += fresh
-                    if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
-                }
-            }
-            delay(4_000)
-        }
-    }
-    val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.onSurface.copy(alpha = .05f)).padding(10.dp)) {
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp), state = listState, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (messages.isEmpty()) item { Text("打个招呼吧", Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
-            itemsIndexed(messages, key = { index, it -> "$index:${it.time}" }) { index, message ->
-                val itemKey = "$index:${message.time}"
-                val shown = message.text.ifBlank { message.card?.let { "[${it.label}] ${it.title}" }.orEmpty() }
-                Box(Modifier.fillMaxWidth(), contentAlignment = if (message.fromMe) Alignment.CenterEnd else Alignment.CenterStart) {
-                    Text(
-                        shown,
-                        Modifier.widthIn(max = 260.dp).clip(RoundedCornerShape(14.dp))
-                            .background(if (message.fromMe) colors.primary else colors.onSurface.copy(alpha = .08f))
-                            .combinedClickable(onClick = {}, onLongClick = { menuFor = itemKey })
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        color = if (message.fromMe) colors.onPrimary else colors.onSurface,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    OlbyineDropdownMenu(expanded = menuFor == itemKey, onDismissRequest = { menuFor = null }) {
-                        GlassMenuItem("复制", { menuFor = null; copyRoomText(context, shown) }, icon = Icons.Rounded.ContentCopy)
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { OlbyineTextField(draft, { draft = it }, "说点什么…") }
-            Spacer(Modifier.width(8.dp))
-            OlbyineIconButton(Icons.AutoMirrored.Rounded.Send, "发送", {
-                val text = draft.trim()
-                if (text.isNotEmpty() && !sending) {
-                    sending = true
-                    scope.launch {
-                        runCatching { client.sendMessage(partner.userId, text) }.onSuccess {
-                            messages += NeteaseMessage(true, text, System.currentTimeMillis())
-                            draft = ""
-                            listState.animateScrollToItem(messages.lastIndex)
-                        }
-                        sending = false
-                    }
-                }
-            }, size = 44.dp, container = colors.primary, tint = colors.onPrimary, enabled = draft.isNotBlank() && !sending)
-        }
-    }
-}
-
-@Composable
-internal fun ListenTogetherBar(room: com.olbyine.music.data.NeteaseListenRoom, me: Long?, onClick: () -> Unit) {
-    val others = room.users.filter { it.userId != me }
-    Row(
-        Modifier.clip(CircleShape).background(Color.White.copy(alpha = .14f)).clickable(onClick = onClick).padding(start = 6.dp, end = 14.dp, top = 5.dp, bottom = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box {
-            room.users.take(3).forEachIndexed { index, user ->
-                UrlImage(user.avatarUrl, Modifier.padding(start = (index * 16).dp).size(24.dp).clip(CircleShape).border(1.5.dp, Color.White.copy(alpha = .8f), CircleShape).background(Color.White.copy(alpha = .2f)))
-            }
-        }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            if (others.isEmpty()) "一起听 · 等待好友加入" else "正在和 ${others.joinToString("、") { it.nickname }} 一起听",
-            style = MaterialTheme.typography.labelMedium,
-            color = Color.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }

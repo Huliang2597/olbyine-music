@@ -26,6 +26,8 @@ class BackupRepository(private val context: Context) {
         .followRedirects(true)
         .build()
 
+    private val webdav by lazy { WebDavRepository(context) }
+
     fun exportJson(): String = buildJson()
 
     suspend fun upload(server: WebDavServer, password: String, fileName: String = FILE_NAME): String = withContext(Dispatchers.IO) {
@@ -95,6 +97,21 @@ class BackupRepository(private val context: Context) {
             }
             editor.apply()
         }
+        root.optJSONArray("webdavAccounts")?.let { rows ->
+            for (index in 0 until rows.length()) {
+                val row = rows.optJSONObject(index) ?: continue
+                val url = row.optString("baseUrl").takeIf(String::isNotBlank) ?: continue
+                webdav.save(
+                    WebDavServer(
+                        id = row.optString("id"),
+                        name = row.optString("name"),
+                        baseUrl = url,
+                        username = row.optString("username"),
+                    ),
+                    row.optString("password").takeIf(String::isNotEmpty),
+                )
+            }
+        }
         BackupSummary(root.optLong("createdAt"), entries, keys)
     }.getOrElse { error(it.message ?: "备份文件格式不对") }
 
@@ -150,12 +167,24 @@ class BackupRepository(private val context: Context) {
             }
             if (values.length() > 0) stores.put(name, values)
         }
+        val accounts = JSONArray()
+        webdav.servers.value.forEach { server ->
+            accounts.put(
+                JSONObject()
+                    .put("id", server.id)
+                    .put("name", server.name)
+                    .put("baseUrl", server.baseUrl)
+                    .put("username", server.username)
+                    .put("password", webdav.passwordOf(server.id).orEmpty()),
+            )
+        }
         return JSONObject()
             .put("version", VERSION)
             .put("app", "Olbyine")
             .put("createdAt", System.currentTimeMillis())
             .put("entries", total)
             .put("stores", stores)
+            .put("webdavAccounts", accounts)
             .toString(2)
     }
 
@@ -176,6 +205,7 @@ class BackupRepository(private val context: Context) {
             "webdav",
             "download_records",
             "motion_artwork",
+            "lx_playlists",
         )
     }
 }

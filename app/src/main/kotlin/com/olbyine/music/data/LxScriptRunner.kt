@@ -179,6 +179,8 @@ class LxScriptRunner(private val context: Context) {
             }
             builder.method(method, body ?: if (method == "GET") null else "".toRequestBody(JSON_MEDIA))
             val call = client.newCall(builder.build())
+            val timeoutMs = options.optLong("timeout", 0L)
+            if (timeoutMs > 0L) runCatching { call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS) }
             httpCalls[id.toString()] = call
             call.enqueue(object : okhttp3.Callback {
                 override fun onFailure(call: okhttp3.Call, error: java.io.IOException) {

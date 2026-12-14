@@ -498,7 +498,8 @@ class OnlineMetadataRepository(private val context: Context, private val apple: 
         )
     }
 
-    fun saveArtist(info: ArtistInfo) {
+    fun saveArtist(info: ArtistInfo) = synchronized(imageLock) {
+        pruneImages("artist", info.name, info.imagePath)
         writeJson(
             fileFor("artist", info.name),
             JSONObject()
@@ -510,7 +511,8 @@ class OnlineMetadataRepository(private val context: Context, private val apple: 
         )
     }
 
-    fun saveAlbum(info: AlbumInfo) {
+    fun saveAlbum(info: AlbumInfo) = synchronized(imageLock) {
+        pruneImages("album", "${info.artist}\u0000${info.title}", info.coverPath)
         writeJson(
             fileFor("album", "${info.artist}\u0000${info.title}"),
             JSONObject()
@@ -525,9 +527,16 @@ class OnlineMetadataRepository(private val context: Context, private val apple: 
         )
     }
 
+    private val imageLock = Any()
+
+    // 旧图在资料真正写进去时才删（只留写进去的那张）：两处同时下图时，不会出现记下的路径已经被另一处删掉
+    private fun pruneImages(kind: String, key: String, keep: String?) {
+        if (keep == null) return
+        imageDir.listFiles { file -> file.name.startsWith("$kind-${hash(key)}-") && file.absolutePath != keep }?.forEach(File::delete)
+    }
+
     fun saveImage(kind: String, key: String, bytes: ByteArray): String {
         require(bytes.size in 1..MAX_IMAGE_BYTES) { "图片无效或过大" }
-        imageDir.listFiles { file -> file.name.startsWith("$kind-${hash(key)}-") }?.forEach(File::delete)
         val file = File(imageDir, "$kind-${hash(key)}-${System.currentTimeMillis()}.jpg")
         file.writeBytes(bytes)
         return file.absolutePath

@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -38,22 +39,37 @@ internal data class MotionPresentation(
     val cover: String?,
     val background: String?,
     val playing: Boolean,
+    /** 竖版动态封面（3:4），全屏封面模式下优先使用，完整显示不裁切。 */
+    val tall: String? = null,
 )
 
 internal val LocalMotionArtwork = compositionLocalOf<MotionPresentation?> { null }
 
 @OptIn(UnstableApi::class)
 @Composable
-internal fun MotionVideo(url: String, playing: Boolean, modifier: Modifier = Modifier) {
+internal fun MotionVideo(
+    url: String,
+    playing: Boolean,
+    modifier: Modifier = Modifier,
+    blurRadius: androidx.compose.ui.unit.Dp = 0.dp,
+    /** 视频真实宽高比（宽 / 高），拿到视频尺寸后回调，用于按比例完整显示。 */
+    onVideoAspect: ((Float) -> Unit)? = null,
+    /** 只作模糊背景用时选低清晰度的一档，省流量和解码 */
+    lowQuality: Boolean = false,
+    onReady: (Boolean) -> Unit = {},
+) {
     if (LocalReduceMotion.current) return
     val context = LocalContext.current
+    val blurPx = with(androidx.compose.ui.platform.LocalDensity.current) { blurRadius.toPx() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val player = remember { createMotionPlayer(context) }
+    val player = remember { createMotionPlayer(context, lowQuality) }
     var ready by remember(url) { mutableStateOf(false) }
     var resumed by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     val alpha by animateFloatAsState(if (ready) 1f else 0f, tween(700), label = "motion-fade")
     val viewRef = remember { arrayOfNulls<CropTextureView>(1) }
+    val latestAspect = androidx.compose.runtime.rememberUpdatedState(onVideoAspect)
 
+    LaunchedEffect(ready) { onReady(ready) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
@@ -62,6 +78,9 @@ internal fun MotionVideo(url: String, playing: Boolean, modifier: Modifier = Mod
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 viewRef[0]?.setVideoSize(videoSize.width, videoSize.height)
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    latestAspect.value?.invoke(videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height)
+                }
             }
         }
         player.addListener(listener)
@@ -96,9 +115,11 @@ internal fun MotionVideo(url: String, playing: Boolean, modifier: Modifier = Mod
         factory = { viewContext ->
             CropTextureView(viewContext).also { view ->
                 viewRef[0] = view
+                view.setBackgroundBlur(blurPx)
                 player.setVideoTextureView(view)
             }
         },
+        update = { view -> view.setBackgroundBlur(blurPx) },
         onRelease = { view ->
             player.clearVideoTextureView(view)
             if (viewRef[0] === view) viewRef[0] = null
@@ -108,12 +129,22 @@ internal fun MotionVideo(url: String, playing: Boolean, modifier: Modifier = Mod
 }
 
 @OptIn(UnstableApi::class)
-private fun createMotionPlayer(context: Context): ExoPlayer {
+private fun createMotionPlayer(context: Context, lowQuality: Boolean = false): ExoPlayer {
     val selector = DefaultTrackSelector(context).apply {
         setParameters(
             buildUponParameters()
-                .setMaxVideoSize(1440, 1920)
-                .setMaxVideoBitrate(10_000_000)
+                // 动态封面是几秒的循环短片，而且会缓存：直接选上限内最清晰的一档（方形 1080p、竖版 1080×1440），
+                // 不走自适应，否则开头带宽估计偏低会一直停在 360～486p
+                .apply {
+                    if (lowQuality) {
+                        setMaxVideoSize(500, 700)
+                        setMaxVideoBitrate(1_000_000)
+                    } else {
+                        setMaxVideoSize(1440, 1920)
+                        setMaxVideoBitrate(8_000_000)
+                    }
+                }
+                .setForceHighestSupportedBitrate(true)
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true),
         )
     }
@@ -130,6 +161,7 @@ private fun createMotionPlayer(context: Context): ExoPlayer {
 private class CropTextureView(context: Context) : TextureView(context) {
     private var videoWidth = 0
     private var videoHeight = 0
+    private var blurPx = 0f
     private val cropMatrix = Matrix()
 
     init {
@@ -140,6 +172,18 @@ private class CropTextureView(context: Context) : TextureView(context) {
             override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
             override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
         }
+    }
+
+    fun setBackgroundBlur(radius: Float) {
+        if (blurPx == radius) return
+        blurPx = radius
+        if (android.os.Build.VERSION.SDK_INT < 31) return
+        val effect = if (radius > 0f) {
+            android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.CLAMP)
+        } else {
+            null
+        }
+        setRenderEffect(effect)
     }
 
     fun setVideoSize(width: Int, height: Int) {

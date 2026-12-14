@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -87,13 +88,18 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -103,8 +109,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -118,6 +126,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -128,6 +137,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -155,6 +165,15 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -194,6 +213,7 @@ internal fun PlayerPage(
     onInfo: () -> Unit,
     onFavorite: () -> Unit,
     onComposer: (String?) -> Unit = {},
+    onCoverLongPress: ((CoverPreviewSource) -> Unit)? = null,
     onPlayMode: (PlayMode) -> Unit,
     onSpeed: (Float) -> Unit,
     onSearchLyrics: (LyricsSearchSource) -> Unit,
@@ -211,18 +231,120 @@ internal fun PlayerPage(
     onAddToPlaylist: () -> Unit = {},
     onGoToAlbum: () -> Unit = {},
     onShareLyric: () -> Unit = {},
+    onSleepTimer: () -> Unit = {},
     onRemoveFromLibrary: () -> Unit = {},
     onShareSong: () -> Unit = {},
-    onListenTogether: (() -> Unit)? = null,
     topExtra: (@Composable () -> Unit)? = null,
 ) {
     val track = state.currentTrack
     var queueVisible by remember { mutableStateOf(false) }
     val openQueue = LocalQueuePanel.current
     val openModeMenu = rememberPlayModeMenu(state.playback.playMode(), onPlayMode)
+    val onQueue: () -> Unit = { openQueue?.invoke() ?: run { queueVisible = true } }
+    val playerMenu: @Composable (Track) -> Unit = { track ->
+        PlayerMenu(
+            enabled = listening == null,
+            hasLyrics = track.hasLyrics,
+            onSearchLyrics = onSearchLyrics,
+            onImportLyrics = onImportLyrics,
+            speed = if (listening == null) state.playback.playbackSpeed else null,
+            onSpeed = onSpeed,
+            showLyricTools = listening == null,
+            quickActions = { close ->
+                val songId = track.id.removePrefix("ncm:").toLongOrNull()?.takeIf { track.id.startsWith("ncm:") }
+                val scId = track.id.removePrefix("sc:").toLongOrNull()?.takeIf { track.id.startsWith("sc:") }
+                val openComments = LocalNeteaseComments.current
+                val openScComments = LocalScComments.current
+                MenuQuickAction(Icons.Rounded.Lyrics, "歌词") { close(); onLyrics() }
+                if (listening == null) {
+                    MenuQuickAction(Icons.AutoMirrored.Rounded.PlaylistAdd, "加入歌单") { close(); onAddToPlaylist() }
+                    MenuQuickAction(Icons.Rounded.Share, "分享") { close(); onShareSong() }
+                    when {
+                        songId != null && openComments != null ->
+                            MenuQuickAction(Icons.Rounded.ChatBubbleOutline, "评论") { close(); openComments(songId, track.title) }
+                        scId != null && openScComments != null ->
+                            MenuQuickAction(Icons.Rounded.ChatBubbleOutline, "评论") { close(); openScComments(scId, track.title) }
+                        else -> MenuQuickAction(Icons.Rounded.Person, "信息") { close(); onInfo() }
+                    }
+                } else {
+                    MenuQuickAction(Icons.Rounded.Person, "信息") { close(); onInfo() }
+                }
+            },
+        ) { close ->
+            if (listening == null) {
+                val together = LocalListenTogether.current
+                if (together != null && com.olbyine.music.data.ListenTogetherProtocol.isNeteaseStream(track.id, track.uri)) {
+                    GlassMenuItem("一起听", { close(); together.showPanel("setup") }, icon = Icons.Rounded.Headphones)
+                }
+                LocalTvLink.current?.let { tvLink ->
+                    val linked by tvLink.state.collectAsStateWithLifecycle()
+                    GlassMenuItem(if (linked.connected != null) "电视投放中" else "投到电视", { close(); tvLink.showPanel(true) },
+                        icon = if (linked.connected != null) Icons.Rounded.CastConnected else Icons.Rounded.Cast, selected = linked.connected != null)
+                }
+                GlassMenuItem("歌手与专辑", { close(); onInfo() }, icon = Icons.Rounded.Person)
+                GlassMenuItem("前往专辑", { close(); onGoToAlbum() }, icon = Icons.Rounded.Album, enabled = !track.id.startsWith("sc:"))
+                                                GlassMenuItem("定时关闭", { close(); onSleepTimer() }, icon = Icons.Rounded.Bedtime)
+                val watchMv = LocalWatchMv.current
+                if (watchMv != null && track.id.startsWith("ncm:")) {
+                    GlassMenuItem("观看 MV", { close(); watchMv(track) }, icon = Icons.Rounded.OndemandVideo)
+                }
+                val downloadTrack = LocalDownloadTrack.current
+                if (downloadTrack != null && track.id.startsWith("ncm:")) {
+                    GlassMenuItem("下载", { close(); downloadTrack(track) }, icon = Icons.Rounded.FileDownload)
+                }
+                GlassMenuItem("匹配封面与信息", { close(); onMatchMetadata() }, icon = Icons.Rounded.Image)
+                if (!track.isOnline) {
+                    GlassMenuItem("从音乐库移除", { close(); onRemoveFromLibrary() }, icon = Icons.Rounded.DeleteOutline)
+                }
+            } else {
+                GlassMenuItem("打开${listening.appName ?: "播放器"}", { close(); onOpenExternalApp() },
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew)
+            }
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { shared.pageCoordinates = it }) {
         val shortLandscape = maxWidth > maxHeight && maxHeight < 500.dp
-        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        val fullCover = state.settings.fullScreenCover && maxHeight > maxWidth &&
+            (listening == null || listening.access)
+        val customPlayer = state.settings.playerDesignId.takeIf { it.isNotBlank() && track != null && listening == null }
+        if (customPlayer != null && CustomPlayerPage(customPlayer, paused = !pageActive)) {
+            // 自定义播放页：右上角留一个菜单入口，队列和歌词等功能仍可用
+            // 设计画布自己画封面：展开 / 收起时飞行的封面只留在迷你条上淡出，不再按普通播放页的位置放大盖住歌名
+            androidx.compose.runtime.DisposableEffect(Unit) {
+                shared.fullCornerPx = 0f
+                onDispose { shared.fullCornerPx = null }
+            }
+            Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)) {
+                IconButton(onClick = onLyrics) { Icon(Icons.Rounded.Lyrics, "歌词", tint = Color.White.copy(alpha = .85f)) }
+                IconButton(onClick = onQueue) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "队列", tint = Color.White.copy(alpha = .85f)) }
+                if (track != null) playerMenu(track)
+            }
+        } else if (fullCover && track != null) {
+            FullCoverPlayerBody(
+                state = state,
+                track = track,
+                lyrics = lyrics,
+                listening = listening,
+                shared = shared,
+                pageActive = pageActive,
+                topExtra = topExtra,
+                onTogglePlay = onTogglePlay,
+                onPrevious = onPrevious,
+                onNext = onNext,
+                onSeek = onSeek,
+                onLyrics = onLyrics,
+                onFavorite = onFavorite,
+                onComposer = onComposer,
+                onModeButton = openModeMenu,
+                onRevealInLibrary = onRevealInLibrary,
+                onQueue = onQueue,
+                onListening = onListening,
+                onOpenExternalApp = onOpenExternalApp,
+                onTransition = onTransition,
+                menu = { playerMenu(track) },
+                onCoverLongPress = onCoverLongPress,
+            )
+        } else Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             if (shortLandscape) Spacer(Modifier.height(6.dp)) else PlayerTopBar(
                 eyebrow = when {
                     listening != null -> "正在监听" + (listening.appName?.let { " · $it" } ?: "")
@@ -231,6 +353,7 @@ internal fun PlayerPage(
                 },
                 title = track?.album?.takeIf(String::isNotBlank) ?: if (track != null && listening == null) "本地音乐" else "",
             )
+            ListenTogetherPlayerStrip()
             if (topExtra != null) {
                 Box(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp), contentAlignment = Alignment.Center) { topExtra() }
             }
@@ -277,65 +400,12 @@ internal fun PlayerPage(
                     onModeButton = openModeMenu,
                     onOpenLibrary = onOpenLibrary,
                     onRevealInLibrary = onRevealInLibrary,
-                    onQueue = { openQueue?.invoke() ?: run { queueVisible = true } },
+                    onQueue = onQueue,
                     onListening = onListening,
                     onOpenExternalApp = onOpenExternalApp,
                     onTransition = onTransition,
-                    menu = {
-                        PlayerMenu(
-                            enabled = listening == null,
-                            hasLyrics = track.hasLyrics,
-                            onSearchLyrics = onSearchLyrics,
-                            onImportLyrics = onImportLyrics,
-                            speed = if (listening == null) state.playback.playbackSpeed else null,
-                            onSpeed = onSpeed,
-                            showLyricTools = listening == null,
-                            quickActions = { close ->
-                                val songId = track.id.removePrefix("ncm:").toLongOrNull()?.takeIf { track.id.startsWith("ncm:") }
-                                val scId = track.id.removePrefix("sc:").toLongOrNull()?.takeIf { track.id.startsWith("sc:") }
-                                val openComments = LocalNeteaseComments.current
-                                val openScComments = LocalScComments.current
-                                MenuQuickAction(Icons.Rounded.Lyrics, "歌词") { close(); onLyrics() }
-                                if (listening == null) {
-                                    MenuQuickAction(Icons.AutoMirrored.Rounded.PlaylistAdd, "加入歌单") { close(); onAddToPlaylist() }
-                                    MenuQuickAction(Icons.Rounded.Share, "分享") { close(); onShareSong() }
-                                    when {
-                                        songId != null && openComments != null ->
-                                            MenuQuickAction(Icons.Rounded.ChatBubbleOutline, "评论") { close(); openComments(songId, track.title) }
-                                        scId != null && openScComments != null ->
-                                            MenuQuickAction(Icons.Rounded.ChatBubbleOutline, "评论") { close(); openScComments(scId, track.title) }
-                                        else -> MenuQuickAction(Icons.Rounded.Person, "信息") { close(); onInfo() }
-                                    }
-                                } else {
-                                    MenuQuickAction(Icons.Rounded.Person, "信息") { close(); onInfo() }
-                                }
-                            },
-                        ) { close ->
-                            if (listening == null) {
-                                GlassMenuItem("歌手与专辑", { close(); onInfo() }, icon = Icons.Rounded.Person)
-                                GlassMenuItem("前往专辑", { close(); onGoToAlbum() }, icon = Icons.Rounded.Album, enabled = !track.id.startsWith("sc:"))
-                                GlassMenuItem("分享歌词", { close(); onShareLyric() }, icon = Icons.Rounded.FormatQuote)
-                                val watchMv = LocalWatchMv.current
-                                if (watchMv != null && track.id.startsWith("ncm:")) {
-                                    GlassMenuItem("观看 MV", { close(); watchMv(track) }, icon = Icons.Rounded.OndemandVideo)
-                                }
-                                if (onListenTogether != null) {
-                                    GlassMenuItem("网易云一起听", { close(); onListenTogether() }, icon = Icons.Rounded.Headphones)
-                                }
-                                val downloadTrack = LocalDownloadTrack.current
-                                if (downloadTrack != null && track.id.startsWith("ncm:")) {
-                                    GlassMenuItem("下载", { close(); downloadTrack(track) }, icon = Icons.Rounded.FileDownload)
-                                }
-                                GlassMenuItem("匹配封面与信息", { close(); onMatchMetadata() }, icon = Icons.Rounded.Image)
-                                if (!track.isOnline) {
-                                    GlassMenuItem("从音乐库移除", { close(); onRemoveFromLibrary() }, icon = Icons.Rounded.DeleteOutline)
-                                }
-                            } else {
-                                GlassMenuItem("打开${listening.appName ?: "播放器"}", { close(); onOpenExternalApp() },
-                                    icon = Icons.AutoMirrored.Rounded.OpenInNew)
-                            }
-                        }
-                    },
+                    menu = { playerMenu(track) },
+                    onCoverLongPress = onCoverLongPress,
                 )
             }
         }
@@ -375,15 +445,17 @@ private fun PlayerBody(
     onOpenExternalApp: () -> Unit,
     onTransition: (com.olbyine.music.data.TransitionMode) -> Unit,
     menu: @Composable () -> Unit,
+    onCoverLongPress: ((CoverPreviewSource) -> Unit)? = null,
 ) {
     val showPreview = state.settings.showLyricPreview && !LocalAppLayout.current.splitPlayer
     val glass = state.settings.playerGlassButtons && LocalStyleSpec.current.style != com.olbyine.music.data.UiStyle.MATERIAL
     androidx.compose.runtime.CompositionLocalProvider(LocalPlayerPageActive provides pageActive) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        if (maxWidth > maxHeight && maxHeight < 460.dp) {
+        if (!LocalAppLayout.current.splitPlayer && maxWidth > maxHeight && maxHeight < 460.dp) {
             LandscapePlayerBody(
                 state, track, listening, maxHeight, shared, glass, onTogglePlay, onPrevious, onNext, onSeek, onLyrics,
                 onFavorite, onComposer, onModeButton, onOpenLibrary, onRevealInLibrary, onQueue, onListening, onOpenExternalApp, onTransition, menu,
+                onCoverLongPress,
             )
             return@BoxWithConstraints
         }
@@ -401,10 +473,11 @@ private fun PlayerBody(
                 shared = shared,
                 onTap = onLyrics,
                 direction = rememberSkipDirection(state.playback.currentIndex, state.playback.mediaItemCount),
+                onLongPress = onCoverLongPress,
             )
             Spacer(Modifier.weight(1f))
             Spacer(Modifier.height(18.dp))
-            TrackTitleRow(track, if (listening == null) onFavorite else null, if (listening == null) onComposer else null)
+            TrackTitleRow(track, if (listening == null) onFavorite else null, if (listening == null) onComposer else null, state.lxFavorites)
             Spacer(Modifier.height(14.dp))
             SeekBar(
                 playback = state.playback,
@@ -528,69 +601,146 @@ private fun LandscapePlayerBody(
     onOpenExternalApp: () -> Unit,
     onTransition: (com.olbyine.music.data.TransitionMode) -> Unit,
     menu: @Composable () -> Unit,
+    onCoverLongPress: ((CoverPreviewSource) -> Unit)? = null,
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val cover = minOf(height - 20.dp, maxWidth * .40f).coerceIn(96.dp, 380.dp)
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = 28.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.weight(.95f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                PlayerArtwork(track = track, size = cover, playing = state.playback.isPlaying, shared = shared, onTap = onLyrics, direction = rememberSkipDirection(state.playback.currentIndex, state.playback.mediaItemCount))
+    // 手机横屏：左边一张撑满高度的封面，右边一列信息与控件垂直居中。
+    // 避开摄像头挖孔和侧边导航栏；播放键组始终居中，隐藏的按钮不再留空位。
+    val roomy = height > 330.dp
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(
+                WindowInsets.displayCutout.union(WindowInsets.navigationBars)
+                    .only(androidx.compose.foundation.layout.WindowInsetsSides.Horizontal),
+            )
+            .padding(horizontal = 20.dp),
+    ) {
+        val cover = minOf(maxHeight - 28.dp, maxWidth * .42f).coerceIn(96.dp, 420.dp)
+        val gap = if (maxWidth > 720.dp) 40.dp else 28.dp
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(cover + 8.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                PlayerArtwork(
+                    track = track,
+                    size = cover,
+                    playing = state.playback.isPlaying,
+                    shared = shared,
+                    onTap = onLyrics,
+                    direction = rememberSkipDirection(state.playback.currentIndex, state.playback.mediaItemCount),
+                    onLongPress = onCoverLongPress,
+                )
             }
-            Spacer(Modifier.width(28.dp))
-            Column(
-                Modifier.weight(1.05f).widthIn(max = 480.dp).fillMaxHeight(),
-                verticalArrangement = Arrangement.Center,
-            ) {
-                if (height > 300.dp) {
-                    Overline(
-                        when {
-                            listening != null -> "正在监听" + (listening.appName?.let { " · $it" } ?: "")
-                            else -> track.album.takeIf(String::isNotBlank) ?: "正在播放"
-                        },
-                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = .62f),
+            Spacer(Modifier.width(gap))
+            Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                Column(
+                    Modifier.widthIn(max = 520.dp).fillMaxWidth(),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    if (roomy) {
+                        Overline(
+                            when {
+                                listening != null -> "正在监听" + (listening.appName?.let { " · $it" } ?: "")
+                                else -> track.album.takeIf(String::isNotBlank) ?: "正在播放"
+                            },
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = .62f),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    TrackTitleRow(track, if (listening == null) onFavorite else null, if (listening == null) onComposer else null, state.lxFavorites)
+                    Spacer(Modifier.height(if (roomy) 12.dp else 6.dp))
+                    SeekBar(playback = state.playback, fallbackDuration = track.durationMs, onSeek = onSeek) {
+                        PlaybackBadges(state, track, listening)
+                    }
+                    LandscapeTransport(
+                        playback = state.playback,
+                        glass = glass,
+                        onToggle = onTogglePlay,
+                        onPrevious = onPrevious,
+                        onNext = onNext,
+                        onModeButton = onModeButton,
+                        modeEnabled = listening == null,
+                        playSize = if (roomy) 60.dp else 52.dp,
+                        onRevealInLibrary = onRevealInLibrary,
+                        folderEnabled = listening == null,
                     )
-                    Spacer(Modifier.height(4.dp))
+                    UtilityRow(
+                        listening = listening != null,
+                        queueSize = state.queue.size,
+                        onQueue = onQueue,
+                        onListening = onListening,
+                        onOpenExternalApp = onOpenExternalApp,
+                        transition = state.settings.transitionMode,
+                        transitionBlocked = state.settings.usbDirectDriver,
+                        onTransition = onTransition,
+                        menu = menu,
+                        showSource = showsSourceSwitch(state, listening != null),
+                    )
                 }
-                TrackTitleRow(track, if (listening == null) onFavorite else null, if (listening == null) onComposer else null)
-                Spacer(Modifier.height(if (height > 300.dp) 14.dp else 6.dp))
-                SeekBar(playback = state.playback, fallbackDuration = track.durationMs, onSeek = onSeek) {
-                    PlaybackBadges(state, track, listening)
+            }
+        }
+    }
+}
+
+/** 横屏播控：上一首/播放/下一首固定居中，播放模式和文件夹贴两侧；被隐藏的按钮直接不画，不占位。 */
+@Composable
+private fun LandscapeTransport(
+    playback: PlaybackState,
+    glass: Boolean,
+    onToggle: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onModeButton: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit,
+    modeEnabled: Boolean,
+    playSize: Dp,
+    onRevealInLibrary: () -> Unit,
+    folderEnabled: Boolean,
+) {
+    val ink = MaterialTheme.colorScheme.onBackground
+    val kind = LocalStyleSpec.current.transport
+    val togetherState = LocalListenTogether.current?.state?.collectAsStateWithLifecycle()?.value
+    val roomLocked = togetherState?.room != null
+    val showPrev = !roomLocked && playerButton(com.olbyine.music.data.PlayerButtons.PREVIOUS)
+    val showPlay = playerButton(com.olbyine.music.data.PlayerButtons.PLAY)
+    val showNext = !roomLocked && playerButton(com.olbyine.music.data.PlayerButtons.NEXT)
+    val showMode = modeEnabled && playerButton(com.olbyine.music.data.PlayerButtons.MODE)
+    val showFolder = playerButton(com.olbyine.music.data.PlayerButtons.FOLDER)
+    Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+        if (showMode) {
+            Box(Modifier.align(Alignment.CenterStart)) { ModeButton(playback.playMode(), glass, onModeButton) }
+        }
+        if (glass && kind == TransportKind.GLYPHS && showPrev && showPlay && showNext) {
+            TransportCapsule(playback, onToggle, onPrevious, onNext, height = playSize * .92f)
+        } else {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(playSize * .28f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (showPrev) {
+                    GlyphButton(Icons.Rounded.FastRewind, "上一首", onPrevious, size = playSize * .82f, iconSize = playSize * .52f, tint = ink)
                 }
-                TransportControls(
-                    playback = state.playback,
-                    glass = glass,
-                    onToggle = onTogglePlay,
-                    onPrevious = onPrevious,
-                    onNext = onNext,
-                    onModeButton = onModeButton,
-                    modeEnabled = listening == null,
-                    playSize = if (height > 300.dp) 62.dp else 54.dp,
-                    trailing = {
-                        HeldSlot(playerButton(com.olbyine.music.data.PlayerButtons.FOLDER)) {
-                            SideGlyph(
-                                Icons.Rounded.FolderOpen,
-                                "在文件夹中显示",
-                                onRevealInLibrary,
-                                glass,
-                                enabled = listening == null,
-                            )
+                if (showPlay) {
+                    if (kind == TransportKind.GLYPHS) {
+                        GlyphButton(
+                            icon = null,
+                            description = if (playback.isPlaying) "暂停" else "播放",
+                            onClick = onToggle,
+                            size = playSize,
+                            iconSize = playSize * .66f,
+                            tint = ink,
+                        ) {
+                            PlayPauseGlyph(playback, playSize * .7f, ink)
                         }
-                    },
-                )
-                UtilityRow(
-                    listening = listening != null,
-                    queueSize = state.queue.size,
-                    onQueue = onQueue,
-                    onListening = onListening,
-                    onOpenExternalApp = onOpenExternalApp,
-                    transition = state.settings.transitionMode,
-                    transitionBlocked = state.settings.usbDirectDriver,
-                    onTransition = onTransition,
-                    menu = menu,
-                    showSource = showsSourceSwitch(state, listening != null),
-                )
+                    } else {
+                        SolidPlayButton(kind, playback, onToggle, playSize)
+                    }
+                }
+                if (showNext) {
+                    GlyphButton(Icons.Rounded.FastForward, "下一首", onNext, size = playSize * .82f, iconSize = playSize * .52f, tint = ink)
+                }
+            }
+        }
+        if (showFolder) {
+            Box(Modifier.align(Alignment.CenterEnd)) {
+                SideGlyph(Icons.Rounded.FolderOpen, "在文件夹中显示", onRevealInLibrary, glass, enabled = folderEnabled)
             }
         }
     }
@@ -1017,6 +1167,7 @@ private fun PlayerArtwork(
     shared: SharedArtworkState,
     onTap: () -> Unit,
     direction: Int = 1,
+    onLongPress: ((CoverPreviewSource) -> Unit)? = null,
 ) {
     val reduce = LocalReduceMotion.current
     val scaleState = animateFloatAsState(
@@ -1028,7 +1179,18 @@ private fun PlayerArtwork(
     val shadowAlpha by animateFloatAsState(if (playing) .55f else .25f, tween(400), label = "cover-shadow")
     val glow = MaterialTheme.colorScheme.primary
     val currentTap by rememberUpdatedState(onTap)
+    val currentLongPress by rememberUpdatedState(onLongPress)
+    val previewCoordinates = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+    val previewView = androidx.compose.ui.platform.LocalView.current
     val tilt = rememberTiltGlare(playerFx(com.olbyine.music.data.PlayerFx.COVER_TILT))
+    Box(
+        Modifier.size(size).onGloballyPositioned { coordinates ->
+            val page = shared.pageCoordinates
+            if (page != null && page.isAttached && coordinates.isAttached) {
+                shared.bounds = page.localBoundingBoxOf(coordinates, clipBounds = false)
+            }
+        },
+    ) {
     AnimatedContent(
         targetState = track,
         contentKey = { it.coverPath ?: it.id },
@@ -1048,12 +1210,6 @@ private fun PlayerArtwork(
         val motion = LocalMotionArtwork.current
         Box(
             Modifier
-                .onGloballyPositioned { coordinates ->
-                    val page = shared.pageCoordinates
-                    if (page != null && page.isAttached && coordinates.isAttached) {
-                        shared.bounds = page.localBoundingBoxOf(coordinates, clipBounds = false)
-                    }
-                }
                 .size(size)
                 .graphicsLayer {
                     val s = scaleState.value
@@ -1070,22 +1226,38 @@ private fun PlayerArtwork(
                 )
                 .clip(RoundedCornerShape(OlbyineTokens.Corner.artwork))
                 .tiltOverlay(tilt)
-                .pointerInput(shown.id) {
-                    detectTapGestures(onTap = { currentTap() })
+                .onGloballyPositioned { previewCoordinates[0] = it }
+                .pointerInput(shown.id, onLongPress != null) {
+                    detectTapGestures(
+                        onTap = { currentTap() },
+                        onLongPress = currentLongPress?.let { action ->
+                            {
+                                previewCoordinates[0]?.coverPreviewOrigin(previewView)?.let { initial ->
+                                    action(CoverPreviewSource(initial) { previewCoordinates[0]?.coverPreviewOrigin(previewView) })
+                                }
+                            }
+                        },
+                    )
                 },
         ) {
-            TrackArtwork(shown, Modifier.fillMaxSize(), corner = 0.dp, decodeEdge = LARGE_COVER_EDGE)
             val cover = motion?.cover
+            var motionPainted by remember(cover) { mutableStateOf(false) }
+            if (cover == null || !motionPainted) {
+                TrackArtwork(shown, Modifier.fillMaxSize(), corner = 0.dp, decodeEdge = LARGE_COVER_EDGE)
+            }
             if (cover != null) {
-                MotionVideo(cover, playing = motion.playing, modifier = Modifier.fillMaxSize())
+                MotionVideo(cover, playing = motion.playing, modifier = Modifier.fillMaxSize()) { painted ->
+                    motionPainted = painted
+                }
             }
         }
+    }
     }
 }
 
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-private fun TrackTitleRow(track: Track, onFavorite: (() -> Unit)?, onComposer: ((String?) -> Unit)? = null) {
+private fun TrackTitleRow(track: Track, onFavorite: (() -> Unit)?, onComposer: ((String?) -> Unit)? = null, lxFavorites: Set<Long> = emptySet()) {
     var composerPick by remember(track.id) { mutableStateOf<List<String>?>(null) }
     var composerPickTitle by remember(track.id) { mutableStateOf("选择作曲人") }
     var copyMenu by remember(track.id) { mutableStateOf(false) }
@@ -1108,7 +1280,7 @@ private fun TrackTitleRow(track: Track, onFavorite: (() -> Unit)?, onComposer: (
                     onClick = {},
                     onLongClick = { copyMenu = true },
                 ),
-                textModifier = Modifier.unlessReducedMotion { basicMarquee(iterations = 2, initialDelayMillis = 1_800) },
+                textModifier = Modifier.unlessReducedMotion { basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1_800) },
             )
             Spacer(Modifier.height(2.dp))
             val artistName = track.artist
@@ -1153,7 +1325,7 @@ private fun TrackTitleRow(track: Track, onFavorite: (() -> Unit)?, onComposer: (
                         ),
                     ),
                 delayMs = 90L,
-                textModifier = Modifier.unlessReducedMotion { basicMarquee(iterations = 2, initialDelayMillis = 1_800) },
+                textModifier = Modifier.unlessReducedMotion { basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1_800) },
             )
         }
         if (onFavorite != null) {
@@ -1182,9 +1354,16 @@ private fun TrackTitleRow(track: Track, onFavorite: (() -> Unit)?, onComposer: (
                     val likedAtLoad = remember(track.id, base) { track.favorite }
                     val count = base?.let { it + (if (track.favorite) 1 else 0) - (if (likedAtLoad) 1 else 0) }?.coerceAtLeast(0)
                     val tint = MaterialTheme.colorScheme.onBackground
+                    val neteaseLike = LocalNeteaseLike.current
+                    val neteaseLiked = track.neteaseSongId?.let { neteaseLike?.isLiked(it) } == true
+                    val lxFavFlow = LocalLxFavorites.current
+                    val lxFavLive = if (lxFavFlow != null) lxFavFlow.collectAsState().value else lxFavorites
+                    val lxFavSet = lxFavLive
+                    val lxFavoriteId = com.olbyine.music.data.LxTrackRouting.favoriteId(track.id, track.uri)
+                    val lxFavorite = lxFavoriteId?.let { it in lxFavSet } == true
                     HeartWithMenu(
                         track = { track },
-                        liked = track.favorite,
+                        liked = if (lxFavoriteId != null) lxFavorite else track.favorite || neteaseLiked,
                         onToggle = onFavorite,
                         count = count,
                         likedColor = MaterialTheme.colorScheme.primary,
@@ -1199,80 +1378,13 @@ private fun TrackTitleRow(track: Track, onFavorite: (() -> Unit)?, onComposer: (
         }
     }
 
-    val picks = composerPick
-    if (picks != null) {
-        androidx.compose.runtime.LaunchedEffect(picks) {
-            runCatching { com.olbyine.music.data.ArtistAvatars.resolve?.invoke(picks) }
-        }
-    }
-    if (picks != null && onComposer != null) {
-        OlbyineDialog(
+    composerPick?.let { picks ->
+        if (onComposer != null) ArtistSelectionDialog(
+            artists = picks.map { null to it },
             onDismissRequest = { composerPick = null },
+            onSelect = { _, name -> onComposer(name) },
             title = composerPickTitle,
-            confirmButton = {},
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { composerPick = null }) {
-                    androidx.compose.material3.Text("取消")
-                }
-            },
-        ) {
-            Column(Modifier.fillMaxWidth().padding(top = 2.dp)) {
-                picks.forEach { name ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
-                            .clickable {
-                                composerPick = null
-                                onComposer(name)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val avatar = com.olbyine.music.data.ArtistAvatars.get(name)
-                        if (avatar != null) {
-                            UrlImage("$avatar?param=100y100", Modifier.size(38.dp).clip(CircleShape))
-                        } else {
-                            Box(
-                                Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = .14f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    name.trim().take(1).ifBlank { "音" },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                name,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                "点击进入主页",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .8f),
-                            )
-                        }
-                        Icon(
-                            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            null,
-                            Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .7f),
-                        )
-                    }
-                }
-            }
-        }
+        )
     }
 }
 
@@ -1302,6 +1414,8 @@ internal fun SeekBar(
     contentColor: Color = MaterialTheme.colorScheme.onBackground,
     centerContent: @Composable RowScope.() -> Unit = {},
 ) {
+    val togetherState = LocalListenTogether.current?.state?.collectAsStateWithLifecycle()?.value
+    val seekEnabled = togetherState?.room == null
     val duration = playback.durationMs.takeIf { it > 0L } ?: fallbackDuration.coerceAtLeast(0L)
     var dragFraction by remember(playback.currentMediaId) { mutableStateOf<Float?>(null) }
     val clock = rememberPlaybackClock(playback, enabled = dragFraction == null)
@@ -1320,6 +1434,9 @@ internal fun SeekBar(
     var stretch by remember { mutableFloatStateOf(0f) }
     var stretchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val scope = rememberCoroutineScope()
+    LaunchedEffect(seekEnabled) {
+        if (!seekEnabled) { dragFraction = null; stretchJob?.cancel(); stretch = 0f }
+    }
     val stretchLimit = with(LocalDensity.current) { 34.dp.toPx() }
     val springBack: () -> Unit = {
         val from = stretch
@@ -1352,19 +1469,22 @@ internal fun SeekBar(
                     progressBarRangeInfo = ProgressBarRangeInfo(
                         if (duration > 0L) (shownMs.toFloat() / duration).coerceIn(0f, 1f) else 0f, 0f..1f,
                     )
-                    setProgress { value ->
+                    if (seekEnabled) setProgress { value ->
                         currentSeek((value.coerceIn(0f, 1f) * currentDuration).roundToLong()); true
-                    }
+                    } else disabled()
                 }
-                .pointerInput(duration > 0L) {
-                    if (duration <= 0L) return@pointerInput
+                .dpadAdjust(duration > 0L && seekEnabled) { step ->
+                    currentSeek((shownMs + step * 10_000L).coerceIn(0L, currentDuration))
+                }
+                .pointerInput(duration > 0L, seekEnabled) {
+                    if (duration <= 0L || !seekEnabled) return@pointerInput
                     detectTapGestures { offset ->
                         haptics.click(com.olbyine.music.data.HapticArea.SEEK)
                         currentSeek(((offset.x / size.width).coerceIn(0f, 1f) * currentDuration).roundToLong())
                     }
                 }
-                .pointerInput(duration > 0L) {
-                    if (duration <= 0L) return@pointerInput
+                .pointerInput(duration > 0L, seekEnabled) {
+                    if (duration <= 0L || !seekEnabled) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
                             haptics.light(com.olbyine.music.data.HapticArea.SEEK)
@@ -1439,9 +1559,11 @@ internal fun TransportControls(
 ) {
     val ink = MaterialTheme.colorScheme.onBackground
     val kind = LocalStyleSpec.current.transport
-    val showPrev = playerButton(com.olbyine.music.data.PlayerButtons.PREVIOUS)
+    val togetherState = LocalListenTogether.current?.state?.collectAsStateWithLifecycle()?.value
+    val roomLocked = togetherState?.room != null
+    val showPrev = !roomLocked && playerButton(com.olbyine.music.data.PlayerButtons.PREVIOUS)
     val showPlay = playerButton(com.olbyine.music.data.PlayerButtons.PLAY)
-    val showNext = playerButton(com.olbyine.music.data.PlayerButtons.NEXT)
+    val showNext = !roomLocked && playerButton(com.olbyine.music.data.PlayerButtons.NEXT)
     val showMode = modeEnabled && playerButton(com.olbyine.music.data.PlayerButtons.MODE)
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -1494,15 +1616,17 @@ private fun SolidPlayButton(kind: TransportKind, playback: PlaybackState, onTogg
     val press = rememberPressProgress(interaction)
     val shape = if (kind == TransportKind.TONAL_SQUARE) RoundedCornerShape(size * .34f) else CircleShape
     val muted = remember(colors.primary) { mutedAccent(colors.primary) }
+    // 浅色底（浅色模式的全屏封面页）上白色圆钮看不清，换成深色圆钮白色图标
+    val lightPage = colors.background.luminance() > .5f
     val container = when (kind) {
         TransportKind.TONAL_SQUARE -> muted.first
         TransportKind.ACCENT_CIRCLE -> colors.primary
-        else -> Color.White
+        else -> if (lightPage) colors.onBackground else Color.White
     }
     val content = when (kind) {
         TransportKind.TONAL_SQUARE -> muted.second
         TransportKind.ACCENT_CIRCLE -> colors.onPrimary
-        else -> Color.Black
+        else -> if (lightPage) Color.White else Color.Black
     }
     val description = if (playback.isPlaying) "暂停" else "播放"
     Box(
@@ -1773,6 +1897,8 @@ private fun UtilityRow(
     menu: @Composable () -> Unit,
     showSource: Boolean = true,
 ) {
+    val togetherState = LocalListenTogether.current?.state?.collectAsStateWithLifecycle()?.value
+    val togetherRoom = togetherState?.room
     val ink = MaterialTheme.colorScheme.onBackground.copy(alpha = .72f)
     Row(
         Modifier.fillMaxWidth().padding(top = 2.dp),
@@ -1790,7 +1916,7 @@ private fun UtilityRow(
             GhostIconButton(Icons.AutoMirrored.Rounded.OpenInNew, "打开播放器", onOpenExternalApp, size = 46.dp, iconSize = 22.dp, tint = ink)
         } else {
             HeldSlot(playerButton(com.olbyine.music.data.PlayerButtons.QUEUE)) {
-                GhostIconButton(Icons.AutoMirrored.Rounded.QueueMusic, "播放队列，$queueSize 首", onQueue, size = 46.dp, iconSize = 24.dp, tint = ink, enabled = queueSize > 0)
+                GhostIconButton(Icons.AutoMirrored.Rounded.QueueMusic, if (togetherRoom != null) "一起听待播队列，${togetherRoom.playback?.waitSongCount ?: 0} 首" else "播放队列，$queueSize 首", onQueue, size = 46.dp, iconSize = 24.dp, tint = ink, enabled = togetherRoom != null || queueSize > 0)
             }
         }
     }
@@ -1951,5 +2077,369 @@ internal fun coverSecondaryInk(colors: List<Int>): androidx.compose.ui.graphics.
         androidx.compose.ui.graphics.Color(0f, 0f, 0f, 0.92f)
     } else {
         androidx.compose.ui.graphics.Color(1f, 1f, 1f, 0.96f)
+    }
+}
+
+/**
+ * 全屏封面播放页：封面铺满上半屏（延伸到状态栏下方），底部用 alpha 渐变融进播放页原有的流光背景，
+ * 标题、进度条、播放按钮和工具栏沿用播放器自己的组件，所以按钮风格、玻璃效果、特效开关都保持不变。
+ */
+@Composable
+private fun FullCoverPlayerBody(
+    state: MainUiState,
+    track: Track,
+    lyrics: LyricsDocument,
+    listening: ListeningInfo?,
+    shared: SharedArtworkState,
+    pageActive: Boolean,
+    topExtra: (@Composable () -> Unit)?,
+    onTogglePlay: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onLyrics: () -> Unit,
+    onFavorite: () -> Unit,
+    onComposer: (String?) -> Unit,
+    onModeButton: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit,
+    onRevealInLibrary: () -> Unit,
+    onQueue: () -> Unit,
+    onListening: (Boolean) -> Unit,
+    onOpenExternalApp: () -> Unit,
+    onTransition: (com.olbyine.music.data.TransitionMode) -> Unit,
+    menu: @Composable () -> Unit,
+    onCoverLongPress: ((CoverPreviewSource) -> Unit)? = null,
+) {
+    val showPreview = state.settings.showLyricPreview && !LocalAppLayout.current.splitPlayer
+    val glass = state.settings.playerGlassButtons && LocalStyleSpec.current.style != com.olbyine.music.data.UiStyle.MATERIAL
+    androidx.compose.runtime.DisposableEffect(shared) {
+        // 展开/收起动画里，封面从迷你条的圆角过渡到直角
+        shared.fullCornerPx = 0f
+        onDispose { shared.fullCornerPx = null }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalPlayerPageActive provides pageActive) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val sampled by androidx.compose.runtime.produceState<Int?>(cachedCoverBottomColor(track), track.coverPath, track.artworkUrl, track.id) {
+            value = runCatching { coverBottomColor(context, track) }.getOrNull()
+        }
+        val motion = LocalMotionArtwork.current
+        // 优先用竖版动态封面（完整显示），其次方形动态封面，最后静态封面
+        val video = motion?.tall ?: motion?.cover
+        val tallVideo = motion?.tall != null
+        // 深浅色模式都用同一套：封面底边取色压成的深色底（保留封面的色相，不是纯黑），白色文字
+        val sampledBase = sampled?.let { Color(fullCoverBaseColor(it)) } ?: Color(0xFF1A1820)
+        val base by animateColorAsState(sampledBase, tween(OlbyineTokens.Motion.routeMs + 200), label = "full-cover-base")
+        BoxWithConstraints(Modifier.fillMaxSize().background(base)) {
+            // 页面背景：同一张封面放大、重度模糊后压暗（像网易云那样），封面边缘渐隐后直接融进它，
+            // 没有纯色色块和硬边；Android 12 以下不支持模糊，只用纯色底
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                TrackArtwork(
+                    track,
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { scaleX = 1.35f; scaleY = 1.35f }
+                        .blur(80.dp, androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle),
+                    corner = 0.dp,
+                    decodeEdge = LARGE_COVER_EDGE,
+                )
+                Box(
+                    Modifier.fillMaxSize().background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            0f to base.copy(alpha = .50f),
+                            .55f to base.copy(alpha = .62f),
+                            1f to base.copy(alpha = .78f),
+                        ),
+                    ),
+                )
+            }
+            // 静态封面：铺满上方约 60%（比例不够时向两侧裁切），底部渐变成从封面底边取色的纯色底
+            // 动态封面：按视频比例铺满屏幕宽度、从屏幕最顶上（状态栏后面）开始，不缩小也不裁两边；
+            // 下缘从标题上方一段开始柔和地渐变到底色（先量出下方标题+控件的实际高度来算）
+            var videoAspect by remember(video) { mutableStateOf<Float?>(null) }
+            var controlsPx by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+            val controlsHeight = with(LocalDensity.current) { controlsPx.toDp() }
+            val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val aspect = videoAspect ?: if (tallVideo) .75f else 1f
+            // 标题区顶边（按实际量出的高度，单位 dp，不同分辨率、DPI 的屏幕自动适配）
+            val controlsTop = if (controlsPx > 0) maxHeight - navBottom - controlsHeight else maxHeight * .55f
+            val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            // 静态封面按原比例（正方形）铺满宽度、完整显示不裁切：底边尽量落在标题下方 72dp，
+            // 屏幕高时整体往下放（最多放到顶栏下方），上方露出的部分是底色，封面上缘柔和地融进去
+            val coverHeight = if (video != null) (maxWidth / aspect).coerceAtMost(maxHeight) else maxWidth
+            val coverTop = if (video != null) 0.dp else (controlsTop + 72.dp - coverHeight).coerceIn(0.dp, statusTop + 72.dp)
+            // 下缘渐隐（含渐进模糊）带的高度：按设置里的比例，平滑曲线渐隐，两头都没有起止线
+            val coverFade = coverHeight * state.settings.fullCoverBottomFade
+            FullBleedArtwork(
+                video = video,
+                bottomFade = coverFade,
+                top = coverTop,
+                topFade = state.settings.fullCoverTopFadeDp.dp,
+                onVideoAspect = { videoAspect = it },
+                videoPlaying = motion?.playing == true,
+                track = track,
+                height = coverHeight,
+                playing = state.playback.isPlaying,
+                shared = shared,
+                onTap = onLyrics,
+                direction = rememberSkipDirection(state.playback.currentIndex, state.playback.mediaItemCount),
+                onLongPress = onCoverLongPress,
+            )
+            Column(Modifier.fillMaxWidth().statusBarsPadding()) {
+                PlayerTopBar(
+                    eyebrow = when {
+                        listening != null -> "正在监听" + (listening.appName?.let { " · $it" } ?: "")
+                        else -> "正在播放"
+                    },
+                    title = track.album.takeIf(String::isNotBlank) ?: if (listening == null) "本地音乐" else "",
+                )
+                ListenTogetherPlayerStrip()
+                if (topExtra != null) {
+                    Box(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp), contentAlignment = Alignment.Center) { topExtra() }
+                }
+            }
+            Column(
+                Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(Modifier.weight(1f))
+                Column(
+                    Modifier.fillMaxWidth().onSizeChanged { controlsPx = it.height },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    TrackTitleRow(track, if (listening == null) onFavorite else null, if (listening == null) onComposer else null, state.lxFavorites)
+                    Spacer(Modifier.height(14.dp))
+                    SeekBar(
+                        playback = state.playback,
+                        fallbackDuration = track.durationMs,
+                        onSeek = onSeek,
+                    ) { PlaybackBadges(state, track, listening) }
+                    Spacer(Modifier.height(6.dp))
+                    TransportControls(
+                        playback = state.playback,
+                        glass = glass,
+                        onToggle = onTogglePlay,
+                        onPrevious = onPrevious,
+                        onNext = onNext,
+                        onModeButton = onModeButton,
+                        modeEnabled = listening == null,
+                        trailing = {
+                            HeldSlot(playerButton(com.olbyine.music.data.PlayerButtons.FOLDER)) {
+                                SideGlyph(Icons.Rounded.FolderOpen, "在文件夹中显示", onRevealInLibrary, glass, enabled = listening == null)
+                            }
+                        },
+                    )
+                    AnimatedVisibility(
+                        visible = showPreview,
+                        enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+                        exit = fadeOut(tween(130)) + shrinkVertically(tween(180)),
+                    ) {
+                        if (listening != null && lyrics.lines.isEmpty()) {
+                            Box(Modifier.fillMaxWidth().height(62.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    if (listening.searching) "正在匹配歌词…" else listening.message ?: "暂无歌词",
+                                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = .55f),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        } else {
+                            PlayerLyricPreview(
+                                document = lyrics,
+                                trackId = track.id,
+                                playback = state.playback,
+                                offsetMs = state.settings.lyricOffsetMs,
+                                active = pageActive,
+                                onOpen = onLyrics,
+                                showTranslation = state.settings.lyricTranslation,
+                            )
+                        }
+                    }
+                    UtilityRow(
+                        listening = listening != null,
+                        queueSize = state.queue.size,
+                        onQueue = onQueue,
+                        onListening = onListening,
+                        onOpenExternalApp = onOpenExternalApp,
+                        transition = state.settings.transitionMode,
+                        transitionBlocked = state.settings.usbDirectDriver,
+                        onTransition = onTransition,
+                        menu = menu,
+                        showSource = showsSourceSwitch(state, listening != null),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+            }
+        }
+    }
+}
+
+private val FULL_COVER_BLUR = 28.dp
+
+/** 封面边缘渐隐用的平滑曲线（smootherstep，位置 0..1 → 0..1）：起点和终点的变化率都是 0，看不出从哪开始、到哪结束。 */
+private val FULL_COVER_SMOOTH_CURVE = (0..10).map { i ->
+    val t = i / 10f
+    t to t * t * t * (t * (t * 6f - 15f) + 10f)
+}
+
+/** 渐进模糊的曲线，约为 t^1.6，比颜色稍早一点糊起来，让颜色盖上去时边缘已经是软的。 */
+private val FULL_COVER_BLUR_CURVE = listOf(0f to 0f, .2f to .08f, .4f to .23f, .6f to .44f, .8f to .7f, 1f to 1f)
+
+/** 封面底部渐变（以及渐进模糊）开始的位置，占封面高度的比例。 */
+private fun fullCoverFadeStart(fadePx: Float?, height: Float): Float =
+    fadePx?.let { (1f - it / height).coerceIn(.4f, .97f) } ?: .45f
+
+/** 铺满宽度的封面：上缘压暗保证顶栏可读，下缘渐隐到透明，播放时画面轻微推近（保留原播放器“呼吸”的感觉）。 */
+@Composable
+private fun FullBleedArtwork(
+    video: String?,
+    /** 底部渐隐（和渐进模糊）带的高度；null 时从封面 45% 处开始 */
+    bottomFade: Dp? = null,
+    /** 封面离屏幕顶端的距离；大于 0 时上缘也渐隐进底色 */
+    top: Dp = 0.dp,
+    /** 上缘渐隐的高度 */
+    topFade: Dp = 44.dp,
+    onVideoAspect: (Float) -> Unit,
+    videoPlaying: Boolean,
+    track: Track,
+    height: Dp,
+    playing: Boolean,
+    shared: SharedArtworkState,
+    onTap: () -> Unit,
+    direction: Int,
+    onLongPress: ((CoverPreviewSource) -> Unit)? = null,
+) {
+    val reduce = LocalReduceMotion.current
+    val fixedScale = remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    shared.scale = fixedScale
+    // 全屏封面不做播放时的推近缩放：推近会把封面边缘裁掉
+    val dim by animateFloatAsState(if (playing) 0f else .18f, tween(400), label = "full-cover-dim")
+    val currentTap by rememberUpdatedState(onTap)
+    val currentLongPress by rememberUpdatedState(onLongPress)
+    val previewCoordinates = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+    val previewView = androidx.compose.ui.platform.LocalView.current
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = top)
+            .height(height)
+            .onGloballyPositioned { coordinates ->
+                val page = shared.pageCoordinates
+                if (page != null && page.isAttached && coordinates.isAttached) {
+                    shared.bounds = page.localBoundingBoxOf(coordinates, clipBounds = false)
+                }
+            }
+            .graphicsLayer {
+                clip = true
+                compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+            }
+            .drawWithContent {
+                drawContent()
+                // 封面上下边缘用平滑曲线渐隐成透明，露出后面的模糊背景（没有模糊背景时就是底色）
+                val fadeStart = fullCoverFadeStart(bottomFade?.toPx(), size.height)
+                val fadeSpan = 1f - fadeStart
+                val topEdge = if (top > 0.dp) (topFade.toPx() / size.height).coerceAtMost(.35f) else 0f
+                val stops = buildList {
+                    if (topEdge > 0f) FULL_COVER_SMOOTH_CURVE.forEach { (t, a) -> add(topEdge * t to Color.Black.copy(alpha = a)) }
+                    else add(0f to Color.Black)
+                    FULL_COVER_SMOOTH_CURVE.forEach { (t, a) -> add(fadeStart + fadeSpan * t to Color.Black.copy(alpha = 1f - a)) }
+                }
+                drawRect(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(*stops.toTypedArray()),
+                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                )
+                if (top <= 0.dp) {
+                    // 贴顶时只加一层很淡的暗色，保证状态栏和顶栏文字看得清，不盖住画面
+                    drawRect(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = .22f),
+                            .12f to Color.Transparent,
+                        ),
+                    )
+                }
+            }
+            .onGloballyPositioned { previewCoordinates[0] = it }
+            .pointerInput(track.id, onLongPress != null) {
+                detectTapGestures(
+                    onTap = { currentTap() },
+                    onLongPress = currentLongPress?.let { action ->
+                        {
+                            // 屏幕上是裁切显示的方形封面：起点用“整张图”所在的方框（frame）加上可见区域（visible），
+                            // 预览一开始和屏幕上完全重合，再展开成完整方图；直角、无阴影，与全屏封面一致。
+                            // 屏幕上是动态视频时，静态图和画面对不上，改为原地淡入，避免闪一下。
+                            fun origin(): CoverPreviewOrigin? = if (video != null) null else
+                                previewCoordinates[0]?.coverPreviewOrigin(previewView)?.let { o ->
+                                    val side = maxOf(o.frame.width, o.frame.height)
+                                    val c = o.frame.center
+                                    CoverPreviewOrigin(
+                                        androidx.compose.ui.geometry.Rect(c.x - side / 2f, c.y - side / 2f, c.x + side / 2f, c.y + side / 2f),
+                                        o.visible,
+                                    )
+                                }
+                            action(CoverPreviewSource(origin(), corner = 0.dp, shadow = 0.dp) { origin() })
+                        }
+                    },
+                )
+            },
+    ) {
+        AnimatedContent(
+            targetState = track,
+            contentKey = { it.coverPath ?: it.id },
+            transitionSpec = {
+                if (reduce) fadeIn(tween(OlbyineTokens.Motion.routeMs)) togetherWith fadeOut(tween(160))
+                else (
+                    fadeIn(tween(OlbyineTokens.Motion.routeMs + 80)) +
+                        androidx.compose.animation.slideInHorizontally(tween(OlbyineTokens.Motion.routeMs + 60, easing = OlbyineTokens.Motion.easeOut)) { (it * .08f * direction).toInt() }
+                    ).togetherWith(fadeOut(tween(220)))
+            },
+            modifier = Modifier.fillMaxSize(),
+            label = "full-cover-artwork",
+        ) { shown ->
+            // 静态、动态封面都按原比例完整显示，不做推近缩放
+            Box(Modifier.fillMaxSize()) {
+                var motionPainted by remember(video) { mutableStateOf(false) }
+                if (video == null || !motionPainted) {
+                    TrackArtwork(shown, Modifier.fillMaxSize(), corner = 0.dp, decodeEdge = LARGE_COVER_EDGE)
+                }
+                if (video != null) {
+                    MotionVideo(video, playing = videoPlaying, modifier = Modifier.fillMaxSize(), onVideoAspect = onVideoAspect) { painted ->
+                        motionPainted = painted
+                    }
+                }
+                // 渐进模糊：叠一层模糊后的同一画面，用渐变遮罩只露出下缘标题区那一段，越往下越糊
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            val start = fullCoverFadeStart(bottomFade?.toPx(), size.height)
+                            drawRect(
+                                androidx.compose.ui.graphics.Brush.verticalGradient(
+                                    0f to Color.Transparent,
+                                    *FULL_COVER_BLUR_CURVE.map { (t, a) -> (start + (1f - start) * t) to Color.Black.copy(alpha = a) }.toTypedArray(),
+                                ),
+                                blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                            )
+                        },
+                ) {
+                    // 模糊的静态封面一直垫着，直到模糊视频自己出画面才撤掉，展开播放页时模糊不会晚出现；
+                    // 用和清晰封面同一尺寸的图，切歌时已经预先解码好，直接命中缓存
+                    var blurVideoPainted by remember(video) { mutableStateOf(false) }
+                    if (video == null || !blurVideoPainted) {
+                        TrackArtwork(
+                            shown,
+                            Modifier.fillMaxSize().blur(FULL_COVER_BLUR, androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle),
+                            corner = 0.dp,
+                            decodeEdge = LARGE_COVER_EDGE,
+                        )
+                    }
+                    if (video != null) {
+                        // 模糊层看不出细节，用低清晰度的一路，省流量和解码
+                        MotionVideo(video, playing = videoPlaying, modifier = Modifier.fillMaxSize(), blurRadius = FULL_COVER_BLUR, lowQuality = true) { painted ->
+                            blurVideoPainted = painted
+                        }
+                    }
+                }
+            }
+        }
+        if (dim > 0f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dim)))
     }
 }

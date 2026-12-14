@@ -12,8 +12,11 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import kotlinx.coroutines.awaitAll
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigInteger
@@ -42,9 +45,22 @@ data class NeteasePlaylistSummary(
     val playCount: Long = 0,
     val kind: NeteaseCollectionKind = NeteaseCollectionKind.PLAYLIST,
     val note: String = "",
+    val artists: List<Pair<Long, String>> = emptyList(),
 )
 
 enum class NeteaseCollectionKind { PLAYLIST, ALBUM, ARTIST, CHART, DAILY }
+
+data class NeteaseAlbumDetail(
+    val id: Long,
+    val name: String,
+    val artist: String,
+    val coverUrl: String?,
+    val publishTime: Long,
+    val company: String,
+    val kind: String,
+    val description: String,
+    val songs: List<NeteaseSong>,
+)
 
 data class NeteaseComment(
     val id: Long,
@@ -83,7 +99,10 @@ data class NeteaseProfile(
 
 data class NeteaseThread(val userId: Long, val nickname: String, val avatarUrl: String?, val lastMessage: String, val time: Long, val unread: Int)
 
-data class NeteaseMessage(val fromMe: Boolean, val text: String, val time: Long, val card: NeteaseCard? = null, val raw: String = "")
+data class NeteaseMessage(val fromMe: Boolean, val text: String, val time: Long, val card: NeteaseCard? = null, val raw: String = "", val picture: NeteasePicture? = null)
+
+/** 私信里的图片 / 表情包。ratio 为宽高比，未知时为 0。 */
+data class NeteasePicture(val url: String, val ratio: Float, val sticker: Boolean)
 
 sealed interface NeteaseTarget {
     data class Song(val id: Long) : NeteaseTarget
@@ -92,13 +111,43 @@ sealed interface NeteaseTarget {
     data class Artist(val id: Long, val name: String = "") : NeteaseTarget
     data class User(val id: Long) : NeteaseTarget
     data class Mv(val id: Long) : NeteaseTarget
-    data class ListenTogether(val roomId: String, val inviterId: Long) : NeteaseTarget
+    data class Sheet(val sheetId: Long, val songId: Long = 0L) : NeteaseTarget
+    data class ListenTogether(val url: String) : NeteaseTarget
     data class Web(val url: String) : NeteaseTarget
 }
 
 data class NeteaseCard(val title: String, val subtitle: String, val imageUrl: String?, val target: NeteaseTarget?, val label: String)
 
-data class NeteaseFriend(val userId: Long, val nickname: String, val avatarUrl: String?, val signature: String = "", val followed: Boolean = false)
+data class NeteaseFriend(val userId: Long, val nickname: String, val avatarUrl: String?, val signature: String = "", val followed: Boolean = false, val artist: Boolean = false)
+
+/** 网易云最近播放的一首歌，playedAt 为毫秒时间戳。 */
+data class NeteaseRecentSong(val song: NeteaseSong, val playedAt: Long)
+
+/** 好友动态。 */
+data class NeteaseEvent(
+    val id: Long,
+    val user: NeteaseFriend,
+    val time: Long,
+    val action: String,
+    val text: String,
+    val pics: List<String>,
+    val song: NeteaseSong?,
+    val playlist: NeteasePlaylistSummary?,
+    val likes: Int,
+    val comments: Int,
+    val shares: Int,
+    /** 评论 / 点赞用的资源线程 id（A_EV_2_动态id_用户id）。 */
+    val threadId: String = "",
+    val liked: Boolean = false,
+    /** 可见范围：0 所有人，1 我关注的人，2 仅自己，6 互相关注。 */
+    val privacy: Int = 0,
+)
+
+/** 乐迷团。 */
+data class NeteaseFansGroup(val id: Long, val name: String, val avatarUrl: String?, val level: String, val note: String)
+
+/** 乐迷团笔记。 */
+data class NeteaseFansNote(val id: String, val nickname: String, val avatarUrl: String?, val text: String, val pics: List<String>, val time: Long, val likes: Int)
 
 data class NeteaseCollection(
     val summary: NeteasePlaylistSummary,
@@ -127,20 +176,28 @@ data class NeteaseArtistHome(
     val followed: Boolean = false,
 )
 
+data class NeteaseSheet(
+    val id: Long,
+    val songId: Long,
+    val name: String,
+    val instrument: String,
+    val pageCount: Int,
+    val musicKey: String,
+    val playVersion: String,
+    val difficulty: String,
+    val coverUrl: String?,
+    val userName: String,
+    val sourceDesc: String = "",
+    val canView: Boolean = true,
+    val types: List<String> = emptyList(),
+    val source: Int = 0,
+)
+
 data class NeteaseWikiSection(val title: String, val entries: List<NeteaseWikiEntry>)
 
-data class NeteaseWikiEntry(val title: String, val text: String, val imageUrl: String?)
+data class NeteaseWikiEntry(val title: String, val text: String, val imageUrl: String?, val target: NeteaseTarget? = null)
 
 data class NeteaseWikiContribution(val name: String, val artists: String, val time: Long, val status: Int, val type: Int)
-
-data class NeteaseListenRoom(
-    val roomId: String,
-    val inviterId: Long,
-    val users: List<NeteaseFriend>,
-    val host: Boolean,
-    val chatRoomId: String? = null,
-    val startedAt: Long = 0L,
-)
 
 data class NeteaseArtist(val id: Long, val name: String, val pictureUrl: String?, val albumCount: Int)
 
@@ -163,6 +220,7 @@ data class NeteaseSong(
     val albumId: Long = 0,
     val artistIds: List<Long> = emptyList(),
     val mvId: Long = 0,
+    val disc: String = "",
 ) {
     val artist: String get() = artists.joinToString(" / ").ifBlank { "未知艺术家" }
 
@@ -222,46 +280,157 @@ class NeteaseClient(context: Context) {
     private val _account = MutableStateFlow(readAccount())
     val account: StateFlow<NeteaseAccount?> = _account.asStateFlow()
 
+    private val _liked = MutableStateFlow<Set<Long>>(emptySet())
+    val liked: StateFlow<Set<Long>> = _liked.asStateFlow()
+
+    fun likedNow(): Set<Long> = _liked.value
+
     val signedIn: Boolean get() = cookie != null
 
     val musicUCookie: String? get() = cookie
 
     private val cookie: String? get() = preferences.getString(KEY_MUSIC_U, null)
 
+    /**
+     * 扫码登录用「电脑客户端」身份（和 NeteaseCloudMusicApi 的扫码模块一致）：
+     * - 设备号持久保存，每次扫码都是同一台“电脑”，不再每次随机一个新设备；
+     * - Cookie 只放客户端会带的字段，同一组字段也放进 eapi 明文 header；
+     * - NMTID 只用服务端下发的，不自己伪造；
+     * - 能拿到游客身份 MUSIC_A 就带上（官方客户端未登录时都会带）。
+     * 手机和电视用的是同一套持久身份，两边同时开着登录页也不会互相覆盖。
+     */
     suspend fun qrKey(): String = withContext(Dispatchers.IO) {
-        val result = eapi("/api/login/qrcode/unikey", JSONObject().put("type", "1"))
-        result.optString("unikey").takeIf(String::isNotBlank) ?: error("无法获取登录二维码")
+        anonymousToken()
+        fun requestKey(): JSONObject = client.newCall(pcEapiRequest("/api/login/qrcode/unikey", JSONObject().put("type", 3))).execute().use { response ->
+            require(response.isSuccessful) { "网易云请求失败（HTTP ${response.code}）" }
+            rememberNmtId(response)
+            JSONObject(response.body?.string().orEmpty().ifBlank { "{}" })
+        }
+        val result = requestKey()
+        result.optString("unikey").takeIf(String::isNotBlank)
+            ?: error(result.optString("message").ifBlank { "无法获取登录二维码（${result.optInt("code")}）" })
     }
 
     fun qrContent(key: String) = "https://music.163.com/login?codekey=$key"
 
     suspend fun qrStatus(key: String): QrLoginStatus = withContext(Dispatchers.IO) {
-        val request = eapiRequest("/api/login/qrcode/client/login", JSONObject().put("key", key).put("type", "1"))
-        client.newCall(request).execute().use { response ->
+        client.newCall(pcEapiRequest("/api/login/qrcode/client/login", JSONObject().put("key", key).put("type", 3))).execute().use { response ->
+            rememberNmtId(response)
             val body = JSONObject(response.body?.string().orEmpty().ifBlank { "{}" })
-            when (body.optInt("code")) {
+            when (val code = body.optInt("code")) {
                 801 -> QrLoginStatus(QrLoginState.WAITING)
                 802 -> QrLoginStatus(QrLoginState.SCANNED, body.optString("nickname").takeIf(String::isNotBlank))
                 800 -> QrLoginStatus(QrLoginState.EXPIRED, message = "二维码已过期")
                 803 -> {
-                    val setCookies = response.headers("Set-Cookie")
-                    val musicU = setCookies.firstNotNullOfOrNull { header ->
-                        Regex("MUSIC_U=([^;]+)").find(header)?.groupValues?.get(1)
-                    } ?: Regex("MUSIC_U=([^;]+)").find(body.optString("cookie"))?.groupValues?.get(1)
-                    val csrfValue = setCookies.firstNotNullOfOrNull { header ->
-                        Regex("__csrf=([^;]+)").find(header)?.groupValues?.get(1)
-                    }
+                    val musicU = setCookieValue(response, "MUSIC_U")
+                        ?: Regex("MUSIC_U=([^;]+)").find(body.optString("cookie"))?.groupValues?.get(1)
                     if (musicU.isNullOrBlank()) {
-                        QrLoginStatus(QrLoginState.ERROR, message = "登录成功但没有拿到账号凭据，请改用网页登录")
+                        QrLoginStatus(QrLoginState.ERROR, message = "登录成功但没有拿到账号凭据，请改用 Cookie 登录")
                     } else {
-                        saveCookie(musicU, csrfValue)
+                        saveCookie(musicU, setCookieValue(response, "__csrf"))
+                        // 换了账号，按新的 MUSIC_U 重新生成 weapi 用的 Cookie
+                        cookieJar.clear()
                         refreshAccount()
                         QrLoginStatus(QrLoginState.CONFIRMED)
                     }
                 }
-                else -> QrLoginStatus(QrLoginState.ERROR, message = body.optString("message").ifBlank { "登录状态未知" })
+                8821, 8820 -> QrLoginStatus(
+                    QrLoginState.ERROR,
+                    message = body.optString("message").ifBlank { "网易云要求安全验证" } + "（$code），请稍后刷新二维码或改用 Cookie 登录",
+                )
+                else -> QrLoginStatus(QrLoginState.ERROR, message = body.optString("message").ifBlank { "登录状态未知" } + "（$code）")
             }
         }
+    }
+
+    /** 游客登录用的设备号：52 位大写十六进制，装好后一直不变。 */
+    private val anonDeviceId: String by lazy {
+        preferences.getString(KEY_ANON_DEVICE, null)
+            ?: (1..52).map { "0123456789ABCDEF".random() }.joinToString("")
+                .also { preferences.edit().putString(KEY_ANON_DEVICE, it).apply() }
+    }
+
+    @Volatile private var anonTriedAt = 0L
+
+    /**
+     * 游客身份 MUSIC_A：先用缓存；没有就向 register/anonimous 申请一次。
+     * 网易云 2026 年起要求这个接口走新的 xeapi 加密，旧 weapi 可能拿不到；
+     * 拿不到就不带，十分钟内不再重复申请，不影响扫码继续进行。
+     */
+    private fun anonymousToken(): String? {
+        preferences.getString(KEY_MUSIC_A, null)?.takeIf { it.isNotBlank() }?.let { return it }
+        val now = System.currentTimeMillis()
+        if (now - anonTriedAt < 10 * 60_000L) return null
+        anonTriedAt = now
+        val key = ANON_XOR_KEY.toByteArray(Charsets.US_ASCII)
+        val xored = anonDeviceId.toByteArray(Charsets.US_ASCII).mapIndexed { i, b -> (b.toInt() xor key[i % key.size].toInt()).toByte() }.toByteArray()
+        val digest = android.util.Base64.encodeToString(MessageDigest.getInstance("MD5").digest(xored), android.util.Base64.NO_WRAP)
+        val username = android.util.Base64.encodeToString("$anonDeviceId $digest".toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val token = runCatching {
+            val text = JSONObject().put("username", username).put("csrf_token", "").toString()
+            val secret = String(CharArray(16) { WEAPI_CHARS.random() })
+            val request = Request.Builder()
+                .url("https://music.163.com/weapi/register/anonimous")
+                .post(
+                    FormBody.Builder()
+                        .add("params", weapiAes(weapiAes(text, WEAPI_PRESET_KEY), secret))
+                        .add("encSecKey", weapiRsa(secret.reversed()))
+                        .build(),
+                )
+                .header("User-Agent", OSX_UA)
+                .header("Referer", "https://music.163.com")
+                .header("Cookie", "os=pc; appver=$PC_APPVER; deviceId=$anonDeviceId")
+                .build()
+            client.newCall(request).execute().use { setCookieValue(it, "MUSIC_A") }
+        }.getOrNull()
+        token?.let { preferences.edit().putString(KEY_MUSIC_A, it).apply() }
+        return token
+    }
+
+    private fun setCookieValue(response: okhttp3.Response, name: String): String? =
+        response.headers("Set-Cookie").firstNotNullOfOrNull { header ->
+            Regex("(?:^|;\\s*)$name=([^;]+)").find(header)?.groupValues?.get(1)?.takeIf { it.isNotBlank() && it != "deleted" }
+        }
+
+    private fun rememberNmtId(response: okhttp3.Response) {
+        setCookieValue(response, "NMTID")?.let { preferences.edit().putString(KEY_NMTID, it).apply() }
+    }
+
+    private fun clientHeader(os: String, appver: String, osver: String, extra: Map<String, String>): LinkedHashMap<String, String> {
+        val now = System.currentTimeMillis()
+        val header = linkedMapOf(
+            "osver" to osver,
+            "deviceId" to anonDeviceId,
+            "os" to os,
+            "appver" to appver,
+            "versioncode" to "140",
+            "mobilename" to "",
+            "buildver" to (now / 1000).toString(),
+            "resolution" to "1920x1080",
+            "__csrf" to "",
+            "channel" to "netease",
+            "requestId" to "${now}_${(0..999).random().toString().padStart(4, '0')}",
+        )
+        header.putAll(extra)
+        preferences.getString(KEY_NMTID, null)?.takeIf { it.isNotBlank() }?.let { header["NMTID"] = it }
+        return header
+    }
+
+    private fun cookieLine(header: Map<String, String>): String = header.entries.joinToString("; ") {
+        java.net.URLEncoder.encode(it.key, "UTF-8") + "=" + java.net.URLEncoder.encode(it.value, "UTF-8")
+    }
+
+    /** 未登录状态下以电脑客户端身份发 eapi 请求（扫码登录用）。 */
+    private fun pcEapiRequest(path: String, params: JSONObject): Request {
+        val extra = preferences.getString(KEY_MUSIC_A, null)?.takeIf { it.isNotBlank() }?.let { mapOf("MUSIC_A" to it) }.orEmpty()
+        val header = clientHeader("pc", PC_APPVER, PC_OSVER, extra)
+        params.put("header", JSONObject(header as Map<*, *>)).put("e_r", false)
+        return Request.Builder()
+            .url("$PC_EAPI_HOST/e" + path.removePrefix("/"))
+            .post(FormBody.Builder().add("params", eapiCipher(path, params)).build())
+            .header("User-Agent", IPHONE_UA)
+            .header("Cookie", cookieLine(header))
+            .build()
     }
 
     suspend fun signInWithCookie(raw: String): NeteaseAccount = withContext(Dispatchers.IO) {
@@ -406,12 +575,13 @@ class NeteaseClient(context: Context) {
         val account = _account.value ?: return@withContext emptySet()
         val result = eapi("/api/song/like/get", JSONObject().put("uid", account.userId.toString()))
         val ids = result.optJSONArray("ids") ?: return@withContext emptySet()
-        (0 until ids.length()).mapTo(HashSet()) { ids.optLong(it) }
+        (0 until ids.length()).mapTo(HashSet()) { ids.optLong(it) }.also { _liked.value = it }
     }
 
     suspend fun setLiked(id: Long, liked: Boolean) = withContext(Dispatchers.IO) {
         val result = eapi("/api/radio/like", JSONObject().put("alg", "itembased").put("trackId", id.toString()).put("like", liked.toString()).put("time", "3"))
         require(result.optInt("code") == 200) { result.optString("message").ifBlank { "操作失败" } }
+        _liked.value = if (liked) _liked.value + id else _liked.value - id
     }
 
     suspend fun userStatus(uid: Long): String? = withContext(Dispatchers.IO) {
@@ -475,6 +645,7 @@ class NeteaseClient(context: Context) {
                 coverUrl = row.optString("picUrl").https(),
                 trackCount = row.optInt("size"),
                 creator = row.optJSONArray("artists").objects().joinToString(" / ") { it.optString("name") },
+                artists = NeteaseAlbumArtists.parse(row),
                 liked = false,
                 own = false,
                 kind = NeteaseCollectionKind.ALBUM,
@@ -520,6 +691,68 @@ class NeteaseClient(context: Context) {
         require(result.optInt("code") == 200) { result.optString("message").ifBlank { "修改分类失败" } }
     }
 
+    data class PlaylistMeta(val name: String, val desc: String, val tags: List<String>, val coverUrl: String?)
+
+    suspend fun playlistMeta(playlistId: Long): PlaylistMeta = withContext(Dispatchers.IO) {
+        val detail = eapi("/api/v6/playlist/detail", JSONObject().put("id", playlistId.toString()).put("n", "0").put("s", "0"))
+        val row = detail.optJSONObject("playlist") ?: error(detail.optString("message").ifBlank { "读取歌单信息失败" })
+        PlaylistMeta(
+            name = row.optString("name"),
+            desc = row.optString("description").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+            tags = row.optJSONArray("tags")?.let { arr -> (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { tag -> tag.isNotBlank() } } }.orEmpty(),
+            coverUrl = row.optString("coverImgUrl").https(),
+        )
+    }
+
+    suspend fun updatePlaylist(playlistId: Long, name: String, desc: String, tags: List<String>) = withContext(Dispatchers.IO) {
+        val cleanTags = tags.map { it.trim() }.filter { it.isNotEmpty() }.take(3).joinToString(";")
+        val nameResult = eapi("/api/playlist/update/name", JSONObject().put("id", playlistId.toString()).put("name", name))
+        require(nameResult.optInt("code", 200) == 200) { nameResult.optString("message").ifBlank { "修改名称失败" } }
+        val descResult = eapi("/api/playlist/desc/update", JSONObject().put("id", playlistId.toString()).put("desc", desc))
+        require(descResult.optInt("code", 200) == 200) { descResult.optString("message").ifBlank { "修改简介失败" } }
+        if (cleanTags.isNotEmpty()) {
+            val tagResult = eapi("/api/playlist/tags/update", JSONObject().put("id", playlistId.toString()).put("tags", cleanTags))
+            require(tagResult.optInt("code", 200) == 200) { tagResult.optString("message").ifBlank { "修改标签失败" } }
+        }
+    }
+
+    suspend fun uploadPlaylistCover(bytes: ByteArray): String = withContext(Dispatchers.IO) {
+        val token = weapiBlockingAt(
+            "https://music.163.com/weapi/nos/token/alloc",
+            JSONObject()
+                .put("bucket", "yyimgs")
+                .put("ext", "jpg")
+                .put("filename", "cover.jpg")
+                .put("local", false)
+                .put("nos_product", 0)
+                .put("return_body", "{'code':200,'size':'\$(ObjectSize)'}")
+                .put("type", "other"),
+        )
+        val result = token.optJSONObject("result") ?: error(token.optString("message").ifBlank { "申请上传凭证失败" })
+        val objectKey = result.optString("objectKey")
+        val nosToken = result.optString("token")
+        val docId = result.optString("docId")
+        require(objectKey.isNotBlank() && nosToken.isNotBlank()) { "申请上传凭证失败" }
+        val uploadUrl = "https://nosup-hz1.127.net/yyimgs/" + objectKey + "?offset=0&complete=true&version=1.0"
+        val request = Request.Builder()
+            .url(uploadUrl)
+            .post(bytes.toRequestBody("image/jpeg".toMediaType()))
+            .header("x-nos-token", nosToken)
+            .header("User-Agent", "NeteaseMusic/9.1.0 (Android)")
+            .build()
+        client.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            require(response.isSuccessful) { "上传封面失败（HTTP ${response.code}）" }
+        }
+        val crop = weapiBlockingAt("https://music.163.com/upload/img/op?id=" + docId + "&op=0y0y300y300")
+        crop.optString("id").takeIf { it.isNotBlank() } ?: error(crop.optString("message").ifBlank { "上传封面失败" })
+    }
+
+    suspend fun setPlaylistCover(playlistId: Long, coverImgId: String) = withContext(Dispatchers.IO) {
+        val result = weapiBlockingAt("https://music.163.com/weapi/playlist/cover/update", JSONObject().put("id", playlistId.toString()).put("coverImgId", coverImgId))
+        require(result.optInt("code", 200) == 200) { result.optString("message").ifBlank { "更换封面失败" } }
+    }
+
     suspend fun reorderPlaylists(ids: List<Long>) = withContext(Dispatchers.IO) {
         val result = eapi("/api/playlist/order/update", JSONObject().put("ids", JSONArray(ids).toString()))
         require(result.optInt("code") == 200) { result.optString("message").ifBlank { "保存排序失败" } }
@@ -538,6 +771,250 @@ class NeteaseClient(context: Context) {
             val song = row.optJSONObject("song")?.let { song(it, it.optJSONObject("privilege")) } ?: return@mapNotNull null
             song to row.optInt("playCount")
         }
+    }
+
+    /** 最近播放的歌曲（账号里的播放记录，和网易云 App「最近播放」一致）。 */
+    suspend fun recentSongs(limit: Int = 300): List<NeteaseRecentSong> = withContext(Dispatchers.IO) {
+        if (cookie == null) error("请先登录网易云音乐")
+        val result = api("/api/play-record/song/list", JSONObject().put("limit", limit.toString()))
+        if (result.optInt("code", 200) != 200) error(result.optString("message").ifBlank { "最近播放加载失败" })
+        result.optJSONObject("data")?.optJSONArray("list").objects().mapNotNull { row ->
+            val data = row.optJSONObject("data") ?: return@mapNotNull null
+            val song = song(data, data.optJSONObject("privilege")) ?: return@mapNotNull null
+            NeteaseRecentSong(song, row.optLong("playTime"))
+        }
+    }
+
+    /** 好友动态（关注的人发的动态），lastTime 传上一页返回的游标，首页传 -1。 */
+    suspend fun friendEvents(lastTime: Long = -1): Triple<List<NeteaseEvent>, Long, Boolean> = withContext(Dispatchers.IO) {
+        if (cookie == null) error("请先登录网易云音乐")
+        val result = api("/api/v1/event/get", JSONObject().put("pagesize", "20").put("lasttime", lastTime.toString()).put("getcounts", "true"))
+        if (result.optInt("code", 200) != 200) error(result.optString("message").ifBlank { "动态加载失败" })
+        val events = result.optJSONArray("event").objects().mapNotNull(::event)
+        Triple(events, result.optLong("lasttime", -1), result.optBoolean("more"))
+    }
+
+    private fun event(row: JSONObject): NeteaseEvent? {
+        val user = row.optJSONObject("user")?.let(::friend) ?: return null
+        val body = runCatching { JSONObject(row.optString("json")) }.getOrNull() ?: JSONObject()
+        val song = body.optJSONObject("song")?.let { song(it, null) }
+        val playlist = body.optJSONObject("playlist")?.let { pl ->
+            NeteasePlaylistSummary(
+                id = pl.optLong("id"),
+                name = pl.optString("name"),
+                coverUrl = pl.optString("coverImgUrl").https()?.let { "$it?param=300y300" },
+                trackCount = pl.optInt("trackCount"),
+                creator = pl.optJSONObject("creator")?.optString("nickname").orEmpty(),
+                liked = false,
+                own = false,
+            )
+        }?.takeIf { it.id > 0 }
+        val album = body.optJSONObject("album")?.let { al ->
+            NeteasePlaylistSummary(
+                id = al.optLong("id"),
+                name = al.optString("name"),
+                coverUrl = al.optString("picUrl").https()?.let { "$it?param=300y300" },
+                trackCount = al.optInt("size"),
+                creator = al.optJSONObject("artist")?.optString("name").orEmpty(),
+                liked = false,
+                own = false,
+                kind = NeteaseCollectionKind.ALBUM,
+            )
+        }?.takeIf { it.id > 0 }
+        val action = when (row.optInt("type")) {
+            18 -> "分享单曲"
+            19 -> "分享专辑"
+            13 -> "分享歌单"
+            17, 28 -> "分享电台"
+            21, 41 -> "分享视频"
+            22 -> "转发"
+            24 -> "分享专栏文章"
+            35 -> "分享歌单"
+            39 -> "发布视频"
+            else -> "发布动态"
+        }
+        val pics = row.optJSONArray("pics").objects().mapNotNull { pic ->
+            (pic.optString("originUrl").https() ?: pic.optString("rectangleUrl").https() ?: pic.optString("squareUrl").https())
+        }
+        val info = row.optJSONObject("info")
+        return NeteaseEvent(
+            id = row.optLong("id"),
+            user = user,
+            time = row.optLong("eventTime"),
+            action = action,
+            text = body.optString("msg").takeIf { it != "null" }.orEmpty(),
+            pics = pics,
+            song = song,
+            playlist = playlist ?: album,
+            likes = info?.optInt("likedCount") ?: 0,
+            comments = info?.optInt("commentCount") ?: 0,
+            shares = info?.optInt("shareCount") ?: 0,
+            threadId = info?.optString("threadId")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: "A_EV_2_${row.optLong("id")}_${user.userId}",
+            liked = info?.optBoolean("liked") ?: false,
+            privacy = row.optInt("privacySetting", 0),
+        )
+    }
+
+    fun eventLink(event: NeteaseEvent) = "https://music.163.com/event?id=${event.id}&uid=${event.user.userId}"
+
+    /** 删除自己的动态。 */
+    suspend fun deleteEvent(id: Long) = withContext(Dispatchers.IO) {
+        require(cookie != null) { "请先登录网易云音乐" }
+        val params = JSONObject().put("id", id.toString())
+        val result = runCatching { weapiBlocking("/api/event/delete", params) }.getOrNull()?.takeIf { it.optInt("code") == 200 }
+            ?: eapi("/api/event/delete", params)
+        require(result.optInt("code") == 200) { result.optString("message").takeIf { it.isNotBlank() && it != "null" } ?: "删除失败（${result.optInt("code")}）" }
+    }
+
+    /** 修改自己动态的可见范围。 */
+    suspend fun setEventPrivacy(id: Long, privacy: Int) = withContext(Dispatchers.IO) {
+        require(cookie != null) { "请先登录网易云音乐" }
+        val params = JSONObject().put("eventId", id.toString()).put("privacy", privacy)
+        val result = runCatching { eapi("/api/event/privacy/op", params) }.getOrNull()?.takeIf { it.optInt("code") == 200 }
+            ?: weapiBlocking("/api/event/privacy/op", params)
+        require(result.optInt("code") == 200) { result.optString("message").takeIf { it.isNotBlank() && it != "null" } ?: "修改失败（${result.optInt("code")}）" }
+    }
+
+    /** 转发别人的动态到自己的动态。 */
+    suspend fun forwardEvent(event: NeteaseEvent, text: String) = withContext(Dispatchers.IO) {
+        require(cookie != null) { "请先登录网易云音乐" }
+        val params = JSONObject().put("forwards", text.take(140)).put("id", event.id.toString()).put("eventUserId", event.user.userId.toString())
+        val result = runCatching { eapi("/api/event/forward", params) }.getOrNull()?.takeIf { it.optInt("code") == 200 }
+            ?: weapiBlocking("/api/event/forward", params)
+        require(result.optInt("code") == 200) { result.optString("message").takeIf { it.isNotBlank() && it != "null" } ?: "转发失败（${result.optInt("code")}）" }
+    }
+
+    /** 自己最新一条动态的 id（发布接口没返回 id 时用来补设可见范围）。 */
+    private fun myLatestEventId(): Long? = runCatching {
+        val uid = account.value?.userId ?: return null
+        eapiBlocking("/api/event/get/$uid", JSONObject().put("getcounts", "true").put("time", "-1").put("limit", "1").put("total", "false"))
+            .optJSONArray("events").objects().firstOrNull()?.optLong("id")?.takeIf { it > 0 }
+    }.getOrNull()
+
+    /**
+     * 动态页顶栏的好友：最近私信的人（带最后聊天时间）+ 我关注的人。
+     * 网易云没有公开的「在线好友」列表，状态再由界面逐个用 [userStatus] 补上。
+     */
+    suspend fun onlineFriends(): List<Pair<NeteaseFriend, Long>> = withContext(Dispatchers.IO) {
+        if (cookie == null) return@withContext emptyList()
+        val (threads, followed) = kotlinx.coroutines.coroutineScope {
+            val a = async { runCatching { messageThreads() }.getOrDefault(emptyList()) }
+            val b = async { runCatching { follows() }.getOrDefault(emptyList()) }
+            a.await() to b.await()
+        }
+        val recent = threads.map { NeteaseFriend(it.userId, it.nickname, it.avatarUrl) to it.time }
+        (recent + followed.map { it to 0L }).filter { it.first.userId > 0 }.distinctBy { it.first.userId }.take(40)
+    }
+
+    /** 我加入的乐迷团。 */
+    suspend fun fansGroups(): List<NeteaseFansGroup> = withContext(Dispatchers.IO) {
+        require(cookie != null) { "请先登录网易云音乐" }
+        val result = eapi("/api/social/fansgroup/bff/user/groups/get", JSONObject())
+        if (result.optInt("code", 200) != 200) error(result.optString("message").takeIf { it.isNotBlank() && it != "null" } ?: "乐迷团加载失败")
+        firstObjectArray(result.opt("data") ?: result, 0).mapNotNull { row ->
+            val id = deepLong(row, listOf("groupId", "fansGroupId", "id")) ?: return@mapNotNull null
+            NeteaseFansGroup(
+                id = id,
+                name = deepString(row, listOf("groupName", "fansGroupName", "name", "artistName", "title")).orEmpty(),
+                avatarUrl = deepString(row, listOf("avatarUrl", "artistAvatar", "artistAvatarUrl", "groupAvatar", "coverUrl", "imgUrl", "picUrl", "avatar"))?.https(),
+                level = deepString(row, listOf("levelName", "nameplateName", "gradeName", "levelDesc")) ?: deepLong(row, listOf("level", "fansLevel", "nameplateLevel", "grade"))?.let { "Lv.$it" }.orEmpty(),
+                note = deepString(row, listOf("memberCountDesc", "memberDesc", "subTitle", "desc", "description")).orEmpty(),
+            )
+        }.distinctBy { it.id }
+    }
+
+    /** 乐迷团推荐笔记。 */
+    suspend fun fansGroupNotes(groupId: Long): List<NeteaseFansNote> = withContext(Dispatchers.IO) {
+        val result = eapi(
+            "/api/fans/group/feed/recommend/get",
+            JSONObject().put("artistSelf", "0").put("fansGroupId", groupId.toString()).put("cursor", "0").put("size", "20"),
+        )
+        if (result.optInt("code", 200) != 200) error(result.optString("message").takeIf { it.isNotBlank() && it != "null" } ?: "笔记加载失败")
+        firstObjectArray(result.opt("data") ?: result, 0).mapIndexedNotNull { index, row ->
+            val text = deepString(row, listOf("content", "text", "msg", "title", "summary")).orEmpty()
+            val pics = buildList {
+                fun collect(node: Any?, depth: Int) {
+                    if (depth > 4 || size >= 9) return
+                    when (node) {
+                        is JSONObject -> node.keys().forEach { key ->
+                            val value = node.opt(key)
+                            if (value is String && (key.contains("url", true) || key.contains("pic", true) || key.contains("img", true)) &&
+                                value.startsWith("http") && !key.contains("avatar", true) &&
+                                Regex("\\.(jpg|jpeg|png|gif|webp)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(value)) add(value.https() ?: value)
+                            else collect(value, depth + 1)
+                        }
+                        is JSONArray -> for (i in 0 until node.length()) collect(node.opt(i), depth + 1)
+                    }
+                }
+                (row.optJSONArray("pics") ?: row.optJSONArray("images") ?: row.optJSONArray("imgList") ?: row.optJSONArray("picList"))?.let { collect(it, 0) }
+            }.distinct()
+            if (text.isBlank() && pics.isEmpty()) return@mapIndexedNotNull null
+            NeteaseFansNote(
+                id = deepString(row, listOf("id", "noteId", "resourceId", "threadId")) ?: "n$index",
+                nickname = deepString(row, listOf("nickname", "nickName", "userName")).orEmpty(),
+                avatarUrl = deepString(row, listOf("avatarUrl", "avatar"))?.https(),
+                text = text,
+                pics = pics,
+                time = deepLong(row, listOf("publishTime", "createTime", "eventTime", "time")) ?: 0L,
+                likes = deepLong(row, listOf("likedCount", "likeCount", "praiseCount"))?.toInt() ?: 0,
+            )
+        }
+    }
+
+    private fun firstObjectArray(node: Any?, depth: Int): List<JSONObject> {
+        if (depth > 4) return emptyList()
+        when (node) {
+            is JSONArray -> {
+                val objects = node.objects()
+                if (objects.isNotEmpty()) return objects
+            }
+            is JSONObject -> {
+                for (key in listOf("list", "records", "groups", "fansGroups", "feeds", "notes", "items", "data")) {
+                    firstObjectArray(node.opt(key), depth + 1).takeIf { it.isNotEmpty() }?.let { return it }
+                }
+                node.keys().forEach { key -> firstObjectArray(node.opt(key), depth + 1).takeIf { it.isNotEmpty() }?.let { return it } }
+            }
+        }
+        return emptyList()
+    }
+
+    private fun deepString(node: JSONObject, keys: List<String>): String? {
+        var level = listOf(node)
+        repeat(3) {
+            for (key in keys) for (item in level) {
+                val value = item.opt(key)
+                if (value is String && value.isNotBlank() && value != "null") return value.trim()
+            }
+            level = level.flatMap { item -> item.keys().asSequence().mapNotNull { item.opt(it) as? JSONObject }.toList() }
+            if (level.isEmpty()) return null
+        }
+        return null
+    }
+
+    private fun deepLong(node: JSONObject, keys: List<String>): Long? {
+        var level = listOf(node)
+        repeat(3) {
+            for (key in keys) for (item in level) {
+                when (val value = item.opt(key)) {
+                    is Number -> value.toLong().takeIf { it > 0 }?.let { return it }
+                    is String -> value.toLongOrNull()?.takeIf { it > 0 }?.let { return it }
+                }
+            }
+            level = level.flatMap { item -> item.keys().asSequence().mapNotNull { item.opt(it) as? JSONObject }.toList() }
+            if (level.isEmpty()) return null
+        }
+        return null
+    }
+
+    /** 给动态点赞 / 取消点赞。 */
+    suspend fun likeEvent(threadId: String, liked: Boolean) = withContext(Dispatchers.IO) {
+        require(cookie != null) { "请先登录网易云音乐" }
+        val path = if (liked) "/api/resource/like" else "/api/resource/unlike"
+        val result = runCatching { eapi(path, JSONObject().put("threadId", threadId)) }
+            .getOrElse { weapiBlocking(path, JSONObject().put("threadId", threadId)) }
+        val code = result.optInt("code")
+        require(code == 200) { result.optString("message").ifBlank { "点赞失败（$code）" } }
     }
 
     data class Podcast(val id: Long, val name: String, val coverUrl: String?, val host: String, val programCount: Int, val note: String = "")
@@ -559,14 +1036,51 @@ class NeteaseClient(context: Context) {
             .optJSONArray("djRadios").objects().map(::podcast)
     }
 
+    /** 自己创建的播客（电台 / 声音专辑）。两个接口都试，合并去重。 */
+    suspend fun myPodcasts(): List<Podcast> = withContext(Dispatchers.IO) {
+        if (cookie == null) return@withContext emptyList()
+        val uid = account.value?.userId ?: return@withContext emptyList()
+        val found = LinkedHashMap<Long, Podcast>()
+        runCatching {
+            api("/api/djradio/get/byuser", JSONObject().put("userId", uid.toString()).put("limit", "100").put("offset", "0"))
+                .optJSONArray("djRadios").objects().map(::podcast)
+        }.getOrNull().orEmpty().forEach { found[it.id] = it }
+        runCatching {
+            eapi(
+                "/api/voice/workbench/voicelist/search",
+                JSONObject().put("fee", "-1").put("limit", "200").put("offset", "0").put("podcastName", ""),
+            ).let { result ->
+                val data = result.optJSONObject("data") ?: result
+                (data.optJSONArray("list") ?: data.optJSONArray("voiceLists") ?: data.optJSONArray("records")).objects()
+            }.map { row ->
+                Podcast(
+                    id = row.optLong("voiceListId").takeIf { it > 0 } ?: row.optLong("id"),
+                    name = row.optString("voiceListName").takeIf { it.isNotBlank() && it != "null" } ?: row.optString("name"),
+                    coverUrl = (row.optString("coverUrl").https() ?: row.optString("picUrl").https())?.let { "$it?param=300y300" },
+                    host = account.value?.nickname.orEmpty(),
+                    programCount = row.optInt("voiceCount").takeIf { it > 0 } ?: row.optInt("programCount"),
+                )
+            }
+        }.getOrNull().orEmpty().filter { it.id > 0 && it.name.isNotBlank() }.forEach { found.putIfAbsent(it.id, it) }
+        found.values.toList()
+    }
+
     suspend fun hotPodcasts(offset: Int = 0): List<Podcast> = withContext(Dispatchers.IO) {
         api("/api/djradio/hot/v1", JSONObject().put("limit", "30").put("offset", offset.toString()))
             .optJSONArray("djRadios").objects().map(::podcast)
     }
 
     suspend fun podcastEpisodes(radioId: Long, offset: Int = 0): List<PodcastEpisode> = withContext(Dispatchers.IO) {
-        api("/api/dj/program/byradio", JSONObject().put("radioId", radioId.toString()).put("limit", "50").put("offset", offset.toString()).put("asc", "false"))
-            .optJSONArray("programs").objects().map { row ->
+        val programs = runCatching {
+            api("/api/dj/program/byradio", JSONObject().put("radioId", radioId.toString()).put("limit", "50").put("offset", offset.toString()).put("asc", "false"))
+                .optJSONArray("programs").objects()
+        }
+        // 自己在创作者中心传的「声音」不一定挂在电台节目下，换声音专辑接口再取
+        if (programs.getOrNull().isNullOrEmpty() && cookie != null) {
+            val voices = runCatching { myVoices(radioId, offset) }.getOrNull()
+            if (!voices.isNullOrEmpty()) return@withContext voices
+        }
+        programs.getOrThrow().map { row ->
                 PodcastEpisode(
                     id = row.optLong("id"),
                     name = row.optString("name"),
@@ -579,6 +1093,37 @@ class NeteaseClient(context: Context) {
                     },
                 )
             }
+    }
+
+    private suspend fun myVoices(voiceListId: Long, offset: Int): List<PodcastEpisode> {
+        val result = eapi(
+            "/api/voice/workbench/voices/by/voicelist",
+            JSONObject().put("voiceListId", voiceListId.toString()).put("limit", "50").put("offset", offset.toString()),
+        )
+        val data = result.optJSONObject("data") ?: result
+        return (data.optJSONArray("list") ?: data.optJSONArray("voices") ?: data.optJSONArray("records")).objects().mapNotNull { row ->
+            val trackId = row.optLong("trackId").takeIf { it > 0 } ?: row.optLong("songId").takeIf { it > 0 } ?: return@mapNotNull null
+            val name = row.optString("voiceName").takeIf { it.isNotBlank() && it != "null" } ?: row.optString("name")
+            val cover = (row.optString("coverUrl").https() ?: row.optString("picUrl").https())
+            val duration = row.optLong("duration").let { if (it in 1 until 100_000) it * 1000 else it }
+            PodcastEpisode(
+                id = row.optLong("voiceId").takeIf { it > 0 } ?: row.optLong("id"),
+                name = name,
+                coverUrl = cover?.let { "$it?param=300y300" },
+                durationMs = duration,
+                time = row.optLong("createTime").takeIf { it > 0 } ?: row.optLong("publishTime"),
+                listeners = row.optLong("listenCount").takeIf { it > 0 } ?: row.optLong("playCount"),
+                song = NeteaseSong(
+                    id = trackId,
+                    title = name,
+                    artists = listOfNotNull(account.value?.nickname?.takeIf { it.isNotBlank() }),
+                    album = "",
+                    durationMs = duration,
+                    coverUrl = cover?.let { "$it?param=600y600" },
+                    unavailable = false,
+                ),
+            )
+        }
     }
 
     suspend fun setPodcastSubscribed(radioId: Long, subscribed: Boolean) = withContext(Dispatchers.IO) {
@@ -616,6 +1161,19 @@ class NeteaseClient(context: Context) {
                 total = result.optInt("songCount"),
             )
         }
+    }
+
+    suspend fun searchSuggestions(keyword: String): List<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            api("/api/search/suggest/keyword", JSONObject().put("s", keyword))
+                .optJSONObject("result")
+                ?.optJSONArray("allMatch")
+                .objects()
+                .map { it.optString("keyword") }
+                .filter(String::isNotBlank)
+                .distinct()
+                .take(10)
+        }.getOrNull().orEmpty()
     }
 
     suspend fun hotSearches(): List<String> = withContext(Dispatchers.IO) {
@@ -688,6 +1246,23 @@ class NeteaseClient(context: Context) {
         result.optJSONArray("songs").objects().mapNotNull { song(it, it.optJSONObject("privilege")) }
     }
 
+    suspend fun albumDetail(id: Long): NeteaseAlbumDetail = withContext(Dispatchers.IO) {
+        val result = api("/api/v1/album/$id", JSONObject())
+        val album = result.optJSONObject("album") ?: JSONObject()
+        val artists = album.optJSONArray("artists").objects().map { it.optString("name") }.filter { it.isNotBlank() }
+        NeteaseAlbumDetail(
+            id = id,
+            name = album.optString("name"),
+            artist = artists.joinToString(" / ").ifBlank { album.optJSONObject("artist")?.optString("name").orEmpty() },
+            coverUrl = album.optString("picUrl").https(),
+            publishTime = album.optLong("publishTime"),
+            company = album.optString("company").takeIf { it != "null" }.orEmpty(),
+            kind = album.optString("subType").takeIf { it != "null" }.orEmpty(),
+            description = album.optString("description").takeIf { it != "null" }.orEmpty(),
+            songs = result.optJSONArray("songs").objects().mapNotNull { song(it, it.optJSONObject("privilege")) },
+        )
+    }
+
     suspend fun artistTopSongs(id: Long): List<NeteaseSong> = withContext(Dispatchers.IO) {
         api("/api/artist/top/song", JSONObject().put("id", id.toString())).optJSONArray("songs").objects()
             .mapNotNull { song(it, it.optJSONObject("privilege")) }
@@ -709,7 +1284,8 @@ class NeteaseClient(context: Context) {
         name = row.optString("name"),
         coverUrl = row.optString("picUrl").https(),
         trackCount = row.optInt("size"),
-        creator = row.optJSONObject("artist")?.optString("name").orEmpty(),
+        creator = NeteaseAlbumArtists.parse(row).joinToString(" / ") { it.second },
+        artists = NeteaseAlbumArtists.parse(row),
         liked = false,
         own = false,
         kind = NeteaseCollectionKind.ALBUM,
@@ -718,10 +1294,10 @@ class NeteaseClient(context: Context) {
         }.orEmpty(),
     )
 
-    suspend fun comments(songId: Long, offset: Int = 0, before: Long = 0): NeteaseComments = withContext(Dispatchers.IO) {
-        val params = JSONObject().put("rid", "R_SO_4_$songId").put("limit", "30").put("offset", offset.toString())
+    suspend fun comments(thread: String, offset: Int = 0, before: Long = 0): NeteaseComments = withContext(Dispatchers.IO) {
+        val params = JSONObject().put("rid", thread).put("limit", "30").put("offset", offset.toString())
         if (before > 0) params.put("beforeTime", before.toString())
-        val result = api("/api/v1/resource/comments/R_SO_4_$songId", params)
+        val result = api("/api/v1/resource/comments/$thread", params)
         NeteaseComments(
             hot = result.optJSONArray("hotComments").objects().map(::comment),
             latest = result.optJSONArray("comments").objects().map(::comment),
@@ -730,18 +1306,18 @@ class NeteaseClient(context: Context) {
         )
     }
 
-    suspend fun postComment(songId: Long, content: String) = withContext(Dispatchers.IO) {
+    suspend fun postComment(thread: String, content: String) = withContext(Dispatchers.IO) {
         require(cookie != null) { "请先登录网易云音乐" }
-        val result = eapi("/api/resource/comments/add", JSONObject().put("threadId", "R_SO_4_$songId").put("content", content))
+        val result = eapi("/api/resource/comments/add", JSONObject().put("threadId", thread).put("content", content))
         require(result.optInt("code") == 200) { result.optString("message").ifBlank { "评论发送失败" } }
     }
 
-    suspend fun likeComment(songId: Long, commentId: Long, liked: Boolean) = withContext(Dispatchers.IO) {
+    suspend fun likeComment(thread: String, commentId: Long, liked: Boolean) = withContext(Dispatchers.IO) {
         require(cookie != null) { "请先登录网易云音乐" }
         val result = eapi(
             "/api/v1/comment/like",
             JSONObject()
-                .put("threadId", "R_SO_4_$songId")
+                .put("threadId", thread)
                 .put("commentId", commentId.toString())
                 .put("type", "0")
                 .put("t", if (liked) "1" else "0"),
@@ -749,32 +1325,49 @@ class NeteaseClient(context: Context) {
         require(result.optInt("code") == 200) { result.optString("message").ifBlank { "操作失败" } }
     }
 
-    suspend fun commentReplies(songId: Long, parentId: Long, cursor: Long = -1): Pair<List<NeteaseComment>, Long?> = withContext(Dispatchers.IO) {
+    suspend fun commentReplies(thread: String, parentId: Long, cursor: Long = -1): Pair<List<NeteaseComment>, Long?> = withContext(Dispatchers.IO) {
         val data = api(
             "/api/resource/comment/floor/get",
-            JSONObject().put("parentCommentId", parentId.toString()).put("threadId", "R_SO_4_$songId").put("time", cursor.toString()).put("limit", "20"),
+            JSONObject().put("parentCommentId", parentId.toString()).put("threadId", thread).put("time", cursor.toString()).put("limit", "20"),
         ).optJSONObject("data") ?: return@withContext emptyList<NeteaseComment>() to null
         val next = data.optLong("time").takeIf { data.optBoolean("hasMore") && it > 0 }
         data.optJSONArray("comments").objects().map(::comment) to next
     }
 
-    suspend fun replyComment(songId: Long, commentId: Long, content: String) = withContext(Dispatchers.IO) {
+    suspend fun replyComment(thread: String, commentId: Long, content: String) = withContext(Dispatchers.IO) {
         require(cookie != null) { "请先登录网易云音乐" }
         val result = eapi(
             "/api/resource/comments/reply",
-            JSONObject().put("threadId", "R_SO_4_$songId").put("commentId", commentId.toString()).put("content", content),
+            JSONObject().put("threadId", thread).put("commentId", commentId.toString()).put("content", content),
         )
         require(result.optInt("code") == 200) { result.optString("message").ifBlank { "回复发送失败" } }
     }
 
+    suspend fun comments(songId: Long, offset: Int = 0, before: Long = 0) = comments(songThread(songId), offset, before)
+
+    suspend fun postComment(songId: Long, content: String) = postComment(songThread(songId), content)
+
+    suspend fun likeComment(songId: Long, commentId: Long, liked: Boolean) = likeComment(songThread(songId), commentId, liked)
+
+    suspend fun commentReplies(songId: Long, parentId: Long, cursor: Long = -1) = commentReplies(songThread(songId), parentId, cursor)
+
+    suspend fun replyComment(songId: Long, commentId: Long, content: String) = replyComment(songThread(songId), commentId, content)
+
+    fun songThread(songId: Long) = "R_SO_4_" + songId
+
+    fun albumThread(albumId: Long) = "R_AL_3_" + albumId
+
     suspend fun userProfile(userId: Long): NeteaseProfile = withContext(Dispatchers.IO) {
         val result = api("/api/v1/user/detail/$userId", JSONObject())
         val profile = result.optJSONObject("profile") ?: error(result.optString("message").ifBlank { "找不到这个用户" })
+        // 主页背景：客户端接口有时不带 backgroundUrl，换网页接口再取一次；都没有时用背景图 id 拼出地址
+        val background = profileBackground(profile)
+            ?: runCatching { weapiBlocking("/api/v1/user/detail/$userId", JSONObject()).optJSONObject("profile")?.let(::profileBackground) }.getOrNull()
         NeteaseProfile(
             userId = profile.optLong("userId"),
             nickname = profile.optString("nickname"),
             avatarUrl = profile.optString("avatarUrl").https()?.let { "$it?param=300y300" },
-            backgroundUrl = profile.optString("backgroundUrl").https()?.let { "$it?param=1080y600" },
+            backgroundUrl = background?.let { if (it.substringBefore('?').endsWith(".gif", ignoreCase = true)) it.substringBefore('?') else it.substringBefore('?') + "?param=1080y600" },
             signature = profile.optString("signature").takeIf { it != "null" }.orEmpty(),
             followers = profile.optInt("followeds"),
             follows = profile.optInt("follows"),
@@ -794,6 +1387,16 @@ class NeteaseClient(context: Context) {
             }.distinctBy { it.second },
             eventCount = profile.optInt("eventCount"),
         )
+    }
+
+    private fun profileBackground(profile: JSONObject): String? {
+        listOf("backgroundUrl", "bgUrl", "backgroundImgUrl", "coverUrl").forEach { key ->
+            profile.optString(key).https()?.takeIf { it.startsWith("http") }?.let { return it }
+        }
+        val id = profile.optString("backgroundImgIdStr").takeIf { it.isNotBlank() && it != "null" && it != "0" }
+            ?: profile.optLong("backgroundImgId").takeIf { it > 0 }?.toString()
+            ?: return null
+        return pictureFromId(JSONObject().put("pic_str", id))
     }
 
     private fun linkLabel(url: String, type: Int): String {
@@ -922,6 +1525,7 @@ class NeteaseClient(context: Context) {
         avatarUrl = row.optString("avatarUrl").https()?.let { "$it?param=100y100" },
         signature = row.optString("signature").takeIf { it != "null" }.orEmpty(),
         followed = row.optBoolean("followed"),
+        artist = row.optInt("userType") == 4 || row.optLong("artistId") > 0 || row.optInt("accountType") == 4,
     )
 
     suspend fun collection(target: NeteasePlaylistSummary): NeteaseCollection = withContext(Dispatchers.IO) {
@@ -1031,23 +1635,163 @@ class NeteaseClient(context: Context) {
         }
     }
 
-    suspend fun scrobble(songId: Long, sourceId: Long, seconds: Int) = withContext(Dispatchers.IO) {
-        if (cookie == null || songId <= 0) return@withContext
-        val start = JSONObject().put("action", "startplay").put(
-            "json",
-            JSONObject().put("id", songId.toString()).put("type", "song").put("mainsite", "1").put("mainsiteWeb", "1").put("content", "id=$sourceId"),
+    /**
+     * 听歌上报，和官方客户端同一条路：以 Windows 桌面客户端身份把 PLV（开始播放，进「最近播放」）
+     * 和 PLD（播放结束，计入听歌排行、累计听歌数）写成 NCBL 加密日志，分两次传到
+     * clientlog3.music.163.com/api/clientlog/encrypt/upload（参考 NeteaseCloudMusicApi Enhanced 的 /scrobble/v1）。
+     * 加密日志没传成功时，退回旧的 eapi feedback/weblog（startplay + play）。
+     * 之后再提交一次播放状态（/relay/play/state/submit），官方客户端里能看到在哪台设备听到哪。
+     */
+    suspend fun scrobble(
+        songId: Long,
+        sourceId: Long,
+        seconds: Int,
+        finished: Boolean = true,
+        source: String = "list",
+        onWifi: Boolean = true,
+        totalSeconds: Int = 0,
+    ): JSONObject? = withContext(Dispatchers.IO) {
+        val musicU = cookie
+        if (musicU == null || songId <= 0) return@withContext null
+        val desktop = runCatching { scrobbleDesktop(musicU, songId, sourceId, seconds, totalSeconds, source) }
+            .onFailure { android.util.Log.w("NcmScrobble", "ncbl song=$songId failed", it) }
+            .getOrNull()
+        runCatching { submitPlayState(songId, seconds) }
+        if (desktop != null) return@withContext desktop
+        scrobbleWeblog(musicU, songId, sourceId, seconds, finished, source, onWifi)
+    }
+
+    private fun scrobbleDesktop(musicU: String, songId: Long, sourceId: Long, seconds: Int, totalSeconds: Int, source: String): JSONObject? {
+        val total = totalSeconds.takeIf { it > 0 } ?: seconds
+        val played = seconds.coerceIn(1, total.coerceAtLeast(1))
+        val song = NcblLog.Song(songId, if (sourceId > 0) sourceId.toString() else songId.toString(), source, total)
+        val ctx = NcblLog.Context(DESKTOP_VERSION, DESKTOP_VERSION_CODE, "netease", (_account.value?.vipType ?: 0).toString())
+        val csrf = csrfToken ?: preferences.getString(KEY_CSRF, null).orEmpty()
+        val nmtid = preferences.getString(KEY_NMTID, null).orEmpty()
+        val wnmcid = preferences.getString(KEY_WNMCID, null) ?: run {
+            val hex = (1..6).map { "0123456789abcdef".random() }.joinToString("")
+            "$hex.${System.currentTimeMillis()}.01.0".also { preferences.edit().putString(KEY_WNMCID, it).apply() }
+        }
+        // meta 和 Cookie 用同一组字段（客户端就是这么发的）
+        val fields = linkedMapOf(
+            "JSESSIONID-WYYY" to "",
+            "MUSIC_U" to musicU,
+            "NMTID" to nmtid,
+            "WEVNSM" to "1.0.0",
+            "WNMCID" to wnmcid,
+            "__csrf" to csrf,
+            "_iuqxldmzr_" to "33",
+            "_ntes_nnid" to ",",
+            "_ntes_nuid" to "",
+            "appver" to "$DESKTOP_VERSION.$DESKTOP_VERSION_CODE",
+            "channel" to "netease",
+            "clientSign" to "",
+            "deviceId" to anonDeviceId,
+            "mode" to "",
+            "ntes_kaola_ad" to "1",
+            "os" to "pc",
+            "osver" to DESKTOP_OSVER,
         )
-        val play = JSONObject().put("action", "play").put(
-            "json",
-            JSONObject().put("download", 0).put("end", "playend").put("id", songId.toString()).put("sourceId", sourceId.toString())
-                .put("time", seconds).put("type", "song").put("wifi", 0).put("source", "list").put("mainsite", "1").put("mainsiteWeb", "1")
-                .put("content", "id=$sourceId"),
+        val meta = JSONObject(fields as Map<*, *>).toString()
+        val cookieText = (fields.entries.filter { it.key != "_iuqxldmzr_" && it.key != "ntes_kaola_ad" } +
+            listOf(java.util.AbstractMap.SimpleEntry("__remember_me", "true"), java.util.AbstractMap.SimpleEntry("_iuqxldmzr_", "33"), java.util.AbstractMap.SimpleEntry("ntes_kaola_ad", "1")))
+            .joinToString("; ") { "${it.key}=${it.value}" }
+        val now = System.currentTimeMillis() / 1000
+        val plv = uploadNcbl(meta, cookieText, NcblLog.records(Triple(now, "_plv", NcblLog.plv(song, ctx))))
+        android.util.Log.i("NcmScrobble", "PLV song=$songId -> $plv")
+        if (!plv.optBoolean("_ok")) return null
+        val pld = uploadNcbl(meta, cookieText, NcblLog.records(Triple(now, "_pld", NcblLog.pld(song, ctx, played))))
+        android.util.Log.i("NcmScrobble", "PLD song=$songId time=$played/$total -> $pld")
+        if (!pld.optBoolean("_ok")) return null
+        return JSONObject().put("code", 200).put("plv", plv).put("pld", pld)
+    }
+
+    private fun uploadNcbl(meta: String, cookieText: String, body: String): JSONObject {
+        val payload = NcblLog.encrypt(meta, body)
+        val fileName = "op_${(10000..99999).random()}_0_${(1L..4294967295L).random()}"
+        val multipart = okhttp3.MultipartBody.Builder(java.util.UUID.randomUUID().toString().replace("-", ""))
+            .setType(okhttp3.MultipartBody.FORM)
+            .addPart(
+                okhttp3.Headers.headersOf("Content-Disposition", "form-data; name=\"file\"; filename=\"$fileName\""),
+                payload.toRequestBody("multipart/form-data".toMediaType()),
+            )
+            .build()
+        val request = Request.Builder()
+            .url("https://clientlog3.music.163.com/api/clientlog/encrypt/upload?multiupload=true")
+            .post(multipart)
+            .header("Referer", "https://music.163.com/di")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/$DESKTOP_VERSION")
+            .header("Accept-Language", "zh-CN,zh;q=0.8")
+            .header("Cookie", cookieText)
+            .build()
+        client.newCall(request).execute().use { response ->
+            val result = runCatching { JSONObject(response.body?.string().orEmpty().ifBlank { "{}" }) }.getOrDefault(JSONObject())
+            val files = result.optJSONObject("data")?.optJSONArray("successfiles")
+            val ok = result.optInt("code") == 200 && files != null && (0 until files.length()).any { files.optString(it) == fileName }
+            return result.put("_ok", ok)
+        }
+    }
+
+    /** 提交当前歌曲的播放状态（官方客户端用来显示“在其他设备继续播放”）。 */
+    private fun submitPlayState(songId: Long, progressSeconds: Int) {
+        val session = preferences.getString(KEY_PLAY_SESSION, null) ?: (1..12).map { "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".random() }.joinToString("")
+            .also { preferences.edit().putString(KEY_PLAY_SESSION, it).apply() }
+        val req = JSONObject()
+            .put("resource", JSONObject().put("id", songId.toString()).put("type", "song"))
+            .put("progress", progressSeconds.coerceAtLeast(0))
+            .put("sessionId", session)
+            .put("playMode", "list_loop")
+        val result = weapiBlocking("/api/relay/play/state/submit", JSONObject().put("playStateSubmitReq", req.toString()))
+        android.util.Log.i("NcmScrobble", "play state song=$songId -> $result")
+    }
+
+    /** 旧路：eapi feedback/weblog（startplay + play），加密日志传不上去时用。 */
+    private fun scrobbleWeblog(
+        musicU: String,
+        songId: Long,
+        sourceId: Long,
+        seconds: Int,
+        finished: Boolean,
+        source: String,
+        onWifi: Boolean,
+    ): JSONObject? {
+        val src = if (sourceId > 0) sourceId.toString() else ""
+        val start = JSONObject()
+            .put("id", songId).put("type", "song")
+            .put("mainsite", "1").put("mainsiteWeb", "1").put("content", "id=$src")
+        val play = JSONObject()
+            .put("download", 0)
+            .put("end", if (finished) "playend" else "ui")
+            .put("id", songId)
+            .put("sourceId", src)
+            .put("time", seconds.coerceAtLeast(1))
+            .put("type", "song")
+            .put("wifi", if (onWifi) 1 else 0)
+            .put("source", source)
+            .put("mainsite", "1").put("mainsiteWeb", "1")
+            .put("content", "id=$src")
+        val logs = JSONArray()
+            .put(JSONObject().put("action", "startplay").put("json", start))
+            .put(JSONObject().put("action", "play").put("json", play))
+        val header = clientHeader(
+            "osx", OSX_APPVER, OSX_OSVER,
+            mapOf("__csrf" to (csrfToken ?: preferences.getString(KEY_CSRF, null).orEmpty()), "MUSIC_U" to musicU),
         )
-        for (log in listOf(start, play)) {
-            runCatching {
-                eapiBlocking("/api/feedback/weblog", JSONObject().put("logs", JSONArray().put(log).toString()), "https://clientlog.music.163.com")
+        val params = JSONObject().put("logs", logs.toString()).put("header", JSONObject(header as Map<*, *>)).put("e_r", false)
+        val request = Request.Builder()
+            .url("https://clientlog.music.163.com/eapi/feedback/weblog")
+            .post(FormBody.Builder().add("params", eapiCipher("/api/feedback/weblog", params)).build())
+            .header("User-Agent", OSX_UA)
+            .header("Cookie", cookieLine(header))
+            .build()
+        val result = runCatching {
+            client.newCall(request).execute().use { response ->
+                rememberNmtId(response)
+                JSONObject(response.body?.string().orEmpty().ifBlank { "{}" })
             }
         }
+        android.util.Log.i("NcmScrobble", "weblog song=$songId time=$seconds end=${play.optString("end")} -> " + (result.getOrNull()?.toString() ?: result.exceptionOrNull().toString()))
+        return result.getOrNull()
     }
 
     private fun readUntil(userId: Long): Long = runCatching { preferences.getLong("read_$userId", 0L) }.getOrDefault(0L)
@@ -1072,9 +1816,11 @@ class NeteaseClient(context: Context) {
             .optJSONArray("msgs").objects()
             .map { row ->
                 val raw = row.optString("msg")
-                val card = messageCard(raw)
-                val text = if (card != null) runCatching { JSONObject(raw).optString("msg").takeIf { it != "null" }.orEmpty() }.getOrDefault("") else messageText(raw)
-                NeteaseMessage(fromMe = row.optJSONObject("fromUser")?.optLong("userId") == me, text = text, time = row.optLong("time"), card = card, raw = raw)
+                val picture = runCatching { NeteaseLinks.picture(JSONObject(raw)) }.getOrNull()
+                val card = if (picture != null) null else messageCard(raw)
+                val text = if (picture != null) runCatching { JSONObject(raw).optString("msg").takeIf { it != "null" && !(it.startsWith("[") && it.endsWith("]") && it.length <= 6 && it.trim('[', ']') !in NeteaseEmojiNames) } .orEmpty() }.getOrDefault("")
+                    else if (card != null) runCatching { JSONObject(raw).optString("msg").takeIf { it != "null" }.orEmpty() }.getOrDefault("") else messageText(raw)
+                NeteaseMessage(fromMe = row.optJSONObject("fromUser")?.optLong("userId") == me, text = text, time = row.optLong("time"), card = card, raw = raw, picture = picture)
             }
             .sortedBy { it.time }
     }
@@ -1082,7 +1828,7 @@ class NeteaseClient(context: Context) {
     suspend fun sendMessage(userId: Long, text: String) = withContext(Dispatchers.IO) {
         require(cookie != null) { "请先登录网易云音乐" }
         val result = eapi("/api/msg/private/send", JSONObject().put("type", "text").put("msg", text).put("userIds", "[$userId]"))
-        require(result.optInt("code") == 200) { result.optString("message").ifBlank { "发送失败" } }
+        require(result.optInt("code") == 200) { privateSendError(result) }
     }
 
     suspend fun shareSongToFriends(songId: Long, userIds: List<Long>, note: String) = withContext(Dispatchers.IO) {
@@ -1095,10 +1841,140 @@ class NeteaseClient(context: Context) {
         require(result.optInt("code") == 200) { result.optString("message").ifBlank { "分享失败" } }
     }
 
-    suspend fun shareSongToFeed(songId: Long, text: String) = withContext(Dispatchers.IO) {
+    /** 私信发官方卡片：type 为 song / playlist / album。 */
+    suspend fun sendResource(userId: Long, type: String, id: Long, note: String = "") = withContext(Dispatchers.IO) {
         require(cookie != null) { "请先登录网易云音乐" }
-        val result = eapi("/api/share/friends/resource", JSONObject().put("type", "song").put("msg", text.take(140)).put("id", songId.toString()))
-        require(result.optInt("code") == 200) { result.optString("message").ifBlank { "分享失败" } }
+        val result = eapi(
+            "/api/msg/private/send",
+            JSONObject().put("id", id.toString()).put("msg", note).put("type", type).put("userIds", "[$userId]"),
+        )
+        require(result.optInt("code") == 200) { privateSendError(result) }
+    }
+
+    private fun privateSendError(result: JSONObject): String = when (result.optInt("code")) {
+        315 -> "根据对方设置，你没有该操作权限"
+        405, 406 -> "发送太频繁，请稍后再试"
+        408 -> "请不要重复发送"
+        else -> result.optString("message").takeIf { it.isNotBlank() && it != "null" } ?: result.optString("msg").takeIf { it.isNotBlank() && it != "null" } ?: "发送失败"
+    }
+
+    /** 删除和某人的整段私信（官方网页版「删除会话」，只删自己这边）。 */
+    suspend fun deleteConversation(userId: Long) = withContext(Dispatchers.IO) {
+        require(cookie != null) { "请先登录网易云音乐" }
+        val params = JSONObject().put("userId", userId.toString())
+        val result = runCatching { eapiBlocking("/api/msg/private/delete", JSONObject(params.toString())) }.getOrNull()?.takeIf { it.optInt("code") == 200 }
+            ?: weapiBlocking("/api/msg/private/delete", JSONObject(params.toString()))
+        require(result.optInt("code") == 200) { result.optString("message").takeIf { it.isNotBlank() && it != "null" } ?: "删除失败" }
+    }
+
+    /**
+     * 拉黑 / 移出黑名单。接口路径 /api/blacklist/add|delete 已确认存在，
+     * 但参数名没有公开资料，这里按常见写法依次尝试，任一返回 200 即算成功。
+     */
+    suspend fun setBlocked(userId: Long, blocked: Boolean) = withContext(Dispatchers.IO) {
+        require(cookie != null) { "请先登录网易云音乐" }
+        val path = if (blocked) "/api/blacklist/add" else "/api/blacklist/delete"
+        val attempts = listOf(
+            JSONObject().put("userId", userId.toString()),
+            JSONObject().put("id", userId.toString()),
+            JSONObject().put("ids", "[$userId]"),
+            JSONObject().put("userIds", "[$userId]"),
+            JSONObject().put("blackUserId", userId.toString()),
+            JSONObject().put("targetUserId", userId.toString()),
+        )
+        var last: String? = null
+        for (params in attempts) {
+            val result = runCatching { eapiBlocking(path, params) }.getOrElse { last = it.message; null } ?: continue
+            if (result.optInt("code") == 200) return@withContext
+            last = result.optString("message").takeIf { it.isNotBlank() && it != "null" } ?: result.optString("msg").takeIf { it.isNotBlank() && it != "null" }
+            if (result.optInt("code") == 301) break
+        }
+        error(last?.takeIf { !it.startsWith("网易云请求失败") } ?: if (blocked) "拉黑失败：网易云没有接受这次请求" else "移出黑名单失败")
+    }
+
+    /** 举报用户。同 [setBlocked]，参数按常见写法依次尝试。 */
+    suspend fun reportUser(userId: Long, reason: String) = withContext(Dispatchers.IO) {
+        require(cookie != null) { "请先登录网易云音乐" }
+        val attempts = listOf(
+            JSONObject().put("userId", userId.toString()).put("reason", reason),
+            JSONObject().put("id", userId.toString()).put("reason", reason),
+            JSONObject().put("userId", userId.toString()).put("reason", reason).put("type", "0"),
+            JSONObject().put("targetUserId", userId.toString()).put("reason", reason),
+            JSONObject().put("userId", userId.toString()).put("content", reason),
+        )
+        var last: String? = null
+        for (params in attempts) {
+            val result = runCatching { eapiBlocking("/api/report/reportuser", params) }.getOrElse { last = it.message; null } ?: continue
+            if (result.optInt("code") == 200) return@withContext
+            last = result.optString("message").takeIf { it.isNotBlank() && it != "null" } ?: result.optString("msg").takeIf { it.isNotBlank() && it != "null" }
+            if (result.optInt("code") == 301) break
+        }
+        error(last?.takeIf { !it.startsWith("网易云请求失败") } ?: "举报失败：网易云没有接受这次请求")
+    }
+
+    /** 以官方歌曲卡片发到动态；pics 为 uploadEventPicture 返回的图片信息。 */
+    suspend fun shareSongToFeed(songId: Long, text: String, pics: List<JSONObject> = emptyList()) = publishEvent(text, songId, pics, 0)
+
+    /**
+     * 发动态：带歌曲时是官方歌曲卡片，不带就是纯文字 / 图片动态。
+     * privacy 不是「所有人」时，发完再单独改可见范围（发布接口本身不收这个参数）。
+     */
+    suspend fun publishEvent(text: String, songId: Long?, pics: List<JSONObject>, privacy: Int): Long? = withContext(Dispatchers.IO) {
+        require(cookie != null) { "请先登录网易云音乐" }
+        require(songId != null || pics.isNotEmpty() || text.isNotBlank()) { "写点什么再发布吧" }
+        val params = JSONObject()
+            .put("type", if (songId != null) "song" else "noresource")
+            .put("msg", text.take(140))
+            .put("uuid", "publish-${System.currentTimeMillis()}" + (1..5).map { "0123456789abcdefghijklmnopqrstuvwxyz".random() }.joinToString(""))
+        if (songId != null) params.put("id", songId.toString())
+        if (pics.isNotEmpty()) params.put("pics", JSONArray(pics).toString())
+        // 网页版带图发动态走 weapi；不带图时沿用 eapi，失败再互相兜底
+        val webFirst = pics.isNotEmpty() || songId == null
+        val first = runCatching { if (webFirst) weapiBlocking("/api/share/friends/resource", params) else eapi("/api/share/friends/resource", params) }.getOrNull()
+        val result = if (first?.optInt("code") == 200) first
+            else runCatching { if (webFirst) eapi("/api/share/friends/resource", params) else weapiBlocking("/api/share/friends/resource", params) }.getOrNull() ?: first
+        require(result?.optInt("code") == 200) { result?.optString("message")?.takeIf { it.isNotBlank() && it != "null" } ?: "发布失败（${result?.optInt("code")}）" }
+        val id = result?.optJSONObject("event")?.optLong("id")?.takeIf { it > 0 } ?: result?.optLong("id")?.takeIf { it > 0 }
+        if (privacy != 0) {
+            val target = id ?: run { Thread.sleep(800); myLatestEventId() }
+            require(target != null) { "已发布，但没能设置可见范围，请在动态菜单里再设一次" }
+            runCatching { setEventPrivacy(target, privacy) }.onFailure { error("已发布，但可见范围设置失败：${it.message}") }
+        }
+        id
+    }
+
+    /** 上传一张动态配图（与网页版相同：申请 NOS 凭证 → 上传 → 登记为动态图片），返回 picInfo。 */
+    suspend fun uploadEventPicture(bytes: ByteArray): JSONObject = withContext(Dispatchers.IO) {
+        require(cookie != null) { "请先登录网易云音乐" }
+        val alloc = weapiBlocking(
+            "/api/nos/token/alloc",
+            JSONObject()
+                .put("bucket", "yyimgs")
+                .put("ext", "jpg")
+                .put("filename", "olbyine_${System.currentTimeMillis()}.jpg")
+                .put("local", "false")
+                .put("nos_product", "0")
+                .put("return_body", "{\"code\":200,\"size\":\"\$(ObjectSize)\"}")
+                .put("type", "other"),
+        )
+        val token = alloc.optJSONObject("result") ?: error(alloc.optString("message").takeIf { it.isNotBlank() && it != "null" } ?: "图片上传失败：拿不到上传凭证")
+        val key = token.optString("objectKey")
+        val docId = token.optString("docId")
+        require(key.isNotBlank() && token.optString("token").isNotBlank()) { "图片上传失败：上传凭证无效" }
+        val upload = Request.Builder()
+            .url("https://nosup-hz1.127.net/yyimgs/$key?offset=0&complete=true&version=1.0")
+            .header("x-nos-token", token.optString("token"))
+            .post(bytes.toRequestBody("image/jpeg".toMediaType()))
+            .build()
+        client.newCall(upload).execute().use { response -> require(response.isSuccessful) { "图片上传失败（HTTP ${response.code}）" } }
+        val registered = weapiBlocking("/api/upload/event/img/v1", JSONObject().put("imgid", docId).put("format", "jpg"))
+        val info = registered.optJSONObject("picInfo")
+            ?: error(registered.optString("message").takeIf { it.isNotBlank() && it != "null" } ?: "图片登记失败（${registered.optInt("code")}）")
+        listOf(
+            "originId" to "originIdStr", "squareId" to "squareIdStr", "rectangleId" to "rectangleIdStr",
+            "pcSquareId" to "pcSquareIdStr", "pcRectangleId" to "pcRectangleIdStr", "originJpgId" to "originJpgIdStr",
+        ).forEach { (field, text) -> info.optString(text).takeIf { it.isNotBlank() && it != "null" }?.let { info.put(field, it) } }
+        info
     }
 
     suspend fun follows(offset: Int = 0): List<NeteaseFriend> = withContext(Dispatchers.IO) {
@@ -1141,7 +2017,7 @@ class NeteaseClient(context: Context) {
             id = id,
             name = artist.optString("name"),
             avatarUrl = (artist.optString("avatar").https() ?: artist.optString("picUrl").https() ?: artist.optString("img1v1Url").https())?.let { "$it?param=400y400" },
-            coverUrl = (artist.optString("cover").https() ?: artist.optString("picUrl").https())?.let { "$it?param=1080y720" },
+            coverUrl = (artist.optString("cover").https() ?: artist.optString("picUrl").https())?.let { "$it?param=1600y1080" },
             alias = (artist.optJSONArray("alias") ?: artist.optJSONArray("transNames")).strings().joinToString(" / "),
             identity = head?.optJSONObject("identify")?.optString("imageDesc")?.takeIf { it != "null" }
                 ?: artist.optJSONArray("identities").strings().joinToString("、"),
@@ -1241,6 +2117,28 @@ class NeteaseClient(context: Context) {
             .map { (_, same) -> same.maxBy { it.entries.size } }
     }
 
+    /** 从网易云音乐百科里取曲风，比如「流行」「华语流行」「摇滚」。百科里没有时返回空列表。 */
+    suspend fun songGenres(songId: Long): List<String> {
+        val sections = songWiki(songId)
+        val split = Regex("\\s*[/、,，·|]\\s*|\\s+-\\s+")
+        val found = LinkedHashSet<String>()
+        fun add(raw: String) {
+            raw.split(split).map { it.trim().trim('#') }
+                .filter { it.isNotBlank() && it.length <= 16 && !it.contains("曲风") && it != "null" }
+                .forEach(found::add)
+        }
+        sections.forEach { section ->
+            val genreSection = section.title.contains("曲风") || section.title.contains("风格")
+            section.entries.forEach { entry ->
+                when {
+                    entry.title.contains("曲风") || entry.title.contains("风格") -> add(entry.text)
+                    genreSection -> add(entry.title)
+                }
+            }
+        }
+        return found.take(6)
+    }
+
     private fun collectBlocks(node: Any?, depth: Int, found: (JSONObject) -> Unit) {
         if (depth > 8) return
         when (node) {
@@ -1255,33 +2153,87 @@ class NeteaseClient(context: Context) {
         }
     }
 
-    private fun wikiSection(block: JSONObject): NeteaseWikiSection? {
-        val ui = block.optJSONObject("uiElement")
-        val title = ui?.optJSONObject("mainTitle")?.optString("title")?.takeIf { it.isNotBlank() && it != "null" }
-            ?: block.optString("blockTitle").takeIf { it.isNotBlank() && it != "null" } ?: ""
-        val entries = block.optJSONArray("creatives").objects().mapNotNull { creative ->
-            val cui = creative.optJSONObject("uiElement")
-            val name = cui?.optJSONObject("mainTitle")?.optString("title")?.takeIf { it.isNotBlank() && it != "null" }.orEmpty()
-            val texts = LinkedHashSet<String>()
-            cui?.optJSONArray("textLinks").objects().forEach { texts += it.optString("text") }
-            cui?.optJSONArray("descriptions").objects().forEach { texts += it.optString("description") }
-            cui?.optJSONObject("subTitle")?.optString("title")?.let { texts += it }
-            creative.optJSONArray("resources").objects().forEach { resource ->
-                val rui = resource.optJSONObject("uiElement")
-                rui?.optJSONObject("mainTitle")?.optString("title")?.let { texts += it }
-                rui?.optJSONObject("subTitle")?.optString("title")?.let { texts += it }
-                rui?.optJSONArray("descriptions").objects().forEach { texts += it.optString("description") }
-            }
-            val text = texts.map(String::trim).filter { it.isNotBlank() && it != "null" && it != name }.joinToString("、")
-            val image = cui?.optJSONArray("images").objects().firstOrNull()?.optString("imageUrl")?.https()
-                ?: cui?.optJSONObject("image")?.optString("imageUrl")?.https()
-                ?: creative.optJSONArray("resources").objects().firstNotNullOfOrNull { r ->
-                    r.optJSONObject("uiElement")?.optJSONArray("images").objects().firstOrNull()?.optString("imageUrl")?.https()
-                }
-            if (name.isBlank() && text.isBlank()) null else NeteaseWikiEntry(name, text, image)
+    private fun wikiSection(block: JSONObject): NeteaseWikiSection? = NeteaseWikiParser.section(block)
+
+    suspend fun songSheets(songId: Long): List<NeteaseSheet> = withContext(Dispatchers.IO) {
+        val data = runCatching {
+            api("/api/music/sheet/list/v1", JSONObject().put("id", songId.toString()).put("abTest", "b"))
+        }.getOrNull()?.optJSONObject("data") ?: return@withContext emptyList()
+        data.optJSONArray("musicSheetSimpleInfoVOS").objects().mapNotNull { item ->
+            val id = item.optLong("id").takeIf { it > 0 } ?: return@mapNotNull null
+            val types = item.optJSONArray("type").objects().map { it.optString("name") }.filter { it.isNotBlank() }
+            NeteaseSheet(
+                id = id,
+                songId = songId,
+                name = item.optString("name").ifBlank { "乐谱" },
+                instrument = types.firstOrNull().orEmpty(),
+                pageCount = item.optInt("totalPageSize"),
+                musicKey = item.optString("musicKey"),
+                playVersion = item.optString("playVersion"),
+                difficulty = item.optString("difficulty"),
+                coverUrl = item.optString("coverImageUrl").https(),
+                userName = "",
+                sourceDesc = item.optString("sourceDesc").takeIf { it != "null" }.orEmpty(),
+                types = types,
+                source = item.optInt("source"),
+            )
         }
-        return if (entries.isEmpty()) null else NeteaseWikiSection(title, entries)
     }
+
+    suspend fun sheetInfo(sheetId: Long): NeteaseSheet? = withContext(Dispatchers.IO) {
+        val data = runCatching {
+            api(
+                "/api/music/sheet/info",
+                JSONObject().put("id", sheetId.toString()).put("musicSheetId", sheetId.toString()),
+            )
+        }.getOrNull()?.optJSONObject("data") ?: return@withContext null
+        val id = data.optLong("id").takeIf { it > 0 } ?: sheetId
+        val types = data.optJSONArray("type").objects().map { it.optString("name") }.filter { it.isNotBlank() }
+        NeteaseSheet(
+            id = id,
+            songId = data.optLong("songId"),
+            name = data.optString("name").ifBlank { "乐谱" },
+            instrument = data.optString("typeDesc").takeIf { it != "null" }.orEmpty(),
+            pageCount = data.optInt("totalPageSize"),
+            musicKey = data.optString("musicKey"),
+            playVersion = data.optString("playVersion"),
+            difficulty = data.optString("difficulty"),
+            coverUrl = data.optString("coverImageUrl").https(),
+            userName = data.optString("userName").takeIf { it != "null" }.orEmpty(),
+            sourceDesc = data.optString("sourceDesc").takeIf { it != "null" }.orEmpty(),
+            canView = data.optBoolean("canView", true),
+            types = types,
+            source = data.optInt("source"),
+        )
+    }
+
+    suspend fun sheetPages(sheetId: Long): List<String> = withContext(Dispatchers.IO) {
+        val data = runCatching {
+            api("/api/music/sheet/preview/info", JSONObject().put("id", sheetId.toString()))
+        }.getOrNull()?.optJSONArray("data") ?: return@withContext emptyList()
+        data.objects()
+            .sortedBy { it.optInt("pageNumber") }
+            .mapNotNull { it.optString("url").https() }
+    }
+
+    suspend fun sheetZip(sheetId: Long): ByteArray = withContext(Dispatchers.IO) {
+        val url = sheetDownloadUrl(sheetId) ?: error("乐谱暂时无法下载")
+        val request = Request.Builder().url(url)
+            .header("User-Agent", "Mozilla/5.0")
+            .build()
+        client.newCall(request).execute().use { response ->
+            require(response.isSuccessful) { "下载乐谱失败（HTTP ${response.code}）" }
+            response.body?.bytes() ?: error("下载乐谱失败")
+        }
+    }
+
+    suspend fun sheetDownloadUrl(sheetId: Long): String? = withContext(Dispatchers.IO) {
+        val data = runCatching {
+            api("/api/music/sheet/download/info", JSONObject().put("id", sheetId.toString()))
+        }.getOrNull()?.optJSONObject("data") ?: return@withContext null
+        data.optString("url").https()
+    }
+
     suspend fun songFacts(songId: Long): List<Pair<String, String>> = withContext(Dispatchers.IO) {
         if (cookie == null) return@withContext emptyList()
         val data = runCatching { eapi("/api/rep/ugc/song/get", JSONObject().put("songId", songId.toString())).optJSONObject("data") }.getOrNull()
@@ -1331,263 +2283,6 @@ class NeteaseClient(context: Context) {
     fun wikiEditorUrl(songId: Long) = "https://music.163.com/#/wiki/song?songId=$songId"
 
     internal fun webCookie(): String? = cookie
-
-    @Volatile
-    var lastImRequestId: String = ""
-
-    suspend fun listenStatus(): NeteaseListenRoom? = withContext(Dispatchers.IO) {
-        if (cookie == null) return@withContext null
-        val data = eapi("/api/listen/together/status/get", JSONObject()).optJSONObject("data") ?: return@withContext null
-        val room = data.optJSONObject("roomInfo") ?: return@withContext null
-        if (!data.optBoolean("inRoom", true) && room.optString("roomId").isBlank()) return@withContext null
-        listenRoom(room)
-    }
-
-    suspend fun listenCreate(): NeteaseListenRoom = withContext(Dispatchers.IO) {
-        require(cookie != null) { "请先登录网易云音乐" }
-        val result = eapi("/api/listen/together/room/create", JSONObject().put("refer", "songplay_more"))
-        val room = result.optJSONObject("data")?.optJSONObject("roomInfo") ?: error(result.optString("message").ifBlank { "无法创建房间" })
-        listenRoom(room).copy(host = true, inviterId = _account.value?.userId ?: 0L)
-    }
-
-    suspend fun listenCheck(roomId: String): NeteaseListenRoom? = withContext(Dispatchers.IO) {
-        val room = eapi("/api/listen/together/room/check", JSONObject().put("roomId", roomId)).optJSONObject("data")?.optJSONObject("roomInfo")
-        room?.let(::listenRoom)
-    }
-
-    suspend fun listenAccept(roomId: String, inviterId: Long): NeteaseListenRoom = withContext(Dispatchers.IO) {
-        require(cookie != null) { "请先登录网易云音乐" }
-        val result = eapi("/api/listen/together/play/invitation/accept", JSONObject().put("refer", "inbox_invite").put("roomId", roomId).put("inviterId", inviterId.toString()))
-        require(result.optInt("code") == 200) { result.optString("message").ifBlank { "无法加入房间（可能已结束）" } }
-        (result.optJSONObject("data")?.optJSONObject("roomInfo")?.let(::listenRoom) ?: NeteaseListenRoom(roomId, inviterId, emptyList(), false, result.optJSONObject("data")?.optString("chatRoomId"))).copy(host = false)
-    }
-
-    suspend fun listenEnd(roomId: String) = withContext(Dispatchers.IO) {
-        runCatching { eapi("/api/listen/together/end/v2", JSONObject().put("roomId", roomId)) }
-        Unit
-    }
-
-    suspend fun listenCommand(
-        roomId: String,
-        type: String,
-        progressMs: Long,
-        playing: Boolean,
-        formerSongId: Long,
-        targetSongId: Long,
-        seq: Int,
-    ) = withContext(Dispatchers.IO) {
-        val info = JSONObject().put("commandType", type).put("progress", progressMs).put("playStatus", if (playing) "PLAY" else "PAUSE")
-            .put("formerSongId", formerSongId.toString()).put("targetSongId", targetSongId.toString()).put("clientSeq", seq)
-            eapi("/api/listen/together/play/command/report", JSONObject().put("roomId", roomId).put("commandInfo", info.toString()))
-            Unit
-        }
-
-    suspend fun listenSyncList(
-        roomId: String,
-        songIds: List<Long>,
-        version: Int,
-        anchorSongId: Long = 0L,
-        anchorPosition: Long = -1L,
-        userId: Long = 0L,
-    ) = withContext(Dispatchers.IO) {
-        val me = _account.value?.userId ?: 0L
-        val ids = JSONArray().apply { songIds.forEach { put(it.toString()) } }
-        val param = JSONObject().put("commandType", "REPLACE")
-            .put("version", JSONArray().put(JSONObject().put("userId", if (userId > 0L) userId else me).put("version", version)))
-            .put("playMode", "ORDER_LOOP")
-            .put("anchorSongId", anchorSongId.takeIf { it > 0L }?.toString().orEmpty())
-            .put("anchorPosition", anchorPosition.takeIf { it >= 0L } ?: -1L)
-            .put("randomList", JSONArray())
-            .put("displayList", ids)
-        eapi("/api/listen/together/sync/list/command/report", JSONObject().put("roomId", roomId).put("playlistParam", param.toString()))
-        Unit
-    }
-
-    suspend fun listenHeartbeat(roomId: String, songId: Long, playing: Boolean, progressMs: Long) = withContext(Dispatchers.IO) {
-        runCatching {
-            eapi(
-                "/api/listen/together/heartbeat",
-                JSONObject().put("roomId", roomId).put("songId", songId.toString()).put("playStatus", if (playing) "PLAY" else "PAUSE").put("progress", progressMs.toString()),
-            )
-        }
-        Unit
-    }
-
-    data class NeteaseListenSync(
-        val ids: List<Long>,
-        val songId: Long? = null,
-        val progress: Long? = null,
-        val playing: Boolean? = null,
-        val seq: Long = 0L,
-        val fromMe: Boolean = false,
-        val commandType: String? = null,
-        val listed: Boolean = true,
-        val roomSongId: Long? = null,
-    )
-
-    @Volatile
-    internal var lastListenSeq: Long = 0L
-
-    fun appliedListenSeq(): Long = lastListenSeq
-
-    fun markListenSeq(seq: Long) {
-        if (seq > lastListenSeq) lastListenSeq = seq
-    }
-
-    @Volatile
-    var lastListenSyncRaw: String? = null
-        private set
-
-    data class ListenImAccount(val accId: String, val token: String, val addresses: List<String>)
-
-    suspend fun listenImAccount(): ListenImAccount? = withContext(Dispatchers.IO) {
-        val musicU = cookie ?: return@withContext null
-        val now = System.currentTimeMillis()
-        val requestId = "${now}_${(now % 1000).toString().padStart(4, '0')}"
-        lastImRequestId = requestId
-        val cookieHeader = "MUSIC_U=$musicU; osver=15.5; os=osx; appver=3.1.10.5100; channel=netease; versioncode=140; " +
-            "buildver=${now / 1000}; resolution=1920x1080; requestId=$requestId"
-        val request = Request.Builder()
-            .url("https://interface3.music.163.com/api/middle/im/token/get?bizName=music_listenTogether")
-            .header("Cookie", "os=pc" + (cookie?.let { "; MUSIC_U=$it" } ?: ""))
-            .header("Accept", "application/json")
-            .header("Accept-Language", "zh-CN,zh;q=0.9")
-            .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-            .build()
-        runCatching {
-            client.newCall(request).execute().use { response ->
-                val body = runCatching { JSONObject(response.body?.string().orEmpty().ifBlank { "{}" }) }.getOrNull() ?: return@runCatching null
-                val data = body.optJSONObject("data") ?: return@runCatching null
-                val accId = data.optString("accId").takeIf { it.isNotBlank() && it != "null" } ?: return@runCatching null
-                val token = data.optString("token").takeIf { it.isNotBlank() && it != "null" } ?: return@runCatching null
-                val addresses = data.optJSONArray("addr")?.let { array ->
-                    (0 until array.length()).mapNotNull { array.optString(it).takeIf { value -> value.isNotBlank() } }
-                }.orEmpty()
-                ListenImAccount(accId, token, addresses)
-            }
-        }.getOrNull()
-    }
-
-    suspend fun listenSync(roomId: String): NeteaseListenSync? = withContext(Dispatchers.IO) {
-        val response = eapi("/api/listen/together/sync/playlist/get", JSONObject().put("roomId", roomId))
-        lastListenSyncRaw = response.toString()
-        val data = response.optJSONObject("data") ?: return@withContext null
-        val playlist = data.optJSONObject("playlist") ?: data
-        val play = listOfNotNull(
-            data.optJSONObject("playCommand"),
-            data.optJSONObject("playInfo"),
-            data.optJSONObject("currentPlay"),
-            data.optJSONObject("commandInfo"),
-            playlist.optJSONObject("playInfo"),
-            playlist.optJSONObject("currentPlay"),
-            data.optJSONObject("roomInfo")?.optJSONObject("playInfo"),
-            data.optJSONObject("roomInfo")?.optJSONObject("playCommand"),
-        ).firstOrNull { it.listenLong("songId", "targetSongId", "currentSongId") != null } ?: findPlayState(data)
-        val status = play?.listenString("playStatus", "playState", "status", "playOrPause")
-        val playing = when {
-            play?.has("playing") == true -> play.optBoolean("playing")
-            status == null -> null
-            status.equals("PLAY", true) || status.equals("PLAYING", true) -> true
-            status.equals("PAUSE", true) || status.equals("PAUSED", true) -> false
-            else -> null
-        }
-        val seq = play?.listenLong("serverSeq") ?: 0L
-        val fromMe = play?.listenLong("userId")?.let { it == (_account.value?.userId ?: 0L) } ?: false
-        if (seq > 0L && seq > lastListenSeq) lastListenSeq = seq
-        val anchorSong = playlist.listenLong("anchorSongId", "anchor_song_id") ?: data.listenLong("anchorSongId")
-        val anchorPosition = (playlist.listenLong("anchorPosition", "anchor_position") ?: data.listenLong("anchorPosition"))?.takeIf { it >= 0 }
-        NeteaseListenSync(
-            ids = playlist.listenIds(),
-            songId = play?.listenLong("songId", "targetSongId", "currentSongId") ?: anchorSong,
-            progress = play?.listenLong("progress", "position", "playPosition", "currentPosition")?.takeIf { it >= 0 } ?: anchorPosition,
-            playing = playing,
-            seq = seq,
-            fromMe = fromMe,
-            commandType = play?.listenString("commandType")?.uppercase(),
-            listed = true,
-            roomSongId = anchorSong?.takeIf { it > 0L } ?: play?.listenLong("formerSongId"),
-        )
-    }
-
-    fun mergeListenCommand(command: com.olbyine.music.data.ListenTogetherIm.Command): NeteaseListenSync {
-        if ((command.seq ?: 0L) > lastListenSeq) lastListenSeq = command.seq ?: 0L
-        val me = _account.value?.userId ?: 0L
-        return NeteaseListenSync(
-            ids = emptyList(),
-            songId = command.songId,
-            progress = command.progress,
-            playing = command.playing,
-            seq = command.seq ?: 0L,
-            fromMe = command.from != null && me != 0L && command.from.toLongOrNull() == me,
-            commandType = command.type,
-            listed = false,
-        )
-    }
-
-    private fun findPlayState(root: JSONObject): JSONObject? {
-        var found: JSONObject? = null
-        fun visit(node: JSONObject?, depth: Int) {
-            if (node == null || found != null || depth > 5) return
-            val song = node.listenLong("songId", "targetSongId", "currentSongId")
-            val status = node.listenString("playStatus", "playState", "playOrPause")
-            val progress = node.listenLong("progress", "playPosition", "currentPosition")
-            if (song != null && (status != null || progress != null)) {
-                found = node
-                return
-            }
-            val keys = node.keys()
-            while (keys.hasNext()) {
-                when (val value = node.opt(keys.next())) {
-                    is JSONObject -> visit(value, depth + 1)
-                    is JSONArray -> for (index in 0 until value.length()) visit(value.optJSONObject(index), depth + 1)
-                    else -> Unit
-                }
-                if (found != null) return
-            }
-        }
-        visit(root, 0)
-        return found
-    }
-
-    private fun JSONObject.listenLong(vararg keys: String): Long? =
-        keys.firstNotNullOfOrNull { key -> optString(key).trim().takeIf { it.isNotBlank() && it != "null" }?.toLongOrNull() }
-
-    private fun JSONObject.listenString(vararg keys: String): String? =
-        keys.firstNotNullOfOrNull { key -> optString(key).trim().takeIf { it.isNotBlank() && it != "null" } }
-
-    private fun JSONObject.listenIds(): List<Long> {
-        val array = listOf(
-            optJSONObject("displayList")?.optJSONArray("result"),
-            optJSONArray("displayList"),
-            optJSONObject("displayList")?.optJSONArray("ids"),
-            optJSONObject("randomList")?.optJSONArray("result"),
-            optJSONArray("result"),
-        ).firstOrNull { it != null && it.length() > 0 } ?: return emptyList()
-        return (0 until array.length()).mapNotNull { index ->
-            when (val row = array.opt(index)) {
-                is String -> row.toLongOrNull()
-                is Number -> row.toLong()
-                is JSONObject -> row.listenLong("id", "songId")
-                else -> null
-            }
-        }
-    }
-
-    fun listenInviteLink(room: NeteaseListenRoom, songId: Long?) =
-        "https://st.music.163.com/listen-together/share/?songId=${songId ?: 0}&roomId=${room.roomId}&inviterId=${room.inviterId}"
-
-    private fun listenRoom(room: JSONObject): NeteaseListenRoom = NeteaseListenRoom(
-        roomId = room.optString("roomId"),
-        chatRoomId = room.optString("chatRoomId").takeIf { it.isNotBlank() && it != "null" },
-        startedAt = listOf("createTime", "startTime", "createAt", "ctime")
-            .firstNotNullOfOrNull { key -> room.optLong(key).takeIf { it > 0L } }
-            ?.let { if (it < 10_000_000_000L) it * 1000L else it } ?: 0L,
-        inviterId = room.optLong("creatorId", room.optLong("inviterId")),
-        users = room.optJSONArray("roomUsers").objects().map { user ->
-            NeteaseFriend(user.optLong("userId"), user.optString("nickname"), user.optString("avatarUrl").https()?.let { "$it?param=100y100" })
-        },
-        host = room.optLong("creatorId") != 0L && room.optLong("creatorId") == _account.value?.userId,
-    )
 
     private fun JSONArray?.strings(): List<String> = this?.let { array -> (0 until array.length()).mapNotNull { array.optString(it).takeIf { s -> s.isNotBlank() && s != "null" } } }.orEmpty()
 
@@ -1733,7 +2428,87 @@ class NeteaseClient(context: Context) {
             albumId = album?.optLong("id")?.takeIf { it > 0 } ?: 0,
             artistIds = artistRows.map { it.optLong("id") }.filter { it > 0 },
             mvId = row.optLong("mv").takeIf { it > 0 } ?: row.optLong("mvid").takeIf { it > 0 } ?: 0,
+            disc = NeteaseAlbumLayout.disc(row),
         )
+    }
+
+    suspend fun listenTogetherRequest(operation: String, params: JSONObject = JSONObject(), expectedUid: Long? = account.value?.userId, beforeSend: () -> Unit = {}): JSONObject {
+        require(signedIn && expectedUid != null && account.value?.userId == expectedUid) { "请先登录网易云音乐" }
+        val sessionCookie = cookie
+        val sessionCsrf = csrfToken ?: cookieJar["__csrf"].orEmpty()
+        val sessionNmtId = cookieJar["NMTID"]
+        val paths = mapOf(
+            "preview" to "/api/listen/together/multi/landing/info/get",
+            "create" to "/api/listen/together/multi/room/create",
+            "join" to "/api/listen/together/multi/match/ack",
+            "status" to "/api/listen/together/multi/match/status/get",
+            "heartbeat" to "/api/listen/together/multi/match/heartbeat",
+            "operate" to "/api/listen/together/multi/match/song/operate",
+            "leave" to "/api/listen/together/multi/match/exit",
+            "match" to "/api/listen/together/multi/match",
+            "cancelMatch" to "/api/listen/together/multi/match/cancel",
+            "chatHistory" to "/api/listen/together/multi/match/msg/history",
+            "chatSend" to "/api/middle/im/chatroom/send",
+            "invite" to "/api/msg/private/send",
+            "imToken" to "/api/middle/im/token/get",
+            "songInfo" to "/api/listen/together/multi/played/song/info",
+            "queue" to "/api/listen/together/multi/match/wait/song/list",
+            "played" to "/api/listen/together/multi/match/played/song/list",
+        )
+        val path = paths[operation] ?: error("不支持的一起听操作")
+        if (operation in setOf("create", "join", "match", "operate")) {
+            // 校验令牌拿不到时照样发请求，交给服务端判断，避免整条加入流程被这一步卡死
+            val token = runCatching { withContext(Dispatchers.IO) {
+                val tokenRequest = Request.Builder().url("https://ac.dun.163yun.com/v3/b?pn=YD00000558929251").get().build()
+                client.newCall(tokenRequest).execute().use { response ->
+                    require(response.isSuccessful) { "网易云请求校验暂不可用" }
+                    val body = response.body?.string().orEmpty()
+                    val values = runCatching { JSONArray(body.substringAfter("null(").substringBeforeLast(')')) }.getOrNull()
+                    require(values?.optInt(0) == 200) { "未取得网易云请求校验令牌" }
+                    values.optString(2).takeIf { it.isNotBlank() } ?: error("请求校验令牌为空")
+                }
+            } }.getOrNull()
+            if (token != null) params.put("checkToken", token)
+        }
+        return withContext(Dispatchers.IO) {
+            check(account.value?.userId == expectedUid && cookie == sessionCookie) { "网易云账号已变化，请重试" }
+            beforeSend()
+            val request = eapiRequest(path, params, sessionCookie = sessionCookie, sessionCsrf = sessionCsrf, sessionNmtId = sessionNmtId)
+            beforeSend()
+            check(account.value?.userId == expectedUid && cookie == sessionCookie) { "网易云账号已变化，请重试" }
+            client.newBuilder().retryOnConnectionFailure(false).build().newCall(request).execute().use { response ->
+                require(response.isSuccessful) { "一起听请求失败（HTTP ${response.code}）" }
+                val result = JSONObject(response.body?.string().orEmpty().ifBlank { "{}" })
+                check(account.value?.userId == expectedUid && cookie == sessionCookie) { "网易云账号已变化，请重试" }
+                result
+            }
+        }
+    }
+
+    /**
+     * 展开网易云分享短链接（163cn.tv 等）：逐跳跟随跳转，拿到带房间号的完整链接；
+     * 跳转里没有时再读落地页，从页面里找房间号。
+     */
+    suspend fun expandShareLink(url: String): String = withContext(Dispatchers.IO) {
+        val noRedirect = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36 NeteaseMusic/9.1.0"
+        var current = url
+        val seen = StringBuilder(url)
+        repeat(6) {
+            val request = Request.Builder().url(current).header("User-Agent", ua).get().build()
+            val next = noRedirect.newCall(request).execute().use { response ->
+                val location = response.header("Location")
+                if (location == null) {
+                    val body = response.body?.source()?.let { source -> source.request(256 * 1024); source.buffer.clone().readUtf8() }.orEmpty()
+                    seen.append('\n').append(body)
+                }
+                location?.let { response.request.url.resolve(it)?.toString() ?: it }
+            } ?: return@withContext seen.toString()
+            seen.append('\n').append(next)
+            if (next.startsWith("orpheus://", true) || runCatching { ListenTogetherProtocol.parseInvitation(next) }.isSuccess) return@withContext seen.toString()
+            current = next
+        }
+        seen.toString()
     }
 
     private suspend fun eapi(path: String, params: JSONObject): JSONObject = withContext(Dispatchers.IO) { eapiBlocking(path, params) }
@@ -1851,6 +2626,27 @@ class NeteaseClient(context: Context) {
         return weapiRaw(path, JSONObject(params.toString()).put("csrf_token", token))
     }
 
+    private fun weapiBlockingAt(url: String, params: JSONObject = JSONObject()): JSONObject {
+        val text = JSONObject(params.toString()).put("csrf_token", csrf()).toString()
+        val secret = String(CharArray(16) { WEAPI_CHARS.random() })
+        val form = FormBody.Builder()
+            .add("params", weapiAes(weapiAes(text, WEAPI_PRESET_KEY), secret))
+            .add("encSecKey", weapiRsa(secret.reversed()))
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .post(form)
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
+            .header("Referer", "https://music.163.com/")
+            .header("Cookie", cookieHeader())
+            .build()
+        client.newCall(request).execute().use { response ->
+            rememberCookies(response)
+            require(response.isSuccessful) { "网易云请求失败（HTTP ${response.code}）" }
+            return JSONObject(response.body?.string().orEmpty().ifBlank { "{}" })
+        }
+    }
+
     private fun linuxBlocking(path: String, params: JSONObject): JSONObject {
         val payload = JSONObject()
             .put("method", "POST")
@@ -1910,7 +2706,7 @@ class NeteaseClient(context: Context) {
         }
     }
 
-    private fun eapiRequest(path: String, params: JSONObject, host: String = "https://interface3.music.163.com"): Request {
+    private fun eapiRequest(path: String, params: JSONObject, host: String = "https://interface3.music.163.com", sessionCookie: String? = cookie, sessionCsrf: String = csrfToken ?: cookieJar["__csrf"].orEmpty(), sessionNmtId: String? = cookieJar["NMTID"]): Request {
         val now = System.currentTimeMillis()
         val header = JSONObject()
             .put("os", "android")
@@ -1922,19 +2718,14 @@ class NeteaseClient(context: Context) {
             .put("resolution", "1080x2400")
             .put("requestId", "${now}_${(now % 1000).toString().padStart(4, '0')}")
             .put("channel", "xiaomi")
-            .put("__csrf", csrfToken ?: cookieJar["__csrf"].orEmpty())
-            .apply { cookie?.let { put("MUSIC_U", it) } }
+            .put("__csrf", sessionCsrf)
+            .apply { sessionCookie?.let { put("MUSIC_U", it) } }
         params.put("header", header.toString())
-        val text = params.toString()
-        val digest = md5Hex("nobody${path}use${text}md5forencrypt")
-        val payload = "$path-36cd479b6b5-$text-36cd479b6b5-$digest"
-        val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(EAPI_KEY, "AES"))
-        val encrypted = cipher.doFinal(payload.toByteArray(Charsets.UTF_8)).joinToString("") { "%02X".format(it) }
+        val encrypted = eapiCipher(path, params)
         val requestCookies = buildString {
             append("os=android; appver=$APP_VERSION; deviceId=$deviceId; channel=xiaomi")
-            cookie?.let { append("; MUSIC_U=").append(it) }
-            cookieJar["NMTID"]?.let { append("; NMTID=").append(it) }
+            sessionCookie?.let { append("; MUSIC_U=").append(it) }
+            sessionNmtId?.let { append("; NMTID=").append(it) }
         }
         return Request.Builder()
             .url("$host/e" + path.removePrefix("/"))
@@ -1943,6 +2734,15 @@ class NeteaseClient(context: Context) {
             .header("Referer", "https://music.163.com/")
             .header("Cookie", requestCookies)
             .build()
+    }
+
+    private fun eapiCipher(path: String, params: JSONObject): String {
+        val text = params.toString()
+        val digest = md5Hex("nobody${path}use${text}md5forencrypt")
+        val payload = "$path-36cd479b6b5-$text-36cd479b6b5-$digest"
+        val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(EAPI_KEY, "AES"))
+        return cipher.doFinal(payload.toByteArray(Charsets.UTF_8)).joinToString("") { "%02X".format(it) }
     }
 
     private fun pictureFromId(album: JSONObject): String? {
@@ -1967,9 +2767,25 @@ class NeteaseClient(context: Context) {
         private const val REST_CHUNK = 200
         private const val KEY_MUSIC_U = "music_u"
     private const val KEY_CSRF = "music_csrf"
+        private const val KEY_WNMCID = "desktop_wnmcid"
+        private const val KEY_PLAY_SESSION = "play_state_session"
+        private const val DESKTOP_VERSION = "3.1.35"
+        private const val DESKTOP_VERSION_CODE = "205293"
+        private const val DESKTOP_OSVER = "Microsoft-Windows-10-Professional-build-19045-64bit"
         private const val KEY_ACCOUNT = "account"
         private const val KEY_DEVICE = "device_id"
         private const val APP_VERSION = "8.20.20"
+        private const val PC_APPVER = "3.1.17.204416"
+        private const val PC_OSVER = "Microsoft-Windows-10-Professional-build-19045-64bit"
+        private const val PC_EAPI_HOST = "https://interfacepc.music.163.com"
+        private const val IPHONE_UA = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"
+        private const val OSX_APPVER = "3.1.10.5100"
+        private const val OSX_OSVER = "15.5"
+        private const val OSX_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        private const val ANON_XOR_KEY = "3go8&\$8*3*3h0k(2)2"
+        private const val KEY_ANON_DEVICE = "anon_device_id"
+        private const val KEY_MUSIC_A = "music_a"
+        private const val KEY_NMTID = "nmtid"
         private val EAPI_KEY = "e82ckenh8dichen8".toByteArray(Charsets.US_ASCII)
         private const val WEAPI_PRESET_KEY = "0CoJUm6Qyw8W8jud"
         private val WEAPI_IV = "0102030405060708".toByteArray(Charsets.US_ASCII)
@@ -1984,7 +2800,7 @@ class NeteaseClient(context: Context) {
             "exhigh" to "极高（320k）",
             "lossless" to "无损（FLAC）",
             "hires" to "高解析度无损",
-            "jyeffect" to "高清环绕声",
+            "jyeffect" to "高清臻音",
             "sky" to "沉浸环绕声",
             "jymaster" to "超清母带",
         )
@@ -1995,10 +2811,17 @@ class NeteaseClient(context: Context) {
             "exhigh" -> "极高"
             "lossless" -> "无损"
             "hires" -> "Hi-Res"
-            "jyeffect" -> "环绕声"
+            "jyeffect" -> "臻音"
             "sky" -> "沉浸声"
             "jymaster" -> "母带"
             else -> level.uppercase()
         }
     }
 }
+
+/** 官方小表情的名字，用来判断「[大笑]」这类消息是不是纯表情。 */
+internal val NeteaseEmojiNames = setOf(
+    "大笑", "可爱", "憨笑", "色", "亲亲", "惊恐", "流泪", "亲", "呆", "哀伤", "呲牙", "吐舌", "撇嘴", "怒", "奸笑", "汗", "痛苦", "惶恐", "生病", "口罩",
+    "大哭", "晕", "发怒", "开心", "鬼脸", "皱眉", "流感", "爱心", "心碎", "钟情", "星星", "生气", "便便", "强", "弱", "拜", "牵手", "跳舞", "禁止", "这边",
+    "爱意", "示爱", "嘴唇", "狗", "猫", "猪", "兔子", "小鸡", "公鸡", "幽灵", "圣诞", "外星", "钻石", "礼物", "男孩", "女孩", "蛋糕", "18", "圈", "叉",
+)

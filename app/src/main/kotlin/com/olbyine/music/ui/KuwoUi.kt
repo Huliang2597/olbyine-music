@@ -5,6 +5,7 @@
 
 package com.olbyine.music.ui
 
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -46,6 +47,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
@@ -60,6 +62,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,6 +85,7 @@ import com.olbyine.music.data.KuwoSong
 import com.olbyine.music.data.LxPlaylist
 import kotlinx.coroutines.launch
 import java.util.Locale
+
 
 private enum class KuwoTab(val label: String) {
     MINE("我的歌单"),
@@ -110,6 +114,7 @@ internal fun KuwoScreen(
     onOpenPlaylist: (Long) -> Unit,
     onOpenMine: (String) -> Unit,
     onDeleteMine: (String) -> Unit,
+    onRetryMine: (String) -> Unit,
     onRenameMine: (String, String) -> Unit,
     onCreateMine: (String) -> Unit,
     onImportBytes: (ByteArray, String) -> Unit,
@@ -117,6 +122,7 @@ internal fun KuwoScreen(
     onExportMine: (String) -> ByteArray?,
     onAddToMine: (String, List<KuwoSong>) -> Unit,
     onCloseCollection: () -> Unit,
+    onRemoveFromMine: (String, Int) -> Unit = { _, _ -> },
     onPlay: (List<KuwoSong>, Int, Boolean) -> Unit,
     backGestureEnabled: Boolean = true,
 ) {
@@ -132,6 +138,8 @@ internal fun KuwoScreen(
     var showCreate by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<LxPlaylist?>(null) }
     var addTarget by remember { mutableStateOf<List<KuwoSong>?>(null) }
+    // 自建 / 导入的洛雪歌单里长按歌曲：添加到歌单或从歌单删除
+    var songMenu by remember { mutableStateOf<Triple<String, Int, KuwoSong>?>(null) }
     var exportTarget by remember { mutableStateOf<LxPlaylist?>(null) }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -153,7 +161,11 @@ internal fun KuwoScreen(
         }
     }
 
-    val savedIds = remember(state.mine) { state.mine.flatMap { it.songs }.map { it.id }.toSet() }
+    val lxFavFlow = LocalLxFavorites.current
+    val lxFavLive = if (lxFavFlow != null) lxFavFlow.collectAsState().value else emptySet()
+    val savedIds = remember(state.mine, lxFavLive) {
+        state.mine.flatMap { it.songs }.map { it.storageId }.toSet() + lxFavLive
+    }
     val pages = rememberPageStack<KuwoRoute>()
     // 退出动画期间 collection 已经被清空，必须留住最后一份内容，否则离场卡片是空的
     var shownCollection by remember { mutableStateOf(state.collection) }
@@ -208,7 +220,7 @@ internal fun KuwoScreen(
                 val key = if (state.collectionId.isNotEmpty()) state.collectionId else shownCollectionId
                 if (collection != null) {
                     Box(
-                        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+                        Modifier.fillMaxSize().pageSurface()
                             .clickable(
                                 remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                                 indication = null,
@@ -226,10 +238,36 @@ internal fun KuwoScreen(
                             savedIds = savedIds,
                             onBack = onCloseCollection,
                             onPlay = onPlay,
-                            onLongPressSong = { song -> addTarget = listOf(song) },
+                            onRetryMatches = if (key.startsWith("lx:") && collection.songs.any { !it.isMatched }) {
+                                { onRetryMine(key.removePrefix("lx:")) }
+                            } else null,
+                            matching = state.importing,
+                            onLongPressSong = { index, song ->
+                                if (key.startsWith("lx:")) songMenu = Triple(key.removePrefix("lx:"), index, song)
+                                else if (song.isMatched) addTarget = listOf(song)
+                            },
                         )
                     }
                 }
+            }
+        }
+    }
+
+    songMenu?.let { (playlistId, index, song) ->
+        @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+        GlassBottomSheet(onDismissRequest = { songMenu = null }) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 24.dp)) {
+                Text(
+                    song.title,
+                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (song.isMatched) {
+                    GlassMenuItem("添加到歌单", { songMenu = null; addTarget = listOf(song) }, icon = Icons.AutoMirrored.Rounded.PlaylistAdd)
+                }
+                GlassMenuItem("从歌单中删除", { songMenu = null; onRemoveFromMine(playlistId, index) }, icon = Icons.Rounded.DeleteOutline, destructive = true)
             }
         }
     }
@@ -238,7 +276,7 @@ internal fun KuwoScreen(
         LxImportDialog(
             title = "导入歌单",
             hint = "支持洛雪音乐的 .lxmc（gzip）与 .json 歌单，格式包括 playListPart_v2 / playList_v2 / playList。" +
-                "非酷我曲目会按歌名 + 歌手在酷我匹配。",
+                "网易云和酷我曲目直接保留原音源 ID，其它音源并行匹配，全部保留原曲目，未匹配项可重试。",
             onDismiss = { showImport = false },
             onText = { text, name ->
                 showImport = false
@@ -683,6 +721,17 @@ private fun KuwoSearchTab(
     var draft by remember { mutableStateOf(state.query) }
     var mode by remember { mutableStateOf(KuwoSearchMode.SONG) }
     val haptics = rememberHaptics()
+    val searchContext = androidx.compose.ui.platform.LocalContext.current
+    val history = remember(searchContext) { com.olbyine.music.data.SearchHistory(searchContext, "kuwo") }
+    var recent by remember { mutableStateOf(history.load()) }
+    val submit: (String) -> Unit = { word ->
+        val target = word.trim()
+        if (target.isNotEmpty()) {
+            recent = history.record(target)
+            draft = target
+            if (mode == KuwoSearchMode.SONG) onSearch(target) else onSearchPlaylists(target)
+        }
+    }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = bottomPadding + 24.dp),
@@ -690,15 +739,22 @@ private fun KuwoSearchTab(
         item(key = "search") {
             Column(Modifier.padding(horizontal = 4.dp)) {
                 Spacer(Modifier.height(4.dp))
-                OlbyineSearchField(
-                    draft,
-                    {
-                        draft = it
-                        if (mode == KuwoSearchMode.SONG) onSearch(it) else onSearchPlaylists(it)
-                    },
-                    if (mode == KuwoSearchMode.SONG) "搜索歌曲、歌手" else "搜索歌单",
-                    Modifier.fillMaxWidth(),
-                )
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        OlbyineSearchField(
+                            draft,
+                            {
+                                draft = it
+                                if (mode == KuwoSearchMode.SONG) onSearch(it) else onSearchPlaylists(it)
+                            },
+                            if (mode == KuwoSearchMode.SONG) "搜索歌曲、歌手" else "搜索歌单",
+                            Modifier.fillMaxWidth(),
+                            onSubmit = { submit(draft) },
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    PillButton("搜索", { submit(draft) }, enabled = draft.isNotBlank(), height = 42.dp)
+                }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     KuwoSearchMode.values().forEach { entry ->
@@ -729,6 +785,41 @@ private fun KuwoSearchTab(
                 }
             }
         }
+        if (state.query.isBlank() && state.results.isEmpty() && recent.isNotEmpty()) {
+            item(key = "recent") {
+                Column(Modifier.padding(top = 14.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 8.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        StyledIcon(Icons.Rounded.Restore, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(6.dp))
+                        Text("搜索历史", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        Text(
+                            "清空",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable {
+                                history.clear()
+                                recent = emptyList()
+                            }.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 2.dp)) {
+                        items(recent, key = { "h:$it" }) { word ->
+                            Box(
+                                Modifier.clip(RoundedCornerShape(20.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .clickable { submit(word) }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Text(word, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (state.hot.isNotEmpty() && state.query.isBlank() && state.results.isEmpty()) {
             item(key = "hot") {
                 Column(Modifier.padding(top = 14.dp)) {
@@ -739,8 +830,7 @@ private fun KuwoSearchTab(
                                 Modifier.clip(RoundedCornerShape(20.dp))
                                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                     .clickable {
-                                        draft = word
-                                        if (mode == KuwoSearchMode.SONG) onSearch(word) else onSearchPlaylists(word)
+                                        submit(word)
                                     }
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                             ) {
@@ -774,7 +864,7 @@ private fun KuwoSearchTab(
             itemsIndexed(state.results, key = { _, song -> song.id }) { index, song ->
                 KuwoSongRow(
                     song = song,
-                    current = currentTrackId == KuwoSong.trackId(song.id),
+                    current = currentTrackId == song.mediaId,
                     savedIds = savedIds,
                     onClick = { onPlay(state.results, index, false) },
                 )
@@ -805,7 +895,7 @@ internal fun LxPlaylistPicker(
     val lxAtTop by remember(lxState) {
         androidx.compose.runtime.derivedStateOf { lxState.firstVisibleItemIndex == 0 && lxState.firstVisibleItemScrollOffset <= 2 }
     }
-    GlassBottomSheet(onDismissRequest = onDismiss, dismissBlocked = !lxAtTop) {
+    GlassBottomSheet(onDismissRequest = onDismiss, dismissBlocked = !lxAtTop, protectContentScroll = true) {
         Column(Modifier.fillMaxWidth().heightIn(max = 560.dp)) {
             Text(
                 "收藏到歌单",
@@ -1167,7 +1257,9 @@ private fun KuwoCollectionPage(
     onPlay: (List<KuwoSong>, Int, Boolean) -> Unit,
     showRank: Boolean = false,
     savedIds: Set<Long> = emptySet(),
-    onLongPressSong: ((KuwoSong) -> Unit)? = null,
+    onLongPressSong: ((Int, KuwoSong) -> Unit)? = null,
+    onRetryMatches: (() -> Unit)? = null,
+    matching: String? = null,
 ) {
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -1212,20 +1304,27 @@ private fun KuwoCollectionPage(
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    PillButton("播放", { onPlay(songs, 0, false) }, icon = Icons.Rounded.PlayArrow, enabled = songs.isNotEmpty())
-                    PillButton("随机", { onPlay(songs, 0, true) }, icon = Icons.Rounded.Shuffle, style = PillStyle.TONAL, enabled = songs.isNotEmpty())
+                    PillButton("播放", { onPlay(songs, songs.indexOfFirst { it.isMatched }.coerceAtLeast(0), false) }, icon = Icons.Rounded.PlayArrow, enabled = songs.any { it.isMatched })
+                    PillButton("随机", { onPlay(songs, 0, true) }, icon = Icons.Rounded.Shuffle, style = PillStyle.TONAL, enabled = songs.any { it.isMatched })
+                }
+                if (onRetryMatches != null) {
+                    Spacer(Modifier.height(8.dp))
+                    PillButton("重新匹配", onRetryMatches, icon = Icons.Rounded.Restore, style = PillStyle.TONAL, enabled = matching == null)
+                }
+                if (matching != null) {
+                    Text(matching, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(Modifier.height(10.dp))
             }
         }
-        itemsIndexed(songs, key = { _, song -> song.id }) { index, song ->
+        itemsIndexed(songs, key = { index, song -> "song:$index:${song.id}" }) { index, song ->
             KuwoSongRow(
                 song = song,
-                current = currentTrackId == KuwoSong.trackId(song.id),
+                current = currentTrackId == song.mediaId,
                 rank = if (showRank) index + 1 else null,
                 savedIds = savedIds,
                 onClick = { onPlay(songs, index, false) },
-                onLongClick = onLongPressSong?.let { handler -> { handler(song) } },
+                onLongClick = onLongPressSong?.let { handler -> { handler(index, song) } },
             )
         }
     }
@@ -1277,7 +1376,7 @@ private fun KuwoSongRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                listOf(song.artist, song.album).filter(String::isNotBlank).joinToString(" · "),
+                listOf(song.artist, song.album, if (song.isMatched) "" else if (song.matchFailure == "request_failed") "请求失败 · 待匹配" else "未匹配").filter(String::isNotBlank).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1290,7 +1389,8 @@ private fun KuwoSongRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .8f),
         )
         val actions = LocalTrackActions.current
-        if (actions != null) {
+        val lxToggle = LocalLxFavoriteToggle.current
+        if (actions != null && song.isMatched) {
             val track = remember(song) { song.toTrack() }
             GhostIconButton(
                 Icons.AutoMirrored.Rounded.PlaylistPlay,
@@ -1302,8 +1402,8 @@ private fun KuwoSongRow(
             )
             HeartWithMenu(
                 track = { track },
-                liked = song.id in savedIds,
-                onToggle = { actions.addToPlaylist(track) },
+                liked = song.storageId in savedIds,
+                onToggle = { lxToggle?.invoke(song) ?: actions.addToPlaylist(track) },
                 iconSize = 20.dp,
                 minSize = 40.dp,
             )
@@ -1406,3 +1506,7 @@ private fun formatKuwoDuration(ms: Long): String {
     val total = ms / 1000
     return String.format(Locale.US, "%d:%02d", total / 60, total % 60)
 }
+
+internal val LocalLxFavorites = androidx.compose.runtime.staticCompositionLocalOf<kotlinx.coroutines.flow.StateFlow<Set<Long>>?> { null }
+
+internal val LocalLxFavoriteToggle = androidx.compose.runtime.staticCompositionLocalOf<((com.olbyine.music.data.KuwoSong) -> Unit)?> { null }

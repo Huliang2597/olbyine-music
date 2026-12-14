@@ -30,10 +30,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -143,6 +145,54 @@ internal fun OlbyineDropdownMenu(
     DisposableEffect(host, key) { onDispose { host.close(key) } }
 }
 
+@Composable
+internal fun OlbyineAnchorMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    anchor: androidx.compose.ui.layout.LayoutCoordinates?,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    val host = LocalGlassPopupHost.current
+    val haptics = rememberHaptics()
+    LaunchedEffect(expanded) { if (expanded) haptics.light(com.olbyine.music.data.HapticArea.MENUS) }
+    if (host == null) {
+        LegacyDropdownMenu(expanded, onDismissRequest, content)
+        return
+    }
+    val key = remember { Any() }
+    val currentDismiss by rememberUpdatedState(onDismissRequest)
+    val currentContent by rememberUpdatedState(content)
+    LaunchedEffect(expanded, anchor) {
+        if (expanded) {
+            if (anchor == null || !anchor.isAttached) currentDismiss()
+            else host.openAt(key, anchor, { currentDismiss() }) { currentContent.invoke(this) }
+        } else {
+            host.close(key)
+        }
+    }
+    DisposableEffect(host, key) { onDispose { host.close(key) } }
+}
+
+@Composable
+internal fun OlbyinePopMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    androidx.compose.material3.DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        modifier = modifier.widthIn(min = 188.dp, max = 260.dp),
+        offset = androidx.compose.ui.unit.DpOffset(0.dp, 4.dp),
+        shape = RoundedCornerShape(20.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 0.dp,
+        shadowElevation = 14.dp,
+        content = content,
+    )
+}
+
 internal fun GlassPopupHostState.openAt(
     key: Any,
     anchor: LayoutCoordinates,
@@ -172,17 +222,18 @@ private fun LegacyDropdownMenu(
 }
 
 @Composable
-internal fun popupGlassStyle(liquid: Boolean): GlassStyle {
+internal fun popupGlassStyle(liquid: Boolean, blurScale: Float = 1f): GlassStyle {
     val colors = MaterialTheme.colorScheme
     val spec = LocalStyleSpec.current
     val dark = colors.background.luminance() < .5f
+    val scale = blurScale.coerceIn(0f, 1f)
     return when {
         liquid && spec.popupLiquid -> GlassStyle(
             cornerRadius = spec.popupCorner,
-            blur = 14.dp,
+            blur = 14.dp * scale,
             tint = if (dark) Color.Black.copy(alpha = .30f) else Color.White.copy(alpha = .46f),
             saturation = 1.8f,
-            lens = true,
+            lens = scale > 0f,
             refractionHeight = 16.dp,
             refractionAmount = 22.dp,
             dispersion = true,
@@ -201,7 +252,7 @@ internal fun popupGlassStyle(liquid: Boolean): GlassStyle {
         )
         else -> GlassStyle(
             cornerRadius = spec.popupCorner,
-            blur = 30.dp,
+            blur = 30.dp * scale,
             tint = colors.surfaceContainerHigh.copy(alpha = if (dark) .74f else .70f),
             saturation = 1.7f,
             highlight = Color.White.copy(alpha = if (dark) .14f else .5f),
@@ -286,6 +337,8 @@ private fun MorphingPopup(
             lensProgress = { progress.value.coerceIn(0f, 1.2f) },
         )
     }
+    val scroll = rememberScrollState()
+    val scrollBarColor = MaterialTheme.colorScheme.onSurface
     Layout(
         content = {
             Box(
@@ -299,18 +352,44 @@ private fun MorphingPopup(
                     .graphicsLayer {
                         val t = geometry.target
                         val s = geometry.surface
-                        shape = OffsetRoundRect(
-                            Rect(s.left - t.left, s.top - t.top, s.right - t.left, s.bottom - t.top),
-                            geometry.radius,
-                        )
-                        clip = true
-                        alpha = ((progress.value - .42f) / .45f).coerceIn(0f, 1f)
+                        val local = Rect(s.left - t.left, s.top - t.top, s.right - t.left, s.bottom - t.top)
+                        val valid = local.width > 1f && local.height > 1f && geometry.radius.isFinite()
+                        if (valid) {
+                            shape = OffsetRoundRect(local, geometry.radius)
+                            clip = true
+                        } else {
+                            clip = false
+                        }
+                        val p = progress.value
+                        alpha = if (p.isFinite()) ((p - .15f) / .25f).coerceIn(0f, 1f) else 1f
                     }
                     .width(IntrinsicSize.Max)
                     .widthIn(min = 176.dp, max = 300.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 6.dp),
-                content = request.content,
+                    .heightIn(max = maxPopupHeight())
+                    .verticalScroll(scroll)
+                    .drawWithContent {
+                        drawContent()
+                        val max = scroll.maxValue
+                        if (max > 0 && max != Int.MAX_VALUE) {
+                            val pad = 8.dp.toPx()
+                            val track = (size.height - pad * 2f).coerceAtLeast(1f)
+                            val thumb = (track * track / (track + max)).coerceIn(28.dp.toPx(), track)
+                            val top = pad + (track - thumb) * (scroll.value.toFloat() / max).coerceIn(0f, 1f)
+                            drawRoundRect(
+                                color = scrollBarColor.copy(alpha = .30f),
+                                topLeft = androidx.compose.ui.geometry.Offset(size.width - 9.dp.toPx(), top),
+                                size = androidx.compose.ui.geometry.Size(3.dp.toPx(), thumb),
+                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.5.dp.toPx()),
+                            )
+                        }
+                    }
+                    .padding(top = 6.dp, bottom = 12.dp),
+                content = {
+                    val hostColumn = this
+                    androidx.compose.runtime.CompositionLocalProvider(LocalOnGlass provides true) {
+                        request.content.invoke(hostColumn)
+                    }
+                },
             )
         },
     ) { measurables, constraints ->
@@ -319,14 +398,15 @@ private fun MorphingPopup(
         val hostWidth = constraints.maxWidth
         val hostHeight = constraints.maxHeight
         val top = statusBar + margin
-        val bottom = hostHeight - navBar - margin
+        val bottom = (hostHeight - navBar - margin).coerceAtLeast(top + 1)
         val itemsMeasurable = measurables.first { it.layoutId == "items" }
+        val maxH = (bottom - top).coerceAtLeast(0)
         val items = itemsMeasurable.measure(
-            Constraints(maxWidth = (hostWidth - margin * 2).coerceAtLeast(0), maxHeight = (bottom - top).coerceAtLeast(0)),
+            Constraints(minWidth = 0, maxWidth = (hostWidth - margin * 2).coerceAtLeast(0), minHeight = 0, maxHeight = maxH),
         )
         val anchor = request.anchor
-        val width = items.width
-        val height = items.height
+        val width = items.width.coerceIn(0, (hostWidth - margin * 2).coerceAtLeast(0))
+        val height = minOf(items.height, maxH)
         val x = (if (anchor.center.x > hostWidth / 2f) anchor.right - width else anchor.left)
             .roundToInt().coerceIn(margin, (hostWidth - margin - width).coerceAtLeast(margin))
         val below = bottom - (anchor.bottom + gap)
@@ -346,8 +426,9 @@ private fun MorphingPopup(
         )
         geometry.target = target
         geometry.surface = surface
-        geometry.radius = lerp(anchorRadius, finalRadius, p.coerceIn(0f, 1f))
+        val safeRadius = lerp(anchorRadius, finalRadius, p.coerceIn(0f, 1f))
             .coerceAtMost(minOf(surface.width, surface.height) / 2f).coerceAtLeast(0f)
+        geometry.radius = if (safeRadius.isFinite()) safeRadius else 0f
         val surfacePlaceable = measurables.first { it.layoutId == "surface" }.measure(
             Constraints.fixed(surface.width.roundToInt().coerceAtLeast(1), surface.height.roundToInt().coerceAtLeast(1)),
         )
@@ -359,6 +440,20 @@ private fun MorphingPopup(
 }
 
 private fun lerp(start: Float, end: Float, fraction: Float) = start + (end - start) * fraction
+
+@Composable
+private fun maxPopupHeight(): Dp {
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val insets = androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(
+        androidx.compose.ui.platform.LocalDensity.current,
+    )
+    val nav = androidx.compose.foundation.layout.WindowInsets.navigationBars.getBottom(
+        androidx.compose.ui.platform.LocalDensity.current,
+    )
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val usable = with(density) { configuration.screenHeightDp.dp - insets.toDp() - nav.toDp() - 24.dp }
+    return usable.coerceAtLeast(160.dp)
+}
 
 private class OffsetRoundRect(private val rect: Rect, private val radius: Float) : Shape {
     override fun createOutline(size: androidx.compose.ui.geometry.Size, layoutDirection: LayoutDirection, density: Density): Outline {
@@ -380,6 +475,7 @@ internal fun GlassMenuItem(
     enabled: Boolean = true,
     trailing: (@Composable () -> Unit)? = null,
     destructive: Boolean = false,
+    hovered: Boolean = false,
 ) {
     val haptics = rememberHaptics()
     val ink = MaterialTheme.colorScheme.onSurface
@@ -396,7 +492,13 @@ internal fun GlassMenuItem(
             .fillMaxWidth()
             .padding(horizontal = 6.dp)
             .clip(RoundedCornerShape(if (dense) 12.dp else 14.dp))
-            .background(if (selected) accent.copy(alpha = .12f) else Color.Transparent)
+            .background(
+                when {
+                    selected -> accent.copy(alpha = .12f)
+                    hovered -> accent.copy(alpha = .07f)
+                    else -> Color.Transparent
+                },
+            )
             .clickable(enabled = enabled) { haptics.click(com.olbyine.music.data.HapticArea.MENUS); onClick() }
             .padding(horizontal = 12.dp, vertical = if (dense) 9.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -471,13 +573,20 @@ internal fun MenuSubmenu(
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     })
-    androidx.compose.animation.AnimatedVisibility(
-        visible = open,
-        enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 600f)) +
-            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(160, delayMillis = 40)),
-        exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 800f)) +
-            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(90)),
-    ) {
-        androidx.compose.foundation.layout.Column(Modifier.padding(start = 14.dp)) { content() }
+    val reveal = androidx.compose.animation.core.animateFloatAsState(
+        if (open) 1f else 0f,
+        androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = if (open) 600f else 800f),
+        label = "submenu-reveal",
+    )
+    Layout(
+        modifier = Modifier.clip(androidx.compose.ui.graphics.RectangleShape).graphicsLayer { alpha = reveal.value.coerceIn(0f, 1f) },
+        content = { Column(Modifier.padding(start = 14.dp)) { content() } },
+    ) { measurables, constraints ->
+        val items = measurables.single().measure(constraints.copy(minHeight = 0))
+        val height = (items.height * reveal.value.coerceIn(0f, 1f)).roundToInt()
+            .coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(items.width, height) {
+            if (height > 0) items.placeRelative(0, 0)
+        }
     }
 }

@@ -11,9 +11,13 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.C
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.olbyine.music.data.Track
+import com.olbyine.music.diagnostics.DiagnosticEvent
+import com.olbyine.music.diagnostics.DiagnosticLogs
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -27,6 +31,26 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.ArrayDeque
 import kotlin.math.abs
+import com.olbyine.music.diagnostics.VerboseLog
+
+/** 让服务端播放器使用指定的随机顺序（int 数组 "order"，按播放先后列出队列下标）。 */
+internal const val ACTION_SHUFFLE_ORDER = "com.olbyine.music.SHUFFLE_ORDER"
+internal const val EXTRA_SHUFFLE_ORDER = "order"
+
+/** 随机模式下实际的播放先后（队列下标），从时间线的 shuffle 顺序里读出来。 */
+internal fun Player.playOrder(): IntArray? {
+    val timeline = currentTimeline
+    val count = timeline.windowCount
+    if (count == 0) return null
+    val out = IntArray(count)
+    var index = timeline.getFirstWindowIndex(true)
+    var n = 0
+    while (index != C.INDEX_UNSET && n < count) {
+        out[n++] = index
+        index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, true)
+    }
+    return if (n == count) out else null
+}
 
 data class PlaybackState(
     val connected: Boolean = false,
@@ -44,6 +68,8 @@ data class PlaybackState(
     val playbackSpeed: Float = 1f,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val shuffleEnabled: Boolean = false,
+    /** 随机模式下的播放顺序（队列下标）；顺序播放时为空。 */
+    val playOrder: List<Int> = emptyList(),
     val pendingSeekMs: Long? = null,
     val error: String? = null,
     val currentTitle: String? = null,
@@ -51,6 +77,8 @@ data class PlaybackState(
     val currentAlbum: String? = null,
     val currentArtwork: String? = null,
     val currentUri: String? = null,
+    /** 队列里每一项播放器自己记的元数据，和 queueIds 一一对应；曲库里查不到的歌靠它在队列里显示。 */
+    val queueMeta: List<QueueMeta> = emptyList(),
 ) {
     val isBuffering: Boolean get() = playbackState == Player.STATE_BUFFERING
 
@@ -62,17 +90,33 @@ data class PlaybackState(
     }
 }
 
+data class QueueMeta(
+    val title: String?,
+    val artist: String?,
+    val album: String?,
+    val artwork: String?,
+    val uri: String?,
+    val durationMs: Long,
+)
+
 class PlaybackConnection(context: Context) {
     private val appContext = context.applicationContext
     private val executor = ContextCompat.getMainExecutor(appContext)
     private val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
     private val controllerFuture: ListenableFuture<MediaController> =
-        MediaController.Builder(appContext, token).buildAsync()
+        MediaController.Builder(appContext, token)
+            .setConnectionHints(Bundle().apply { putBoolean(ListenTogetherSessionPolicy.INTERNAL_CONTROLLER_HINT, true) })
+            .buildAsync()
     private var controller: MediaController? = null
     private val pendingActions = ArrayDeque<(MediaController) -> Unit>()
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
     val usbBitPerfectState: StateFlow<UsbBitPerfectState> = UsbBitPerfectRuntime.state
+    var requestTrack: ((Track, () -> Unit) -> Boolean)? = null
+    var requestNext: (() -> Boolean)? = null
+    var requestPrevious: (() -> Boolean)? = null
+    var requestToggle: (() -> Boolean)? = null
+    var requestSeek: (() -> Boolean)? = null
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun positionUpdates(intervalMs: Long): Flow<Long> {
@@ -99,7 +143,8 @@ class PlaybackConnection(context: Context) {
                         publish(connected, clearError = true)
                     }
                     .onFailure { error ->
-                        Log.e(TAG, "Media session connection failed", error)
+                        DiagnosticLogs.record(DiagnosticEvent.PLAYBACK_CONNECTED, 0)
+                        VerboseLog.e(TAG, "Media session connection failed", error)
                         _state.value = _state.value.copy(
                             connected = false,
                             error = "播放器暂时不可用",
@@ -112,9 +157,18 @@ class PlaybackConnection(context: Context) {
 
     fun playQueue(tracks: List<Track>, startIndex: Int, startPositionMs: Long = 0L) {
         if (tracks.isEmpty()) return
+        val selected = tracks[startIndex.coerceIn(tracks.indices)]
+        if (requestTrack?.invoke(selected) { playQueueDirect(tracks, startIndex, startPositionMs) } == true) return
+        playQueueDirect(tracks, startIndex, startPositionMs)
+    }
+
+    fun playQueueDirect(tracks: List<Track>, startIndex: Int, startPositionMs: Long = 0L) {
+        if (tracks.isEmpty()) return
         runWhenReady { player ->
             val safeIndex = startIndex.coerceIn(tracks.indices)
             player.setMediaItems(tracks.map(::mediaItem), safeIndex, startPositionMs.coerceAtLeast(0L))
+            // 随机播放：新队列一开始就定好一份随机顺序，从选中的歌开始，之后「下一首」严格按这份顺序走
+            if (player.shuffleModeEnabled) reshuffleFromCurrent(player, safeIndex)
             player.prepare()
             player.play()
         }
@@ -126,12 +180,18 @@ class PlaybackConnection(context: Context) {
             if (player.mediaItemCount != 0) return@runWhenReady
             val safeIndex = startIndex.coerceIn(tracks.indices)
             player.setMediaItems(tracks.map(::mediaItem), safeIndex, positionMs.coerceAtLeast(0L))
+            if (player.shuffleModeEnabled) reshuffleFromCurrent(player, safeIndex)
             player.prepare()
             player.pause()
         }
     }
 
-    fun togglePlayPause() = runWhenReady { player ->
+    fun togglePlayPause() {
+        if (requestToggle?.invoke() == true) return
+        togglePlayPauseDirect()
+    }
+
+    fun togglePlayPauseDirect() = runWhenReady { player ->
         if (player.isPlaying) {
             player.pause()
         } else {
@@ -154,28 +214,55 @@ class PlaybackConnection(context: Context) {
         }
     }
 
-    fun seekTo(positionMs: Long) = runWhenReady { player ->
+    fun seekTo(positionMs: Long) {
+        if (requestSeek?.invoke() == true) return
+        seekToDirect(positionMs)
+    }
+
+    fun seekToDirect(positionMs: Long) = runWhenReady { player ->
         val target = if (player.duration > 0L) positionMs.coerceIn(0L, player.duration) else positionMs.coerceAtLeast(0L)
         _state.value = _state.value.copy(pendingSeekMs = target, positionMs = target)
         player.seekTo(target)
     }
 
-    fun skipNext() = runWhenReady { player ->
-        if (player.hasNextMediaItem()) player.seekToNextMediaItem()
-        else if (player.repeatMode != Player.REPEAT_MODE_OFF) player.seekTo(0, 0L)
+    fun skipNext() {
+        if (requestNext?.invoke() == true) return
+        runWhenReady { player ->
+            if (player.hasNextMediaItem()) player.seekToNextMediaItem()
+            else if (player.repeatMode != Player.REPEAT_MODE_OFF) player.seekTo(0, 0L)
+        }
     }
 
-    fun skipPrevious() = runWhenReady { player ->
-        if (player.currentPosition > 3_000L) player.seekTo(0L)
-        else if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem()
-        else player.seekTo(0L)
+    fun skipPrevious() {
+        if (requestPrevious?.invoke() == true) return
+        runWhenReady { player ->
+            if (player.currentPosition > 3_000L) player.seekTo(0L)
+            else if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem()
+            else player.seekTo(0L)
+        }
     }
 
     fun playQueueIndex(index: Int) = runWhenReady { player ->
         if (index in 0 until player.mediaItemCount) {
-            player.seekToDefaultPosition(index)
-            player.prepare()
-            player.play()
+            val item = player.getMediaItemAt(index)
+            val track = com.olbyine.music.data.Track(
+                id = item.mediaId, uri = item.localConfiguration?.uri?.toString().orEmpty(),
+                title = item.mediaMetadata.title?.toString().orEmpty(), artist = item.mediaMetadata.artist?.toString().orEmpty(), album = item.mediaMetadata.albumTitle?.toString().orEmpty(),
+                durationMs = 0, displayName = item.mediaMetadata.title?.toString().orEmpty(), mimeType = null, sizeBytes = 0, coverPath = null,
+                lyrics = null, wordLyrics = null, translationLyrics = null, romanLyrics = null, lyricsSource = null, lyricsFormat = null,
+                lyricsConfidence = null, lyricsInstrumental = false, lyricsLookupAt = 0, lyricsLookupStatus = null, favorite = false, addedAt = 0,
+            )
+            val snapshot = (0 until player.mediaItemCount).map(player::getMediaItemAt)
+            val action = {
+                player.setMediaItems(snapshot, index, 0L)
+                player.prepare()
+                player.play()
+            }
+            if (requestTrack?.invoke(track, action) != true) {
+                player.seekToDefaultPosition(index)
+                player.prepare()
+                player.play()
+            }
         }
     }
 
@@ -188,12 +275,59 @@ class PlaybackConnection(context: Context) {
     }
 
     fun toggleShuffle() = runWhenReady { player ->
-        player.shuffleModeEnabled = !player.shuffleModeEnabled
+        val enable = !player.shuffleModeEnabled
+        player.shuffleModeEnabled = enable
+        if (enable) reshuffleFromCurrent(player)
     }
 
     fun setPlayMode(shuffle: Boolean, repeatMode: Int) = runWhenReady { player ->
+        val turnOn = shuffle && !player.shuffleModeEnabled
         player.shuffleModeEnabled = shuffle
         player.repeatMode = repeatMode
+        if (turnOn) reshuffleFromCurrent(player)
+    }
+
+    /** 打开随机时洗一次牌：当前这首排第一，其余随机，之后一直沿用这份顺序。 */
+    private fun reshuffleFromCurrent(player: MediaController, current: Int = player.currentMediaItemIndex) {
+        val count = player.mediaItemCount
+        if (count < 2) return
+        val first = current.coerceIn(0, count - 1)
+        sendShuffleOrder(player, (listOf(first) + (0 until count).filter { it != first }.shuffled()).toIntArray())
+    }
+
+    private fun sendShuffleOrder(player: MediaController, order: IntArray) {
+        if (order.size != player.mediaItemCount) return
+        player.sendCustomCommand(
+            SessionCommand(ACTION_SHUFFLE_ORDER, Bundle.EMPTY),
+            Bundle().apply { putIntArray(EXTRA_SHUFFLE_ORDER, order) },
+        )
+    }
+
+    /** 按 mediaId 的先后重建随机顺序（同一首歌出现多次时按出现次序对应）。 */
+    private fun sendOrderByIds(player: MediaController, ids: List<String>) {
+        val count = player.mediaItemCount
+        val slots = HashMap<String, ArrayDeque<Int>>()
+        for (i in 0 until count) slots.getOrPut(player.getMediaItemAt(i).mediaId) { ArrayDeque() }.addLast(i)
+        val order = ArrayList<Int>(count)
+        ids.forEach { id -> slots[id]?.pollFirst()?.let(order::add) }
+        slots.values.forEach { rest -> order.addAll(rest) }
+        sendShuffleOrder(player, order.toIntArray())
+    }
+
+    /**
+     * 在「播放顺序」里把第 from 位挪到第 to 位：顺序播放时就是移动队列，
+     * 随机播放时只改随机顺序，队列本身不动。
+     */
+    fun moveInPlayOrder(from: Int, to: Int) = runWhenReady { player ->
+        val count = player.mediaItemCount
+        if (from !in 0 until count || to !in 0 until count || from == to) return@runWhenReady
+        if (!player.shuffleModeEnabled) {
+            player.moveMediaItem(from, to)
+            return@runWhenReady
+        }
+        val order = player.playOrder()?.toMutableList() ?: return@runWhenReady
+        order.add(to, order.removeAt(from))
+        sendShuffleOrder(player, order.toIntArray())
     }
 
     fun setPlaybackSpeed(speed: Float) = runWhenReady { player ->
@@ -203,10 +337,23 @@ class PlaybackConnection(context: Context) {
     fun insertNext(tracks: List<Track>) = runWhenReady { player ->
         if (tracks.isEmpty()) return@runWhenReady
         val empty = player.mediaItemCount == 0
+        val currentId = player.currentMediaItem?.mediaId
+        // 随机模式下 ExoPlayer 会把新加的歌随机插进顺序里；记下原顺序，加完后把它们排到当前这首后面
+        val beforeIds = if (!empty && player.shuffleModeEnabled) {
+            player.playOrder()?.map { player.getMediaItemAt(it).mediaId }
+        } else null
         val existing = (0 until player.mediaItemCount).filter { i -> i != player.currentMediaItemIndex && tracks.any { it.id == player.getMediaItemAt(i).mediaId } }
         existing.sortedDescending().forEach { player.removeMediaItem(it) }
         val at = if (empty) 0 else player.currentMediaItemIndex + 1
-        player.addMediaItems(at, tracks.filter { empty || it.id != player.currentMediaItem?.mediaId }.map(::mediaItem))
+        val added = tracks.filter { empty || it.id != currentId }
+        player.addMediaItems(at, added.map(::mediaItem))
+        if (beforeIds != null && added.isNotEmpty()) {
+            val addedIds = added.map(Track::id)
+            val moved = addedIds.toSet()
+            val desired = beforeIds.filterNot { it in moved && it != currentId }.toMutableList()
+            desired.addAll((desired.indexOf(currentId) + 1).coerceAtLeast(0), addedIds)
+            sendOrderByIds(player, desired)
+        }
         if (empty) {
             player.prepare()
             player.play()
@@ -238,7 +385,10 @@ class PlaybackConnection(context: Context) {
         val position = player.currentPosition
         val playing = player.playWhenReady
         val fresh = uri.buildUpon().clearQuery()
-            .apply { if (quality != null) appendQueryParameter("q", quality) }
+            .apply {
+                if (uri.getQueryParameter("lx") == "1") appendQueryParameter("lx", "1")
+                if (quality != null) appendQueryParameter("q", quality)
+            }
             .appendQueryParameter("r", System.currentTimeMillis().toString()).build()
         player.replaceMediaItem(index, item.buildUpon().setUri(fresh).build())
         player.seekTo(index, position)
@@ -260,12 +410,13 @@ class PlaybackConnection(context: Context) {
 
     private fun publish(player: MediaController, clearError: Boolean = false) {
         val duration = player.duration.takeIf { it > 0L } ?: 0L
+        val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
         _state.value = PlaybackState(
             connected = true,
             currentMediaId = player.currentMediaItem?.mediaId,
             currentIndex = player.currentMediaItemIndex,
             mediaItemCount = player.mediaItemCount,
-            queueIds = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId },
+            queueIds = ids,
             durationMs = duration,
             positionMs = player.currentPosition.coerceAtLeast(0L),
             bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0L),
@@ -276,6 +427,7 @@ class PlaybackConnection(context: Context) {
             playbackSpeed = player.playbackParameters.speed,
             repeatMode = player.repeatMode,
             shuffleEnabled = player.shuffleModeEnabled,
+            playOrder = if (player.shuffleModeEnabled) player.playOrder()?.toList().orEmpty() else emptyList(),
             pendingSeekMs = _state.value.pendingSeekMs?.takeUnless {
                 abs(player.currentPosition.coerceAtLeast(0L) - it) <= SEEK_SETTLED_TOLERANCE_MS
             },
@@ -285,7 +437,31 @@ class PlaybackConnection(context: Context) {
             currentAlbum = player.currentMediaItem?.mediaMetadata?.albumTitle?.toString(),
             currentArtwork = player.currentMediaItem?.mediaMetadata?.artworkUri?.toString(),
             currentUri = player.currentMediaItem?.localConfiguration?.uri?.toString(),
+            queueMeta = queueMetaOf(player, ids),
         )
+    }
+
+    private var metaIds: List<String> = emptyList()
+    private var metaCache: List<QueueMeta> = emptyList()
+
+    /** 队列没变时沿用上一次的结果，免得每个播放事件都把整条队列的元数据重读一遍。 */
+    private fun queueMetaOf(player: MediaController, ids: List<String>): List<QueueMeta> {
+        if (ids == metaIds && metaCache.size == ids.size) return metaCache
+        val out = ids.indices.map { i ->
+            val item = player.getMediaItemAt(i)
+            val md = item.mediaMetadata
+            QueueMeta(
+                title = md.extras?.getString("olbyine.title") ?: md.title?.toString(),
+                artist = md.extras?.getString("olbyine.artist") ?: md.artist?.toString(),
+                album = md.albumTitle?.toString(),
+                artwork = md.artworkUri?.toString(),
+                uri = item.localConfiguration?.uri?.toString(),
+                durationMs = md.durationMs ?: 0L,
+            )
+        }
+        metaIds = ids
+        metaCache = out
+        return out
     }
 
     private fun mediaItem(track: Track): MediaItem {
@@ -339,12 +515,14 @@ class PlaybackConnection(context: Context) {
                 reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
             ) {
                 _state.value = _state.value.copy(pendingSeekMs = null)
+                DiagnosticLogs.record(DiagnosticEvent.PLAYBACK_SEEK)
             }
             controller?.let(::publish)
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            Log.e(TAG, "Playback failed: ${error.errorCodeName} (${error.errorCode})", error)
+            DiagnosticLogs.record(DiagnosticEvent.PLAYBACK_ERROR, error.errorCode)
+            VerboseLog.e(TAG, "Playback failed: ${error.errorCodeName} (${error.errorCode})", error)
             _state.value = _state.value.copy(error = "无法播放此歌曲")
         }
     }

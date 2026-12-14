@@ -75,6 +75,8 @@ class WebDavRepository(context: Context) {
 
     fun hasPassword(id: String): Boolean = preferences.contains(KEY_PASSWORD + id)
 
+    fun passwordOf(id: String): String? = password(id)
+
     fun headersFor(url: String): Map<String, String> {
         val server = _servers.value.firstOrNull { url.startsWith(it.baseUrl, ignoreCase = true) } ?: return emptyMap()
         val password = password(server.id) ?: return emptyMap()
@@ -82,7 +84,9 @@ class WebDavRepository(context: Context) {
         return mapOf("Authorization" to Credentials.basic(server.username, password, Charsets.UTF_8))
     }
 
-    private fun password(id: String): String? = preferences.getString(KEY_PASSWORD + id, null)?.let { runCatching { decrypt(it) }.getOrNull() }
+    private fun password(id: String): String? = preferences.getString(KEY_PASSWORD + id, null)?.let { stored ->
+        WebDavSecret.decode(stored) ?: runCatching { decrypt(stored) }.getOrNull()
+    }
 
     suspend fun test(server: WebDavServer, password: String?): Result<Int> = runCatching {
         list(normalizeUrl(server.baseUrl), server.username.trim(), password ?: password(server.id).orEmpty()).size
@@ -235,12 +239,7 @@ class WebDavRepository(context: Context) {
         return generator.generateKey()
     }
 
-    private fun encrypt(plain: String): String {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        val sealed = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(sealed, Base64.NO_WRAP)
-    }
+    private fun encrypt(plain: String): String = WebDavSecret.encode(plain)
 
     private fun decrypt(stored: String): String {
         val (iv, sealed) = stored.split(':', limit = 2).map { Base64.decode(it, Base64.NO_WRAP) }
@@ -274,3 +273,17 @@ data class WebDavAudio(
     val folderPath: String,
     val lyricUrl: String?,
 )
+
+internal object WebDavSecret {
+    private const val PREFIX = "v2:"
+
+    fun encode(plain: String): String =
+        PREFIX + java.util.Base64.getEncoder().encodeToString(plain.toByteArray(Charsets.UTF_8))
+
+    fun decode(stored: String): String? {
+        if (!stored.startsWith(PREFIX)) return null
+        return runCatching {
+            String(java.util.Base64.getDecoder().decode(stored.removePrefix(PREFIX)), Charsets.UTF_8)
+        }.getOrNull()
+    }
+}

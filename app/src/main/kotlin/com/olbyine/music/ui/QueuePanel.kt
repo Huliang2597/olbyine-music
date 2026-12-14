@@ -2,6 +2,7 @@
 
 package com.olbyine.music.ui
 
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.OndemandVideo
@@ -12,6 +13,9 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.combinedClickable
 import androidx.activity.compose.BackHandler
@@ -20,6 +24,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,6 +83,7 @@ import com.olbyine.music.data.HapticArea
 import com.olbyine.music.data.Track
 import com.olbyine.music.data.UiStyle
 import com.olbyine.music.playback.PlaybackState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -143,8 +151,14 @@ internal fun QueuePanel(
     onRepeat: () -> Unit,
     actions: QueueItemActions? = null,
     artworkColors: List<Int> = emptyList(),
+    /** 拖动排序；参数是「播放顺序」里的起止位置。 */
+    onMove: ((Int, Int) -> Unit)? = null,
 ) {
+    val together = LocalListenTogether.current
+    val togetherState = together?.state?.collectAsStateWithLifecycle()?.value
+    val roomMode = togetherState?.room != null
     var menuIndex by remember { mutableStateOf<Int?>(null) }
+    val handleGuard = remember { HandleGuard() }
     val progress = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
@@ -152,10 +166,10 @@ internal fun QueuePanel(
     val handoff = remember { floatArrayOf(0f, 0f) }
     val panelDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val inkIsLight = panelDark
-    val greenDark = androidx.compose.ui.graphics.Color(0xFF0A3D1C)
-    val greenLight = androidx.compose.ui.graphics.Color(0xFFC9F7CE)
-    val baseInk = remember(inkIsLight) { if (inkIsLight) greenLight else greenDark }
-    val queueShadow = remember(inkIsLight) { queueInkHaloFor(inkIsLight) }
+    // 次要文字（歌手、时长、统计）用跟随深浅模式的中性色：深色下是带透明度的白，浅色下是带透明度的黑，
+    // 在玻璃面板和任意封面背景上都清晰，也不和“正在播放”的主题色抢眼
+    val baseInk = MaterialTheme.colorScheme.onSurface.copy(alpha = if (inkIsLight) .66f else .62f)
+    val queueShadow = remember(inkIsLight) { queueSoftHalo(inkIsLight) }
     val settleJob = remember { arrayOfNulls<Job>(1) }
     LaunchedEffect(visible) {
         settleJob[0]?.cancel()
@@ -250,13 +264,14 @@ internal fun QueuePanel(
                     }
                     Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 16.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("播放队列", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                            Text(if (roomMode) "一起听队列" else "播放队列", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                             Text(
-                                "${queue.size} 首 · ${formatTotalDuration(queue.sumOf { it.durationMs })}",
+                                if (roomMode) "房间推荐 · ${togetherState?.room?.playback?.waitSongCount ?: 0} 首待播" else "${queue.size} 首 · ${formatTotalDuration(queue.sumOf { it.durationMs })}",
                                 style = MaterialTheme.typography.bodySmall.copy(shadow = queueShadow),
                                 color = baseInk,
                             )
                         }
+                        if (!roomMode) {
                         ModeChip(Icons.Rounded.Shuffle, "随机", playback.shuffleEnabled) { haptics.tick(HapticArea.PLAYBACK); onShuffle() }
                         Spacer(Modifier.width(8.dp))
                         ModeChip(
@@ -264,13 +279,60 @@ internal fun QueuePanel(
                             when (playback.repeatMode) { Player.REPEAT_MODE_ONE -> "单曲"; Player.REPEAT_MODE_ALL -> "循环"; else -> "顺序" },
                             playback.repeatMode != Player.REPEAT_MODE_OFF,
                         ) { haptics.tick(HapticArea.PLAYBACK); onRepeat() }
+                        }
                     }
                 }
+                if (roomMode && together != null && togetherState != null) {
+                    ListenTogetherQueueContent(together, togetherState, queue.getOrNull(playback.currentIndex))
+                } else {
                 val current = playback.currentIndex
-                val listState = rememberLazyListState(initialFirstVisibleItemIndex = (current - 1).coerceAtLeast(0))
+                // 随机播放时按真实的播放先后排列：「正在播放」下面那首就是下一首
+                val order = remember(queue, playback.playOrder, playback.shuffleEnabled) {
+                    playback.playOrder.takeIf { playback.shuffleEnabled && it.size == queue.size } ?: queue.indices.toList()
+                }
                 val keys = remember(queue) {
                     val seen = HashMap<String, Int>()
                     queue.map { track -> val n = seen.merge(track.id, 1, Int::plus) ?: 1; "${track.id}#$n" }
+                }
+                // 拖动排序：拖动中先在本地改顺序，松手后交给播放器；播放器状态回来前保留本地顺序，避免闪回
+                var liveOrder by remember { mutableStateOf<List<Int>?>(null) }
+                var draggingKey by remember { mutableStateOf<String?>(null) }
+                var dragTop by remember { mutableStateOf(0f) }
+                val dragFrom = remember { intArrayOf(-1) }
+                LaunchedEffect(order) { if (draggingKey == null) liveOrder = null }
+                val shown = liveOrder?.takeIf { it.size == queue.size } ?: order
+                val currentPos = shown.indexOf(current)
+                val latestShown = androidx.compose.runtime.rememberUpdatedState(shown)
+                val latestKeys = androidx.compose.runtime.rememberUpdatedState(keys)
+                val latestMove = androidx.compose.runtime.rememberUpdatedState(onMove)
+                val listState = rememberLazyListState(initialFirstVisibleItemIndex = (order.indexOf(current) - 1).coerceAtLeast(0))
+                fun dragSwap() {
+                    val list = liveOrder ?: return
+                    val info = listState.layoutInfo.visibleItemsInfo
+                    val me = info.firstOrNull { it.key == draggingKey } ?: return
+                    val center = dragTop + me.size / 2f
+                    val target = info.firstOrNull { it.key != draggingKey && center > it.offset && center < it.offset + it.size } ?: return
+                    val from = list.indexOfFirst { latestKeys.value.getOrNull(it) == draggingKey }
+                    val to = list.indexOfFirst { latestKeys.value.getOrNull(it) == target.key }
+                    if (from < 0 || to < 0 || from == to) return
+                    liveOrder = list.toMutableList().apply { add(to, removeAt(from)) }
+                    haptics.tick(HapticArea.MENUS)
+                }
+                fun dragEnd() {
+                    val key = draggingKey ?: return
+                    val to = liveOrder?.indexOfFirst { latestKeys.value.getOrNull(it) == key } ?: -1
+                    val from = dragFrom[0]
+                    draggingKey = null
+                    val move = latestMove.value
+                    if (move != null && from >= 0 && to >= 0 && from != to) {
+                        move(from, to)
+                        scope.launch {
+                            kotlinx.coroutines.delay(1_500)
+                            if (draggingKey == null) liveOrder = null
+                        }
+                    } else {
+                        liveOrder = null
+                    }
                 }
                 val shredderOn = playerFx(com.olbyine.music.data.PlayerFx.SHREDDER)
                 val shredder = rememberShredderState()
@@ -285,16 +347,59 @@ internal fun QueuePanel(
                         contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 18.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        itemsIndexed(queue, key = { index, _ -> keys.getOrElse(index) { "row-$index" } }) { index, track ->
+                        itemsIndexed(shown, key = { _, real -> keys.getOrElse(real) { "row-$real" } }) { position, index ->
+                            val track = queue.getOrNull(index) ?: return@itemsIndexed
                             val key = keys.getOrElse(index) { "row-$index" }
-                            val openMenu: (() -> Unit)? = if (actions != null) ({ haptics.heavy(HapticArea.MENUS); menuIndex = keys.indexOf(key).takeIf { it >= 0 } }) else null
+                            // 手指按在三条杠上时是拖动排序，不弹菜单
+                            val openMenu: (() -> Unit)? = if (actions != null) ({
+                                if (!handleGuard.held) { haptics.heavy(HapticArea.MENUS); menuIndex = keys.indexOf(key).takeIf { it >= 0 } }
+                            }) else null
+                            val dragged = draggingKey == key
+                            val handle: Modifier? = if (onMove == null || shown.size < 2) null else Modifier.guardHandle(handleGuard).pointerInput(key) {
+                                // 长按三条杠再拖动排序；长按歌曲本身是打开菜单
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        val me = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }
+                                        if (me != null) {
+                                            val now = latestShown.value
+                                            dragTop = me.offset.toFloat()
+                                            liveOrder = now
+                                            dragFrom[0] = now.indexOfFirst { latestKeys.value.getOrNull(it) == key }
+                                            draggingKey = key
+                                            haptics.heavy(HapticArea.MENUS)
+                                        }
+                                    },
+                                    onDrag = { change, amount ->
+                                        if (draggingKey == key) {
+                                            change.consume()
+                                            dragTop += amount.y
+                                            val layout = listState.layoutInfo
+                                            val size = layout.visibleItemsInfo.firstOrNull { it.key == key }?.size ?: 0
+                                            val edge = 56.dp.toPx()
+                                            if (dragTop < layout.viewportStartOffset + edge) listState.dispatchRawDelta(-14f)
+                                            else if (dragTop + size > layout.viewportEndOffset - edge) listState.dispatchRawDelta(14f)
+                                            dragSwap()
+                                        }
+                                    },
+                                    onDragEnd = { dragEnd() },
+                                    onDragCancel = { dragEnd() },
+                                )
+                            }
                             SwipeToRemove(
-                                enabled = index != current,
+                                enabled = index != current && !dragged,
                                 onRemove = {
                                     val at = keys.indexOf(key)
                                     if (at >= 0) { haptics.tick(HapticArea.MENUS); onRemove(at) }
                                 },
-                                modifier = itemMotion(),
+                                modifier = if (dragged) {
+                                    Modifier.zIndex(1f).graphicsLayer {
+                                        val laidOut = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.offset
+                                        translationY = if (laidOut != null) dragTop - laidOut else 0f
+                                        scaleX = 1.02f
+                                        scaleY = 1.02f
+                                        shadowElevation = 18f
+                                    }
+                                } else itemMotion(),
                             ) {
                                 QueueRow(
                                     queueInk = baseInk,
@@ -302,11 +407,16 @@ internal fun QueuePanel(
                                     track = track,
                                     index = index,
                                     current = index == current,
-                                    played = index < current,
+                                    played = currentPos >= 0 && position < currentPos,
                                     playing = playback.isPlaying,
+                                    dragHandle = handle,
                                     onClick = { haptics.click(HapticArea.PLAYBACK); onPlay(index) },
                                     onRemove = { haptics.tick(HapticArea.MENUS); onRemove(index) },
                                     onLongPress = if (shredderOn && index != current) null else openMenu,
+                                    menu = if (actions != null && !shredderOn) queueMenuActions(track, index == current, actions) {
+                                        val at = keys.indexOf(key)
+                                        if (at >= 0) { haptics.tick(HapticArea.MENUS); onRemove(at) }
+                                    } else null,
                                     modifier = if (shredderOn) Modifier.shreddable(shredder, key, enabled = index != current, onLongPress = openMenu) {
                                         val at = keys.indexOf(key)
                                         if (at >= 0) onRemove(at)
@@ -325,6 +435,7 @@ internal fun QueuePanel(
                         },
                         fall = shredFall,
                     )
+                }
                 }
             }
         } }
@@ -383,7 +494,7 @@ private fun SwipeToRemove(enabled: Boolean, onRemove: () -> Unit, modifier: Modi
     var width by remember { mutableStateOf(1f) }
     val threshold = width * .38f
     var armed by remember { mutableStateOf(false) }
-    val danger = MaterialTheme.colorScheme.error
+    val danger = Color(0xFFD7263D)
     Box(
         modifier
             .fillMaxWidth()
@@ -423,14 +534,13 @@ private fun SwipeToRemove(enabled: Boolean, onRemove: () -> Unit, modifier: Modi
         val reveal = (-offset.value / threshold.coerceAtLeast(1f)).coerceIn(0f, 1.6f)
         if (offset.value < -0.5f) {
             Box(
-                Modifier.matchParentSize().padding(vertical = 2.dp).clip(RoundedCornerShape(20.dp))
-                    .background(danger.copy(alpha = (.35f + .65f * reveal.coerceAtMost(1f)))),
+                Modifier.matchParentSize().padding(vertical = 2.dp),
                 contentAlignment = Alignment.CenterEnd,
             ) {
                 Row(Modifier.padding(end = 22.dp).graphicsLayer { alpha = reveal.coerceAtMost(1f); val s = .8f + .2f * reveal.coerceAtMost(1f); scaleX = s; scaleY = s }, verticalAlignment = Alignment.CenterVertically) {
-                    StyledIcon(Icons.Rounded.DeleteOutline, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onError)
+                    StyledIcon(Icons.Rounded.DeleteOutline, null, Modifier.size(20.dp), tint = danger)
                     Spacer(Modifier.width(6.dp))
-                    Text("删除", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onError)
+                    Text("删除", style = MaterialTheme.typography.labelLarge, color = danger)
                 }
             }
         }
@@ -469,8 +579,111 @@ private fun QueueRow(
     modifier: Modifier,
     queueInk: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     inkLight: Boolean = false,
+    menu: List<QueueMenuAction>? = null,
+    dragHandle: Modifier? = null,
 ) {
-    val queueShadow = remember(inkLight) { queueInkHaloFor(inkLight) }
+    // 按住滑动选择：长按弹出菜单后手指不用松开，滑到某一项上松手即执行；松手时不在菜单上则菜单保留，可再点选
+    var menuOpen by remember { mutableStateOf(false) }
+    var hovered by remember { mutableStateOf<String?>(null) }
+    val itemRects = remember { androidx.compose.runtime.mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>() }
+    val rowCoords = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+    val menuHaptics = rememberHaptics()
+    val slideModifier = if (menu.isNullOrEmpty()) Modifier else Modifier
+        .onGloballyPositioned { rowCoords[0] = it }
+        .pointerInput(menu) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    if (!menuOpen) continue
+                    val change = event.changes.firstOrNull() ?: continue
+                    val attached = rowCoords[0]?.takeIf { it.isAttached }
+                    val root = attached?.localToRoot(change.position) ?: change.position
+                    if (change.pressed) {
+                        // 菜单打开期间吃掉移动，列表不会跟着滚、也不会触发左滑删除
+                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        val hit = menu.firstOrNull { itemRects[it.id]?.contains(root) == true }?.id
+                        if (hit != hovered) {
+                            hovered = hit
+                            if (hit != null) menuHaptics.tick(HapticArea.MENUS)
+                        }
+                    } else {
+                        val picked = menu.firstOrNull { it.id == hovered }
+                        hovered = null
+                        if (picked != null) {
+                            menuOpen = false
+                            event.changes.forEach { it.consume() }
+                            menuHaptics.click(HapticArea.MENUS)
+                            picked.run()
+                        }
+                    }
+                }
+            }
+        }
+    Box(slideModifier) {
+    if (!menu.isNullOrEmpty()) {
+        OlbyineDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false; hovered = null }) {
+            menu.forEach { action ->
+                Box(Modifier.onGloballyPositioned { itemRects[action.id] = it.boundsInRoot() }) {
+                    GlassMenuItem(
+                        action.label,
+                        { menuOpen = false; hovered = null; action.run() },
+                        icon = action.icon,
+                        destructive = action.destructive,
+                        hovered = hovered == action.id,
+                    )
+                }
+            }
+        }
+    }
+    QueueRowContent(track, index, current, played, playing, onClick, onRemove,
+        if (!menu.isNullOrEmpty()) ({ menuHaptics.heavy(HapticArea.MENUS); menuOpen = true }) else onLongPress,
+        modifier, queueInk, inkLight, dragHandle)
+    }
+}
+
+internal class QueueMenuAction(
+    val id: String,
+    val label: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val destructive: Boolean = false,
+    val run: () -> Unit,
+)
+
+@Composable
+private fun queueMenuActions(track: Track, current: Boolean, actions: QueueItemActions, onRemove: () -> Unit): List<QueueMenuAction> {
+    val latestRemove by androidx.compose.runtime.rememberUpdatedState(onRemove)
+    return remember(track, current, actions) {
+        val ncm = track.id.startsWith("ncm:")
+        val sc = track.id.startsWith("sc:")
+        buildList {
+            if (!current) add(QueueMenuAction("next", "下一首播放", Icons.AutoMirrored.Rounded.PlaylistPlay) { actions.playNext(track) })
+            add(QueueMenuAction("playlist", "收藏到歌单", Icons.AutoMirrored.Rounded.PlaylistAdd) { actions.addToPlaylist(track) })
+            if ((ncm || sc) && actions.comments != null) add(QueueMenuAction("comments", "评论", Icons.Rounded.ChatBubbleOutline) { actions.comments.invoke(track) })
+            add(QueueMenuAction("share", "分享", Icons.Rounded.Share) { actions.share(track) })
+            actions.artist?.let { artist -> add(QueueMenuAction("artist", "打开歌手页", Icons.Rounded.Person) { artist(track) }) }
+            if (!sc) actions.album?.let { album -> add(QueueMenuAction("album", "打开专辑页", Icons.Rounded.Album) { album(track) }) }
+            if (ncm) actions.mv?.let { mv -> add(QueueMenuAction("mv", "查看 MV", Icons.Rounded.OndemandVideo) { mv(track) }) }
+            if (!current) add(QueueMenuAction("remove", "从播放列表删除", Icons.Rounded.DeleteOutline, destructive = true) { latestRemove() })
+        }
+    }
+}
+
+@Composable
+private fun QueueRowContent(
+    track: Track,
+    index: Int,
+    current: Boolean,
+    played: Boolean,
+    playing: Boolean,
+    onClick: () -> Unit,
+    onRemove: () -> Unit,
+    onLongPress: (() -> Unit)?,
+    modifier: Modifier,
+    queueInk: Color,
+    inkLight: Boolean,
+    dragHandle: Modifier? = null,
+) {
+    val queueShadow = remember(inkLight) { queueSoftHalo(inkLight) }
     val ink = MaterialTheme.colorScheme.onSurface
     Row(
         modifier
@@ -513,8 +726,22 @@ private fun QueueRow(
         )
         if (!current) {
             GhostIconButton(Icons.Rounded.Close, "从队列移除", onRemove, size = 40.dp, iconSize = 18.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
+        } else if (dragHandle == null) {
             Spacer(Modifier.width(14.dp))
+        }
+        if (dragHandle != null) {
+            // 按住右侧把手上下拖动即可调整顺序
+            Box(
+                dragHandle.size(width = 36.dp, height = 44.dp).padding(end = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                androidx.compose.material3.Icon(
+                    Icons.Rounded.DragHandle,
+                    contentDescription = "拖动调整顺序",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .7f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }
@@ -540,6 +767,11 @@ internal fun queueInk(colors: List<Int>): androidx.compose.ui.graphics.Color =
 
 internal fun queueInkHalo(colors: List<Int>): androidx.compose.ui.graphics.Shadow =
     queueInkHaloFor(queueCoverIsLight(colors))
+
+/** 很轻的文字光晕：深色面板下给浅色字一圈淡黑，浅色面板下不加，避免发灰。 */
+private fun queueSoftHalo(darkPanel: Boolean): androidx.compose.ui.graphics.Shadow =
+    if (darkPanel) androidx.compose.ui.graphics.Shadow(color = Color.Black.copy(alpha = .35f), blurRadius = 6f)
+    else androidx.compose.ui.graphics.Shadow.None
 
 internal fun queueInkHaloFor(light: Boolean): androidx.compose.ui.graphics.Shadow =
     androidx.compose.ui.graphics.Shadow(

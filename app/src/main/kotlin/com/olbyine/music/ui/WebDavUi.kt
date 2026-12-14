@@ -540,7 +540,7 @@ private fun EntryRow(entry: WebDavEntry, folder: Boolean, onClick: () -> Unit) {
         Box(
             Modifier
                 .size(44.dp)
-                .clip(RoundedCornerShape(13.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(if (folder) colors.primary.copy(alpha = .16f) else colors.surfaceContainerHigh),
             contentAlignment = Alignment.Center,
         ) {

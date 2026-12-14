@@ -1,0 +1,8 @@
+# 应用自己的代码全部提前编译（安装后由 profileinstaller 写入，系统空闲时 AOT 编译）：
+# 播放器、列表、歌词、玻璃效果这些热路径不用每次打开都先解释执行、再慢慢 JIT，启动和首次进页面少卡一下。
+# Compose / Media3 等库自带的规则由 AGP 自动合并。
+HSPLcom/olbyine/music/**->**(**)**
+Lcom/olbyine/music/**;
+# 全屏歌词引擎（LyricKt）
+HSPLio/github/zennmn/lyrickt/**->**(**)**
+Lio/github/zennmn/lyrickt/**;

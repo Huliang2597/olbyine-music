@@ -9,6 +9,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.withInfiniteAnimationFrameMillis
 import androidx.compose.animation.fadeIn
@@ -20,6 +21,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -43,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -109,7 +112,8 @@ private const val SHIMMER_MS = 1_300
 @Composable
 private fun shimmerPhase(): State<Float> {
     val phase = remember { mutableFloatStateOf(0f) }
-    if (!LocalReduceMotion.current) {
+    val paused = LocalMotionPaused.current
+    if (!LocalReduceMotion.current && !paused) {
         LaunchedEffect(Unit) {
             while (true) {
                 withInfiniteAnimationFrameMillis { frame -> phase.floatValue = (frame % SHIMMER_MS) / SHIMMER_MS.toFloat() }
@@ -171,8 +175,8 @@ internal fun SkeletonCard(modifier: Modifier = Modifier) {
     }
 }
 
-internal fun LazyListScope.skeletonRows(count: Int = 8, avatar: Boolean = false) {
-    items(count, key = { "skeleton-row-$it" }) { MotionItem { SkeletonRow(avatar) } }
+internal fun LazyListScope.skeletonRows(count: Int = 8, avatar: Boolean = false, tag: String = "") {
+    items(count, key = { "skeleton-row$tag-$it" }) { MotionItem { SkeletonRow(avatar) } }
 }
 
 internal fun LazyGridScope.skeletonCards(count: Int = 8) {
@@ -315,7 +319,7 @@ internal fun rememberEntrance(rise: Dp = 12.dp): Entrance {
 }
 
 @Composable
-internal fun AnimatedTick(checked: Boolean, accent: Color, size: Dp = 24.dp, appear: Boolean = false) {
+internal fun AnimatedTick(checked: Boolean, accent: Color, size: Dp = 24.dp, appear: Boolean = false, tint: Color = Color.White) {
     val outline = MaterialTheme.colorScheme.outline
     val mark = remember { Animatable(if (checked && !appear) 1f else 0f) }
     LaunchedEffect(checked) {
@@ -341,7 +345,7 @@ internal fun AnimatedTick(checked: Boolean, accent: Color, size: Dp = 24.dp, app
                 scaleY = s
                 alpha = m.coerceIn(0f, 1f)
             },
-            tint = Color.White,
+            tint = tint,
         )
     }
 }

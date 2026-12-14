@@ -173,33 +173,30 @@ class SoundCloudClient(context: Context) {
         error("SoundCloud 请求失败")
     }
 
-    private fun send(method: String, path: String): Boolean {
-        val url = "$API$path".toHttpUrl().newBuilder().setQueryParameter("client_id", clientId()).build()
-        val request = Request.Builder().url(url).header("User-Agent", USER_AGENT)
-            .header("Authorization", "OAuth ${token ?: error("请先登录 SoundCloud")}")
-            .method(method, if (method == "DELETE") null else ByteArray(0).toRequestBody())
-            .build()
-        http.newCall(request).execute().use { return it.isSuccessful }
-    }
-
     private fun sendJson(method: String, path: String, body: JSONObject?): String {
-        val url = (if (path.startsWith("http")) path else "$API$path").toHttpUrl().newBuilder().setQueryParameter("client_id", clientId()).setQueryParameter("app_locale", "zh").build()
-        val payload = body?.toString()?.toRequestBody("application/json; charset=utf-8".toMediaType())
-        val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).header("Accept", "application/json")
-            .header("Origin", "https://soundcloud.com").header("Referer", "https://soundcloud.com/")
-            .header("Authorization", "OAuth ${token ?: error("请先登录 SoundCloud")}")
-            .method(method, payload ?: if (method == "DELETE") null else ByteArray(0).toRequestBody())
-            .build()
-        http.newCall(request).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            when {
-                response.isSuccessful -> return text
-                response.code == 401 -> error("SoundCloud 登录已失效，请重新登录")
-                response.code == 403 -> error("SoundCloud 拒绝了这个操作（可能对方关闭了私信或评论）")
-                response.code == 429 -> error("操作太频繁，请稍后再试")
-                else -> error("SoundCloud 请求失败（HTTP ${response.code}）")
+        for (attempt in 0..1) {
+            val url = (if (path.startsWith("http")) path else "$API$path").toHttpUrl().newBuilder()
+                .setQueryParameter("client_id", clientId(refresh = attempt > 0)).setQueryParameter("app_locale", "zh").build()
+            val payload = body?.toString()?.toRequestBody("application/json; charset=utf-8".toMediaType())
+            val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).header("Accept", "application/json")
+                .header("Origin", "https://soundcloud.com").header("Referer", "https://soundcloud.com/")
+                .header("Authorization", "OAuth ${token ?: error("请先登录 SoundCloud")}")
+                .method(method, payload ?: if (method == "DELETE") null else ByteArray(0).toRequestBody())
+                .build()
+            http.newCall(request).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                when {
+                    response.isSuccessful -> return text
+                    // client_id 过期时同样返回 401/403，先换一个重试，再判断是不是登录失效
+                    (response.code == 401 || response.code == 403) && attempt == 0 -> Unit
+                    response.code == 401 -> error("SoundCloud 登录已失效，请重新登录")
+                    response.code == 403 -> error("SoundCloud 拒绝了这个操作（HTTP 403）")
+                    response.code == 429 -> error("操作太频繁，请稍后再试")
+                    else -> error("SoundCloud 请求失败（HTTP ${response.code}）")
+                }
             }
         }
+        error("SoundCloud 请求失败")
     }
     private suspend fun json(path: String, params: Map<String, String> = emptyMap()): JSONObject =
         withContext(Dispatchers.IO) { JSONObject(get(path, params)) }
@@ -213,6 +210,18 @@ class SoundCloudClient(context: Context) {
             else -> rows.map(::playlist)
         }
         ScPage(items, body.optString("next_href").takeIf { it.startsWith("http") })
+    }
+
+    suspend fun searchSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            JSONObject(get("/search/queries", mapOf("q" to query, "limit" to "10", "linked_partitioning" to "1")))
+                .optJSONArray("collection")
+                .objects()
+                .map { it.optString("query") }
+                .filter(String::isNotBlank)
+                .distinct()
+                .take(10)
+        }.getOrNull().orEmpty()
     }
 
     suspend fun genre(tag: String, next: String? = null): ScPage<ScTrack> = withContext(Dispatchers.IO) {
@@ -312,7 +321,27 @@ class SoundCloudClient(context: Context) {
     }
 
     suspend fun setLiked(trackId: Long, liked: Boolean) = withContext(Dispatchers.IO) {
-        require(send(if (liked) "PUT" else "DELETE", "/users/${me()}/track_likes/$trackId")) { "操作失败" }
+        val method = if (liked) "PUT" else "DELETE"
+        val me = me()
+        firstSuccess(
+            listOf(
+                { sendJson(method, "/users/$me/track_likes/$trackId", null) },
+                { sendJson(method, "/me/track_likes/$trackId", null) },
+                { sendJson(method, "/e1/me/track_likes/$trackId", null) },
+                { sendJson(method, "/users/soundcloud:users:$me/track_likes/soundcloud:tracks:$trackId", null) },
+            ),
+            if (liked) "喜欢失败" else "取消喜欢失败",
+        )
+    }
+
+    // 依次尝试几种写法，全部失败时把每一种的原因都带上，方便定位是哪种限制
+    private fun firstSuccess(attempts: List<() -> Unit>, fallback: String) {
+        val reasons = ArrayList<String>()
+        for (attempt in attempts) {
+            val failure = runCatching(attempt).exceptionOrNull() ?: return
+            reasons += failure.message?.substringAfter("（", "")?.substringBefore("）")?.ifBlank { null } ?: failure.message.orEmpty()
+        }
+        error("$fallback（${reasons.joinToString(" / ")}）")
     }
 
     suspend fun myPlaylists(): List<ScPlaylist> = withContext(Dispatchers.IO) {
@@ -400,18 +429,15 @@ class SoundCloudClient(context: Context) {
     suspend fun setFollowing(userId: Long, follow: Boolean) = withContext(Dispatchers.IO) {
         val method = if (follow) "PUT" else "DELETE"
         val urn = "soundcloud:users:$userId"
-        val attempts = listOf<() -> Unit>(
-            { sendJson(method, "$PUBLIC_API/me/followings/$userId", null) },
-            { sendJson(method, "$PUBLIC_API/me/followings/$urn", null) },
-            { sendJson(method, "/me/followings/$userId", null) },
-            { sendJson(method, "/me/followings/$urn", null) },
+        firstSuccess(
+            listOf(
+                { sendJson(method, "/me/followings/$userId", null) },
+                { sendJson(if (follow) "POST" else "DELETE", "/me/followings/$userId", null) },
+                { sendJson(method, "/me/followings/$urn", null) },
+                { sendJson(method, "$PUBLIC_API/me/followings/$userId", null) },
+            ),
+            if (follow) "关注失败" else "取消关注失败",
         )
-        var first: Throwable? = null
-        for (attempt in attempts) {
-            val failure = runCatching(attempt).exceptionOrNull() ?: return@withContext
-            if (first == null) first = failure
-        }
-        throw first ?: IllegalStateException("操作失败")
     }
 
     suspend fun ownPlaylists(): List<ScPlaylist> = withContext(Dispatchers.IO) {

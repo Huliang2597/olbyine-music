@@ -427,7 +427,7 @@ private fun NdSongRow(songs: List<NdSong>, index: Int, modifier: Modifier = Modi
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(formatDuration(song.durationSec * 1000), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(formatDuration(song.durationSec * 1000), style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

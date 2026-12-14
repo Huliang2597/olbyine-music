@@ -27,6 +27,9 @@ import com.olbyine.music.data.NeteaseSong
 
 internal val LocalPlayNextTrack = staticCompositionLocalOf<((com.olbyine.music.data.Track) -> Unit)?> { null }
 
+/** 洛雪自定义源能接手网易云歌曲时为 true：网易云页面里「不可播放」的歌也能点播。 */
+internal val LocalLxNeteaseFallback = androidx.compose.runtime.compositionLocalOf { false }
+
 internal val LocalNeteaseDownload = staticCompositionLocalOf<((com.olbyine.music.data.NeteaseSong) -> Unit)?> { null }
 internal val LocalNeteaseDownloadMany = staticCompositionLocalOf<((List<com.olbyine.music.data.NeteaseSong>) -> Unit)?> { null }
 

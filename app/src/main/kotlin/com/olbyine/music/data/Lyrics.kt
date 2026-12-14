@@ -22,6 +22,33 @@ data class LyricLine(
     val words: List<LyricWord> = emptyList(),
 )
 
+fun mergeSimultaneousLines(lines: List<LyricLine>, toleranceMs: Long = 80L): List<LyricLine> {
+    if (lines.size < 2) return lines
+    val out = ArrayList<LyricLine>(lines.size)
+    var index = 0
+    while (index < lines.size) {
+        val first = lines[index]
+        var merged = first
+        var cursor = index + 1
+        while (cursor < lines.size) {
+            val next = lines[cursor]
+            if (next.startMs - first.startMs > toleranceMs) break
+            merged = LyricLine(
+                startMs = minOf(merged.startMs, next.startMs),
+                endMs = maxOf(merged.endMs, next.endMs),
+                text = merged.text + "\n" + next.text,
+                translation = listOfNotNull(merged.translation, next.translation).joinToString("\n").ifBlank { null },
+                romanization = listOfNotNull(merged.romanization, next.romanization).joinToString(" ").ifBlank { null },
+                words = merged.words + next.words,
+            )
+            cursor++
+        }
+        out += merged
+        index = cursor
+    }
+    return out
+}
+
 data class LyricsDocument(
     val lines: List<LyricLine>,
     val isSynchronized: Boolean = true,
@@ -55,6 +82,7 @@ object LyricsParser {
     private val inlineTimestamp = Regex("<(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?>")
     private val yrcLine = Regex("^\\[(\\d+),(\\d+)](.*)$")
     private val yrcWord = Regex("\\((\\d+),(\\d+)(?:,\\d+)?\\)([^()]*)")
+    private const val REPEAT_MERGE_WINDOW_MS = 6_000L
     private val htmlTag = Regex("<[^>]+>")
 
     private val TIMESTAMP_TAG = Regex("""\[\d{1,3}:\d{1,2}""")
@@ -313,7 +341,43 @@ object LyricsParser {
                 if (text.isNotEmpty()) result += LyricLine(start, start + 1L, text, words = words)
             }
         }
-        return result
+        return normalizeLines(result)
+    }
+
+    private fun normalizeLines(lines: List<LyricLine>): List<LyricLine> =
+        clampLineWindows(mergeRepeatedLines(lines))
+
+    private fun mergeRepeatedLines(lines: List<LyricLine>): List<LyricLine> {
+        if (lines.size < 2) return lines
+        val out = ArrayList<LyricLine>(lines.size)
+        lines.sortedBy { it.startMs }.forEach { line ->
+            val last = out.lastOrNull()
+            val repeated = last != null &&
+                last.text == line.text &&
+                line.startMs - last.startMs <= REPEAT_MERGE_WINDOW_MS
+            if (repeated) out[out.lastIndex] = last.copy(endMs = maxOf(last.endMs, line.endMs)) else out += line
+        }
+        return out
+    }
+
+    private fun clampLineWindows(lines: List<LyricLine>): List<LyricLine> {
+        if (lines.size < 2) return lines
+        val out = lines.toMutableList()
+        for (index in out.indices) {
+            val next = out.getOrNull(index + 1)?.startMs ?: break
+            out[index] = out[index].copy(endMs = next)
+        }
+        for (index in out.indices) {
+            val line = out[index]
+            if (line.words.isEmpty()) continue
+            val clipped = line.words.map { word ->
+                val start = word.startMs.coerceIn(line.startMs, maxOf(line.startMs, line.endMs - 1L))
+                val end = word.endMs.coerceIn(start + 1L, maxOf(start + 1L, line.endMs))
+                if (start != word.startMs || end != word.endMs) word.copy(startMs = start, endMs = end) else word
+            }
+            if (clipped != line.words) out[index] = line.copy(words = clipped)
+        }
+        return out
     }
 
     private fun parseTtml(raw: String): List<LyricLine> {

@@ -104,17 +104,22 @@ internal fun rememberPressProgress(interaction: InteractionSource): State<Float>
 @Composable
 internal fun AnimatedVisibilityScope.morphBlur(radius: Dp = 3.dp): Modifier {
     if (Build.VERSION.SDK_INT < 31) return Modifier
+    val strength = LocalGlassTuning.current.blur
+    if (strength <= 0f) return Modifier
     val amount by transition.animateFloat(
         transitionSpec = { tween(OlbyineTokens.Motion.quickMs + 40, easing = OlbyineTokens.Motion.easeOut) },
         label = "morph-blur",
     ) { if (it == EnterExitState.Visible) 0f else 1f }
     return Modifier.graphicsLayer {
-        val px = radius.toPx() * amount
+        val px = radius.toPx() * amount * strength
         renderEffect = if (px >= 1f) BlurEffect(px, px, TileMode.Decal) else null
     }
 }
 
 internal val LocalReduceMotion = staticCompositionLocalOf { false }
+
+/** 为 true 时这块界面整个被别的东西盖住、看不见：逐帧动画停在当前帧，露出来时从停下的地方接着动（不是关掉动效）。 */
+internal val LocalMotionPaused = androidx.compose.runtime.compositionLocalOf { false }
 
 @Composable
 internal fun rememberSystemReduceMotion(): Boolean {

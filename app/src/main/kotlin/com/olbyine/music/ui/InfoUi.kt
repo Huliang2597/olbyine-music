@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -66,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -118,203 +122,275 @@ internal fun ArtistAlbumPage(
         ensured = onAppear(artistName)
     }
     val stored by produceState<ArtistInfo?>(null, artistName, revision) { value = loadArtist(artistName) }
-    val artist = ensured ?: stored
+    // 只认这位艺人自己的资料：切换艺人后，上一位的资料在新的读出来之前还留在 stored 里
+    val artist = (ensured ?: stored)?.takeIf { it.name.trim().equals(artistName.trim(), ignoreCase = true) }
     val album by produceState<AlbumInfo?>(null, track.album, track.artist, revision) { value = loadAlbum(track.album, track.artist) }
     var editArtist by rememberSaveable { mutableStateOf(false) }
     var editAlbum by rememberSaveable { mutableStateOf(false) }
     val ink = MaterialTheme.colorScheme.onBackground
+    val glow = MaterialTheme.colorScheme.primary
+    val brandContext = androidx.compose.ui.platform.LocalContext.current
+    val brands = remember(brandContext) { (brandContext.applicationContext as com.olbyine.music.OlbyineApplication).artistBrands }
+    // 换了一位艺人（多艺人左右切换）时先把上一位的照片清掉，不然会串
+    val appleArt by produceState(remember(artistName) { brands.cached(artistName)?.artworkUrl }, artistName) {
+        value = brands.cached(artistName)?.artworkUrl ?: brands.stored(artistName)?.artworkUrl
+        // 拿这首歌的歌名和专辑名去 Apple Music 核对是不是同一个人，对不上就继续用原来的头像
+        if (value == null) value = runCatching { brands.brand(artistName, titles = listOf(track.title, track.album)).artworkUrl }.getOrNull()
+    }
     val scroll = rememberScrollState()
 
-    androidx.compose.foundation.text.selection.SelectionContainer { Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(scroll)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 26.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    val handle: @Composable () -> Unit = {
         Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.size(width = 38.dp, height = 5.dp).clip(CircleShape).background(ink.copy(alpha = .32f)))
         }
-        Spacer(Modifier.height(18.dp))
-        Overline("歌手", color = ink.copy(alpha = .6f), modifier = Modifier.rise(progress, 0))
-        Spacer(Modifier.height(16.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-            if (roster.size > 1) {
-                OlbyineIconButton(
-                    Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                    "上一位作曲人",
-                    { rosterIndex = (rosterIndex - 1 + roster.size) % roster.size },
-                    size = 40.dp,
-                    iconSize = 26.dp,
-                    tint = ink.copy(alpha = .7f),
-                )
-                Spacer(Modifier.width(4.dp))
-            }
-            Box(
-                Modifier
-                    .rise(progress, 1, scaleFrom = .82f)
-                    .size(168.dp)
-                    .shadow(28.dp, CircleShape, ambientColor = MaterialTheme.colorScheme.primary, spotColor = MaterialTheme.colorScheme.primary)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = .08f))
-                    .clickable { if (onArtistHome != null) onArtistHome(artistName) else editArtist = true },
-            ) {
-                PathImage(artist?.imagePath, Modifier.fillMaxSize(), maxEdge = 640, contentDescription = "$artistName 头像") {
-                    StyledIcon(Icons.Rounded.Person, null, Modifier.size(72.dp), tint = ink.copy(alpha = .5f))
+    }
+    // 头像、名字、作曲、资料来源
+    val header: @Composable () -> Unit = {
+            Overline("歌手", color = ink.copy(alpha = .6f), modifier = Modifier.rise(progress, 0))
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                if (roster.size > 1) {
+                    OlbyineIconButton(
+                        Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                        "上一位作曲人",
+                        { rosterIndex = (rosterIndex - 1 + roster.size) % roster.size },
+                        size = 40.dp,
+                        iconSize = 26.dp,
+                        tint = ink.copy(alpha = .7f),
+                    )
+                    Spacer(Modifier.width(4.dp))
                 }
-            }
-            if (roster.size > 1) {
-                Spacer(Modifier.width(4.dp))
-                OlbyineIconButton(
-                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    "下一位作曲人",
-                    { rosterIndex = (rosterIndex + 1) % roster.size },
-                    size = 40.dp,
-                    iconSize = 26.dp,
-                    tint = ink.copy(alpha = .7f),
-                )
-            }
-        }
-        Spacer(Modifier.height(18.dp))
-        Text(
-            artistName,
-            Modifier.rise(progress, 2),
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            color = ink,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (roster.size > 1) {
-            Text(
-                "${rosterIndex + 1} / ${roster.size}",
-                Modifier.padding(top = 4.dp).rise(progress, 2),
-                style = MaterialTheme.typography.labelSmall,
-                color = ink.copy(alpha = .5f),
-            )
-        }
-        (track.composerCredit?.takeIf(String::isNotBlank) ?: track.composer)?.trim()?.takeIf(String::isNotEmpty)?.let { composer ->
-            Text(
-                "作曲：$composer",
-                Modifier.padding(top = 6.dp).rise(progress, 2),
-                style = MaterialTheme.typography.bodySmall,
-                color = ink.copy(alpha = .62f),
-                textAlign = TextAlign.Center,
-            )
-        }
-        artist?.source?.let { source ->
-            Text(
-                "资料来源：${source.label}",
-                Modifier.padding(top = 4.dp).rise(progress, 2),
-                style = MaterialTheme.typography.labelSmall,
-                color = ink.copy(alpha = .5f),
-            )
-        }
-        Spacer(Modifier.height(14.dp))
-        InfoCard(Modifier.rise(progress, 3)) {
-            ExpandableText(
-                artist?.bio?.takeIf(String::isNotBlank) ?: "还没有歌手简介。点“匹配资料”从网易云 / QQ 音乐 / Apple Music 获取，或点“编辑”自己写。",
-                collapsedLines = 6,
-                muted = artist?.bio.isNullOrBlank(),
-            )
-            FlowRow(
-                Modifier.fillMaxWidth().padding(top = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (onArtistHome != null) SmallChip("歌手主页", Icons.Rounded.Person, onClick = { onArtistHome(artistName) })
-                if (onLocalComposer != null && localComposerCount > 0) {
-                    SmallChip("作曲人的本地歌曲 · $localComposerCount", Icons.Rounded.EditNote, onClick = onLocalComposer)
-                }
-                SmallChip("编辑", Icons.Rounded.Edit) { editArtist = true }
-                SmallChip("匹配资料", Icons.Rounded.Search, onClick = onMatch)
-            }
-        }
-
-        Spacer(Modifier.height(30.dp))
-        Overline("专辑", color = ink.copy(alpha = .6f), modifier = Modifier.rise(progress, 4))
-        Spacer(Modifier.height(14.dp))
-        Row(Modifier.fillMaxWidth().rise(progress, 5), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(112.dp)
-                    .shadow(16.dp, RoundedCornerShape(14.dp))
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { if (onOpenAlbum != null) onOpenAlbum() else editAlbum = true },
-            ) {
-                val albumCover = album?.coverPath
-                if (albumCover != null) {
-                    PathImage(albumCover, Modifier.fillMaxSize(), maxEdge = 512, contentDescription = "${track.album} 封面")
-                } else {
-                    TrackArtwork(track, Modifier.fillMaxSize(), corner = 0.dp, decodeEdge = 512)
-                }
-            }
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    track.album,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ink,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = if (onOpenAlbum != null) {
-                        Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onOpenAlbum)
-                    } else {
-                        Modifier
-                    },
-                )
-                Text(track.artist, style = MaterialTheme.typography.bodyMedium, color = ink.copy(alpha = .7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val facts = listOfNotNull(
-                    album?.releaseDate?.takeIf(String::isNotBlank),
-                    album?.genre?.takeIf(String::isNotBlank),
-                    track.formatLabel(),
-                )
-                if (facts.isNotEmpty()) {
-                    Text(
-                        facts.joinToString(" · "),
-                        Modifier.padding(top = 6.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ink.copy(alpha = .55f),
-                        maxLines = 2,
+                androidx.compose.runtime.key(artistName) { Box(
+                    Modifier
+                        .rise(progress, 1, scaleFrom = .82f)
+                        .size(168.dp)
+                        // 不用硬件阴影：它在“淡入”图层里会闪、还会露出方框；改成画在背后的一圈柔光
+                        .drawBehind {
+                            val r = size.minDimension / 2f
+                            drawCircle(
+                                androidx.compose.ui.graphics.Brush.radialGradient(
+                                    0f to glow.copy(alpha = .34f),
+                                    .62f to glow.copy(alpha = .16f),
+                                    1f to Color.Transparent,
+                                    center = center.copy(y = center.y + r * .1f),
+                                    radius = r * 1.42f,
+                                ),
+                                radius = r * 1.42f,
+                                center = center.copy(y = center.y + r * .1f),
+                            )
+                        }
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = .08f))
+                        .clickable { if (onArtistHome != null) onArtistHome(artistName) else editArtist = true },
+                ) {
+                    PathImage(artist?.imagePath, Modifier.fillMaxSize(), maxEdge = 640, contentDescription = "$artistName 头像", keepPrevious = true) {
+                        StyledIcon(Icons.Rounded.Person, null, Modifier.size(72.dp), tint = ink.copy(alpha = .5f))
+                    }
+                    // Apple Music 有艺人照就盖在上面（淡入）；没有就是原来的（网易云等）
+                    appleArt?.let { UrlImage(it, Modifier.fillMaxSize(), edge = 640) }
+                } }
+                if (roster.size > 1) {
+                    Spacer(Modifier.width(4.dp))
+                    OlbyineIconButton(
+                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        "下一位作曲人",
+                        { rosterIndex = (rosterIndex + 1) % roster.size },
+                        size = 40.dp,
+                        iconSize = 26.dp,
+                        tint = ink.copy(alpha = .7f),
                     )
                 }
             }
-        }
-        Spacer(Modifier.height(14.dp))
-        InfoCard(Modifier.rise(progress, 6)) {
-            ExpandableText(
-                album?.description?.takeIf(String::isNotBlank) ?: "还没有专辑介绍。",
-                collapsedLines = 5,
-                muted = album?.description.isNullOrBlank(),
+            Spacer(Modifier.height(18.dp))
+            Text(
+                artistName,
+                Modifier.rise(progress, 2),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = ink,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
-            FlowRow(
-                Modifier.fillMaxWidth().padding(top = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (onLocalAlbum != null && localAlbumCount > 0) {
-                    SmallChip("专辑的本地歌曲 · $localAlbumCount", Icons.Rounded.Album, onClick = onLocalAlbum)
+            if (roster.size > 1) {
+                Text(
+                    "${rosterIndex + 1} / ${roster.size}",
+                    Modifier.padding(top = 4.dp).rise(progress, 2),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ink.copy(alpha = .5f),
+                )
+            }
+            (track.composerCredit?.takeIf(String::isNotBlank) ?: track.composer)?.trim()?.takeIf(String::isNotEmpty)?.let { composer ->
+                Text(
+                    "作曲：$composer",
+                    Modifier.padding(top = 6.dp).rise(progress, 2),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ink.copy(alpha = .62f),
+                    textAlign = TextAlign.Center,
+                )
+            }
+            artist?.source?.let { source ->
+                Text(
+                    "资料来源：${source.label}",
+                    Modifier.padding(top = 4.dp).rise(progress, 2),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ink.copy(alpha = .5f),
+                )
+            }
+    }
+    // 简介、专辑、百科、底部提示
+    val details: @Composable () -> Unit = {
+            Spacer(Modifier.height(14.dp))
+            InfoCard(Modifier.rise(progress, 3)) {
+                ExpandableText(
+                    artist?.bio?.takeIf(String::isNotBlank) ?: "还没有歌手简介。点“匹配资料”从网易云 / QQ 音乐 / Apple Music 获取，或点“编辑”自己写。",
+                    collapsedLines = 6,
+                    muted = artist?.bio.isNullOrBlank(),
+                )
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (onArtistHome != null) SmallChip("歌手主页", Icons.Rounded.Person, onClick = { onArtistHome(artistName) })
+                    if (onLocalComposer != null && localComposerCount > 0) {
+                        SmallChip("作曲人的本地歌曲 · $localComposerCount", Icons.Rounded.EditNote, onClick = onLocalComposer)
+                    }
+                    SmallChip("编辑", Icons.Rounded.Edit) { editArtist = true }
+                    SmallChip("匹配资料", Icons.Rounded.Search, onClick = onMatch)
                 }
-                SmallChip("编辑", Icons.Rounded.Edit) { editAlbum = true }
-                SmallChip("匹配封面与信息", Icons.Rounded.Refresh, onClick = onMatch)
+            }
+
+            Spacer(Modifier.height(30.dp))
+            Overline("专辑", color = ink.copy(alpha = .6f), modifier = Modifier.rise(progress, 4))
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth().rise(progress, 5), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(112.dp)
+                        .shadow(16.dp, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { if (onOpenAlbum != null) onOpenAlbum() else editAlbum = true },
+                ) {
+                    val albumCover = album?.coverPath
+                    if (albumCover != null) {
+                        PathImage(albumCover, Modifier.fillMaxSize(), maxEdge = 512, contentDescription = "${track.album} 封面")
+                    } else {
+                        TrackArtwork(track, Modifier.fillMaxSize(), corner = 0.dp, decodeEdge = 512)
+                    }
+                }
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        track.album,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (onOpenAlbum != null) {
+                            Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onOpenAlbum)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    Text(track.artist, style = MaterialTheme.typography.bodyMedium, color = ink.copy(alpha = .7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val facts = listOfNotNull(
+                        album?.releaseDate?.takeIf(String::isNotBlank),
+                        album?.genre?.takeIf(String::isNotBlank),
+                        track.formatLabel(),
+                    )
+                    if (facts.isNotEmpty()) {
+                        Text(
+                            facts.joinToString(" · "),
+                            Modifier.padding(top = 6.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ink.copy(alpha = .55f),
+                            maxLines = 2,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            InfoCard(Modifier.rise(progress, 6)) {
+                ExpandableText(
+                    album?.description?.takeIf(String::isNotBlank) ?: "还没有专辑介绍。",
+                    collapsedLines = 5,
+                    muted = album?.description.isNullOrBlank(),
+                )
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (onLocalAlbum != null && localAlbumCount > 0) {
+                        SmallChip("专辑的本地歌曲 · $localAlbumCount", Icons.Rounded.Album, onClick = onLocalAlbum)
+                    }
+                    SmallChip("编辑", Icons.Rounded.Edit) { editAlbum = true }
+                    SmallChip("匹配封面与信息", Icons.Rounded.Refresh, onClick = onMatch)
+                }
+            }
+            if (wiki != null) {
+                Spacer(Modifier.height(30.dp))
+                Box(Modifier.rise(progress, 7)) { wiki() }
+            }
+            Spacer(Modifier.height(22.dp))
+            Text(
+                "向左滑动返回播放页",
+                Modifier.rise(progress, 7),
+                style = MaterialTheme.typography.labelSmall,
+                color = ink.copy(alpha = .4f),
+            )
+            Spacer(Modifier.height(28.dp))
+    }
+
+    androidx.compose.foundation.text.selection.SelectionContainer { androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+        // 横屏（明显宽于高）：左边头像和名字固定居中，右边简介、专辑单独滚动；竖屏还是原来的一列
+        val wide = maxWidth > maxHeight * 1.15f && maxWidth >= 560.dp
+        if (!wide) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scroll)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                handle()
+                Spacer(Modifier.height(18.dp))
+                header()
+                details()
+            }
+        } else {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.displayCutout)
+                    .padding(horizontal = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                handle()
+                Row(Modifier.fillMaxWidth().weight(1f)) {
+                    Box(Modifier.weight(.4f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                        Column(
+                            Modifier.verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) { header() }
+                    }
+                    Spacer(Modifier.width(28.dp))
+                    Column(
+                        Modifier.weight(.6f).fillMaxHeight().verticalScroll(scroll),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Spacer(Modifier.height(4.dp))
+                        details()
+                    }
+                }
             }
         }
-        if (wiki != null) {
-            Spacer(Modifier.height(30.dp))
-            Box(Modifier.rise(progress, 7)) { wiki() }
-        }
-        Spacer(Modifier.height(22.dp))
-        Text(
-            "向左滑动返回播放页",
-            Modifier.rise(progress, 7),
-            style = MaterialTheme.typography.labelSmall,
-            color = ink.copy(alpha = .4f),
-        )
-        Spacer(Modifier.height(28.dp))
     } }
 
     if (editArtist) {
@@ -348,6 +424,8 @@ internal fun Modifier.rise(progress: () -> Float, index: Int, scaleFrom: Float =
     val local = ((progress() - start) / (1f - start).coerceAtLeast(.3f)).coerceIn(0f, 1f)
     val eased = 1f - (1f - local) * (1f - local) * (1f - local)
     alpha = eased
+    // 不开离屏图层：开了的话，画出自身范围的东西（头像外圈的柔光）会被裁成方块，淡入结束那一下又突然变回来，看着像闪
+    compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
     translationY = (1f - eased) * 42.dp.toPx()
     if (scaleFrom != 1f) {
         val scale = scaleFrom + (1f - scaleFrom) * eased
@@ -429,7 +507,7 @@ private fun EditInfoDialog(
         confirmButton = { GlassTextButton(onClick = { onSave(values.toList(), image) }) { Text("保存") } },
         dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消") } },
     ) {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             PillButton(
                 if (image != null) "已选择图片" else imageLabel,
                 { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },

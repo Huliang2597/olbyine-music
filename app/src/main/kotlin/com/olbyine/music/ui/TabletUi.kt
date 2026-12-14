@@ -59,7 +59,7 @@ internal data class AppLayout(val tablet: Boolean, val sidebarWidth: Dp, val com
     companion object {
         val Phone = AppLayout(tablet = false, sidebarWidth = 0.dp, compactRail = false, splitPlayer = false)
 
-        fun of(mode: String, widthDp: Int, heightDp: Int): AppLayout {
+        fun of(mode: String, widthDp: Int, heightDp: Int, smallestWidthDp: Int = minOf(widthDp, heightDp)): AppLayout {
             val tablet = when (mode) {
                 "tablet" -> true
                 "phone" -> false
@@ -67,6 +67,7 @@ internal data class AppLayout(val tablet: Boolean, val sidebarWidth: Dp, val com
             }
             if (!tablet) return Phone
             val compact = widthDp < 600
+            val phoneDevice = smallestWidthDp < 600
             return AppLayout(
                 tablet = true,
                 sidebarWidth = when {
@@ -75,7 +76,7 @@ internal data class AppLayout(val tablet: Boolean, val sidebarWidth: Dp, val com
                     else -> 232.dp
                 },
                 compactRail = compact,
-                splitPlayer = widthDp >= 600 && widthDp > heightDp,
+                splitPlayer = widthDp >= 600 && widthDp > heightDp && !(mode == "auto" && phoneDevice),
             )
         }
     }

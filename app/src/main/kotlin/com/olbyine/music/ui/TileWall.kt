@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -182,10 +184,19 @@ internal fun TileWall(
                 first..last
             }
         }
+        val wallWidth = if (horizontal) cell * mainCells else crossLength
+        val wallHeight = if (horizontal) crossLength else cell * mainCells
+        val wallWidthPx = with(density) { wallWidth.roundToPx() }
+        val wallHeightPx = with(density) { wallHeight.roundToPx() }
         val wall: @Composable () -> Unit = {
             Box(
-                if (horizontal) Modifier.padding(4.dp).size(width = cell * mainCells, height = crossLength)
-                else Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp).size(width = crossLength, height = cell * mainCells),
+                (if (horizontal) Modifier.padding(4.dp) else Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp))
+                    .layout { measurable, _ ->
+                        val placeable = measurable.measure(
+                            Constraints(0, Constraints.Infinity, 0, Constraints.Infinity),
+                        )
+                        layout(wallWidthPx, wallHeightPx) { placeable.place(0, 0) }
+                    },
             ) {
                 val visible = window
                 tiles.forEach { tile ->
@@ -253,7 +264,7 @@ private fun WallTileView(
         tween(OlbyineTokens.Motion.standardMs, easing = OlbyineTokens.Motion.easeOut),
         label = "tile-shadow",
     )
-    val shape = RoundedCornerShape(5.dp)
+    val shape = RoundedCornerShape(6.dp)
     val big = span >= 2
     val launch = LocalPlayerLaunch.current
     var bounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
