@@ -85,7 +85,6 @@ class PlaybackService : MediaSessionService() {
         }
     }
     private var lyricOutputs: LyricOutputs? = null
-    private var transitions: TransitionController? = null
     private val playCounter = PlayCounter()
 
     private val favoriteCommand = SessionCommand(ACTION_FAVORITE, Bundle.EMPTY)
@@ -278,7 +277,6 @@ class PlaybackService : MediaSessionService() {
                     .apply()
             }
             lyricOutputs?.onPlayerChanged()
-            transitions?.onPlayerChanged()
             playCounter.onPlayerChanged()
         }
 
@@ -298,7 +296,6 @@ class PlaybackService : MediaSessionService() {
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
-                transitions?.onDiscontinuity()
                 playCounter.onSeek()
             }
             lyricOutputs?.onPlayerChanged()
@@ -448,53 +445,8 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    /** 熄屏时正在播放、并且打开了「锁屏播放界面」，就把锁屏界面拉起来，亮屏后显示在系统锁屏上面。 */
-    private val screenOffReceiver = object : android.content.BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: android.content.Intent) {
-            if (intent.action == android.content.Intent.ACTION_SCREEN_ON) {
-                com.olbyine.music.AodActivity.screenTurnedOn()
-                return
-            }
-            if (intent.action != android.content.Intent.ACTION_SCREEN_OFF) return
-            val settings = app.settings.settings.value
-            if (!settings.lockScreenPlayer && !settings.aodPlayer) return
-            val player = exoPlayer ?: return
-            if (!player.playWhenReady || player.currentMediaItem == null) return
-            val television = (getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager)?.currentModeType ==
-                android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
-            if (television) return
-            // 息屏显示：系统自带的息屏（ColorOS / 原生 AOD 等）开着时优先用系统的，不去盖掉它；
-            // 系统息屏关着（熄屏后屏幕真的全黑）才由我们以黑底低亮度点亮。
-            // 在我们的息屏显示里按电源键是想真正熄屏，这次就不再点亮
-            if (settings.aodPlayer && com.olbyine.music.AodActivity.shouldShowOnScreenOff() &&
-                (settings.aodOverSystem || !com.olbyine.music.AodActivity.systemAodEnabled(this@PlaybackService))
-            ) {
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    val power = getSystemService(android.os.PowerManager::class.java)
-                    val stillOff = power?.isInteractive == false
-                    val stillPlaying = exoPlayer?.playWhenReady == true
-                    when {
-                        !stillOff || !stillPlaying -> Unit
-                        // 屏幕进了低功耗显示状态 = 系统息屏正在显示，让给系统
-                        !settings.aodOverSystem && com.olbyine.music.AodActivity.systemAodShowing(this@PlaybackService) ->
-                            if (settings.lockScreenPlayer) runCatching { startActivity(com.olbyine.music.LockScreenActivity.intent(this@PlaybackService)) }
-                        else -> runCatching { startActivity(com.olbyine.music.AodActivity.intent(this@PlaybackService)) }
-                    }
-                }, 700L)
-                return
-            }
-            if (settings.lockScreenPlayer) runCatching { startActivity(com.olbyine.music.LockScreenActivity.intent(this@PlaybackService)) }
-        }
-    }
-
     override fun onCreate() {
         super.onCreate()
-        androidx.core.content.ContextCompat.registerReceiver(
-            this, screenOffReceiver, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF).apply {
-                addAction(android.content.Intent.ACTION_SCREEN_ON)
-            },
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
         UsbAudioDriver.init(applicationContext)
         notificationProvider = LyricNotificationProvider(this)
         setMediaNotificationProvider(object : MediaNotification.Provider by notificationProvider {
@@ -553,13 +505,6 @@ class PlaybackService : MediaSessionService() {
             }
         }
         lyricOutputs = LyricOutputs(this, notificationProvider, ::triggerNotificationUpdate) { exoPlayer }.also { it.start(scope) }
-        transitions = TransitionController(
-            context = this,
-            createTailPlayer = ::buildTailPlayer,
-            mainPlayer = { exoPlayer },
-            mode = { app.settings.settings.value.transitionMode },
-            seconds = { app.settings.settings.value.crossfadeSeconds },
-        )
     }
 
     private fun wantsFloatOutput(): Boolean =
@@ -869,21 +814,6 @@ class PlaybackService : MediaSessionService() {
     }
 
     @OptIn(UnstableApi::class)
-    private fun buildTailPlayer(): ExoPlayer {
-        val provider = object : ForwardingAudioOutputProvider(AudioTrackAudioOutputProvider.Builder(this).build()) {
-            override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput =
-                EffectsOutput(super.getAudioOutput(config), config)
-        }
-        return ExoPlayer.Builder(this, renderersFactory(floatOutput))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory(), extractorsFactory()))
-            .setAudioOutputProvider(provider)
-            .setAudioAttributes(
-                AudioAttributes.Builder().setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).setUsage(C.USAGE_MEDIA).build(),
-                false,
-            )
-            .build()
-    }
-
     private fun scheduleRebuild() {
         if (rebuildPending) return
         rebuildPending = true
@@ -980,7 +910,6 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        runCatching { unregisterReceiver(screenOffReceiver) }
         focusResume.cancel()
         LinkAudio.removeListener(muteListener)
         LinkAudio.streamFactory = null
@@ -988,8 +917,6 @@ class PlaybackService : MediaSessionService() {
         handler.removeCallbacksAndMessages(null)
         lyricOutputs?.stop()
         lyricOutputs = null
-        transitions?.release()
-        transitions = null
         playCounter.report()
         playCounter.stop()
         preferences.unregisterOnSharedPreferenceChangeListener(preferenceListener)

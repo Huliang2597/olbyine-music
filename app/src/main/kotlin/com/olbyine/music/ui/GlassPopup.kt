@@ -35,7 +35,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithContent
+
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -222,44 +223,17 @@ private fun LegacyDropdownMenu(
 }
 
 @Composable
-internal fun popupGlassStyle(liquid: Boolean, blurScale: Float = 1f): GlassStyle {
+internal fun popupGlassStyle(): GlassStyle {
     val colors = MaterialTheme.colorScheme
     val spec = LocalStyleSpec.current
-    val dark = colors.background.luminance() < .5f
-    val scale = blurScale.coerceIn(0f, 1f)
-    return when {
-        liquid && spec.popupLiquid -> GlassStyle(
-            cornerRadius = spec.popupCorner,
-            blur = 14.dp * scale,
-            tint = if (dark) Color.Black.copy(alpha = .30f) else Color.White.copy(alpha = .46f),
-            saturation = 1.8f,
-            lens = scale > 0f,
-            refractionHeight = 16.dp,
-            refractionAmount = 22.dp,
-            dispersion = true,
-            highlight = Color.White.copy(alpha = if (dark) .72f else .9f),
-            highlightWidth = 0.8.dp,
-            shadow = 18.dp,
-            fallback = colors.surfaceContainerHigh,
-        )
-        spec.style == com.olbyine.music.data.UiStyle.MATERIAL -> GlassStyle(
-            cornerRadius = spec.popupCorner,
-            blur = 0.dp,
-            tint = colors.surfaceContainer.copy(alpha = .98f),
-            saturation = 1f,
-            shadow = 8.dp,
-            fallback = colors.surfaceContainer,
-        )
-        else -> GlassStyle(
-            cornerRadius = spec.popupCorner,
-            blur = 30.dp * scale,
-            tint = colors.surfaceContainerHigh.copy(alpha = if (dark) .74f else .70f),
-            saturation = 1.7f,
-            highlight = Color.White.copy(alpha = if (dark) .14f else .5f),
-            shadow = 18.dp,
-            fallback = colors.surfaceContainerHigh,
-        )
-    }
+    return GlassStyle(
+        cornerRadius = spec.popupCorner,
+        blur = 0.dp,
+        tint = colors.surfaceContainer.copy(alpha = .98f),
+        saturation = 1f,
+        shadow = 8.dp,
+        fallback = colors.surfaceContainer,
+    )
 }
 internal val PopupCorner = 22.dp
 
@@ -276,7 +250,7 @@ internal fun GlassPopupLayer(
     val open = state.current != null && state.current === shown
     val progress = remember { Animatable(0f) }
     val lastKey = remember { arrayOfNulls<Any>(1) }
-    val stockMaterial = LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL
+    val stockMaterial = true
     LaunchedEffect(shown, open) {
         if (shown == null) return@LaunchedEffect
         if (open) {

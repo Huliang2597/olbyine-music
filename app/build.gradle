@@ -10,7 +10,7 @@ android {
     ndkVersion '26.3.11579264'
 
     defaultConfig {
-        applicationId 'com.olbyine.music'
+        applicationId 'com.olbyine.lite'
         minSdk 29
         targetSdk 36
         versionCode 150
@@ -105,7 +105,6 @@ android {
 
 dependencies {
     implementation project(':alac-decoder')
-    compileOnly project(':xposed-stub')
     implementation project(':lyrickt')
     implementation platform('androidx.compose:compose-bom:2026.12.00')
     implementation 'androidx.activity:activity-compose:1.10.1'

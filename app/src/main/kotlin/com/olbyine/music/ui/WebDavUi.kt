@@ -598,18 +598,11 @@ private fun ActionBar(
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < .5f
-    val ios = LocalStyleSpec.current.style == UiStyle.IOS
     val style = GlassStyle(
         cornerRadius = 30.dp,
-        blur = if (LocalStyleSpec.current.style == UiStyle.MATERIAL) 0.dp else 28.dp,
-        tint = if (LocalStyleSpec.current.style == UiStyle.MATERIAL) colors.surfaceContainerHigh
-        else if (dark) Color(0xFF1C1C1E).copy(alpha = .58f) else Color.White.copy(alpha = .62f),
+        blur = 0.dp,
+        tint = colors.surfaceContainerHigh,
         saturation = 1.8f,
-        lens = ios,
-        refractionHeight = 16.dp,
-        refractionAmount = 20.dp,
-        highlight = Color.White.copy(alpha = if (dark) .22f else .7f),
-        highlightWidth = 1.dp,
         shadow = 18.dp,
         fallback = colors.surfaceContainerHigh,
     )

@@ -35,16 +35,6 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.olbyine.music.OlbyineApplication
 
-internal data class MotionPresentation(
-    val cover: String?,
-    val background: String?,
-    val playing: Boolean,
-    /** 竖版动态封面（3:4），全屏封面模式下优先使用，完整显示不裁切。 */
-    val tall: String? = null,
-)
-
-internal val LocalMotionArtwork = compositionLocalOf<MotionPresentation?> { null }
-
 @OptIn(UnstableApi::class)
 @Composable
 internal fun MotionVideo(

@@ -68,39 +68,26 @@ fun OlbyineTheme(
     themeMode: ThemeMode,
     artworkColors: List<Int>?,
     useWallpaper: Boolean,
-    style: com.olbyine.music.data.UiStyle = com.olbyine.music.data.UiStyle.MATERIAL,
-    animeTheme: String = "",
-    themeAccent: Long = 0L,
-    expressive: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    OlbyineTokens.expressive = expressive
     val dark = when (themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false
     }
     val context = LocalContext.current
-    val monet = style == com.olbyine.music.data.UiStyle.MATERIAL
     val wallpaper = useWallpaper && Build.VERSION.SDK_INT >= 31
     val artworkSeed = remember(artworkColors) { artworkColors?.let(::seedFromArtwork) }
-    val animeSeed = if (themeAccent != 0L) Color(themeAccent.toInt()).copy(alpha = 1f) else AnimeThemes.seed(animeTheme)
-    val scheme = remember(artworkSeed, dark, wallpaper, style, animeSeed) {
-        when {
-            // 二次元主题用固定的主题色，不跟封面和壁纸走，背景插画和界面才配得上
-            animeSeed != null -> MonetScheme.generate(animeSeed, dark)
-            !monet -> StylePalettes.scheme(style, dark)
-            wallpaper -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-            else -> MonetScheme.generate(artworkSeed ?: OlbyinePink, dark)
+    val scheme = remember(artworkSeed, dark, wallpaper) {
+        if (wallpaper) {
+            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        } else {
+            MonetScheme.generate(artworkSeed ?: OlbyinePink, dark)
         }
     }
-    val playerScheme = remember(artworkSeed, wallpaper, style) {
-        if (!monet) {
-            StylePalettes.scheme(style, dark = true)
-        } else {
-            val seed = artworkSeed ?: if (wallpaper) dynamicDarkColorScheme(context).primary else OlbyinePink
-            MonetScheme.generate(seed, dark = true, player = true)
-        }
+    val playerScheme = remember(artworkSeed, wallpaper) {
+        val seed = artworkSeed ?: if (wallpaper) dynamicDarkColorScheme(context).primary else OlbyinePink
+        MonetScheme.generate(seed, dark = true, player = true)
     }
 
     val view = LocalView.current
@@ -114,28 +101,13 @@ fun OlbyineTheme(
             activity.window.statusBarColor = android.graphics.Color.TRANSPARENT
         }
     }
-    val finalScheme = remember(scheme, expressive, dark) { if (expressive) ExpressiveDesign.scheme(scheme, dark) else scheme }
-    val finalPlayer = remember(playerScheme, expressive) { if (expressive) ExpressiveDesign.scheme(playerScheme, true) else playerScheme }
-    CompositionLocalProvider(LocalPlayerColorScheme provides finalPlayer, LocalExpressive provides expressive) {
-        if (expressive) {
-            // 官方 Material 3 Expressive 主题（Material3 1.5）：带 Expressive 动效方案，
-            // 组件库里的按钮、开关、滑块、进度条等会自动换成 Expressive 外观与弹簧动效
-            @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
-            androidx.compose.material3.MaterialExpressiveTheme(
-                colorScheme = finalScheme,
-                motionScheme = androidx.compose.material3.MotionScheme.expressive(),
-                shapes = ExpressiveDesign.shapes,
-                typography = ExpressiveDesign.typography,
-                content = content,
-            )
-        } else {
-            MaterialTheme(
-                colorScheme = finalScheme,
-                shapes = OlbyineShapes,
-                typography = OlbyineTypography,
-                content = content,
-            )
-        }
+    CompositionLocalProvider(LocalPlayerColorScheme provides playerScheme) {
+        MaterialTheme(
+            colorScheme = scheme,
+            shapes = OlbyineShapes,
+            typography = OlbyineTypography,
+            content = content,
+        )
     }
 }
 
@@ -166,108 +138,6 @@ internal fun seedFromArtwork(colors: List<Int>): Color? {
         val (l, c, _) = Oklch.from(color)
         c * (1f - 0.6f * kotlin.math.abs(l - 0.62f))
     }
-}
-
-internal object StylePalettes {
-    private class Tones(
-        val accent: Color, val onAccent: Color, val accentContainer: Color, val onAccentContainer: Color,
-        val secondary: Color, val tertiary: Color,
-        val background: Color, val ink: Color, val inkVariant: Color,
-        val card: Color, val high: Color, val highest: Color, val lowest: Color,
-        val outline: Color, val outlineVariant: Color,
-    )
-
-    private fun tones(style: com.olbyine.music.data.UiStyle, dark: Boolean): Tones = when (style) {
-        com.olbyine.music.data.UiStyle.IOS -> if (dark) Tones(
-            accent = Color.White, onAccent = Color.Black, accentContainer = Color(0xFF2C2C2E), onAccentContainer = Color.White,
-            secondary = Color(0xFF8E8E93), tertiary = Color(0xFF636366),
-            background = Color.Black, ink = Color.White, inkVariant = Color(0xFF8D8D93),
-            card = Color(0xFF1C1C1E), high = Color(0xFF2C2C2E), highest = Color(0xFF3A3A3C), lowest = Color.Black,
-            outline = Color(0xFF48484A), outlineVariant = Color(0xFF38383A),
-        ) else Tones(
-            accent = Color.Black, onAccent = Color.White, accentContainer = Color(0xFFE5E5EA), onAccentContainer = Color.Black,
-            secondary = Color(0xFF8E8E93), tertiary = Color(0xFFAEAEB2),
-            background = Color.White, ink = Color.Black, inkVariant = Color(0xFF8A8A8E),
-            card = Color.White, high = Color(0xFFEEEEF0), highest = Color(0xFFE5E5EA), lowest = Color.White,
-            outline = Color(0xFFC6C6C8), outlineVariant = Color(0xFFE5E5EA),
-        )
-        com.olbyine.music.data.UiStyle.COLOROS -> if (dark) Tones(
-            accent = Color(0xFF4F8DFF), onAccent = Color.White, accentContainer = Color(0xFF16305C), onAccentContainer = Color(0xFFD8E5FF),
-            secondary = Color(0xFF8A8A8A), tertiary = Color(0xFF2FC28E),
-            background = Color(0xFF0B0B0C), ink = Color(0xFFF2F2F2), inkVariant = Color(0xFF8C8C8E),
-            card = Color(0xFF1B1B1D), high = Color(0xFF262628), highest = Color(0xFF313134), lowest = Color(0xFF0B0B0C),
-            outline = Color(0xFF3A3A3C), outlineVariant = Color(0xFF2A2A2C),
-        ) else Tones(
-            accent = Color(0xFF1F6BFF), onAccent = Color.White, accentContainer = Color(0xFFE1EBFF), onAccentContainer = Color(0xFF0A3A99),
-            secondary = Color(0xFF8C8C8C), tertiary = Color(0xFF19A974),
-            background = Color(0xFFF4F4F6), ink = Color(0xFF121212), inkVariant = Color(0xFF8A8A8E),
-            card = Color.White, high = Color(0xFFEBEBEE), highest = Color(0xFFE0E0E4), lowest = Color.White,
-            outline = Color(0xFFD5D5D8), outlineVariant = Color(0xFFE6E6E9),
-        )
-        else -> if (dark) Tones(
-            accent = Color(0xFF3E8BFF), onAccent = Color.White, accentContainer = Color(0xFF14315E), onAccentContainer = Color(0xFFD6E6FF),
-            secondary = Color(0xFF8C8C8C), tertiary = Color(0xFFFF8A3D),
-            background = Color.Black, ink = Color(0xFFF0F0F0), inkVariant = Color(0xFF8C8C8C),
-            card = Color(0xFF1A1A1A), high = Color(0xFF262626), highest = Color(0xFF333333), lowest = Color.Black,
-            outline = Color(0xFF3A3A3A), outlineVariant = Color(0xFF292929),
-        ) else Tones(
-            accent = Color(0xFF3482FF), onAccent = Color.White, accentContainer = Color(0xFFE2EDFF), onAccentContainer = Color(0xFF0B3D8F),
-            secondary = Color(0xFF999999), tertiary = Color(0xFFFF6A00),
-            background = Color(0xFFF7F7F7), ink = Color.Black, inkVariant = Color(0xFF999999),
-            card = Color.White, high = Color(0xFFF0F0F0), highest = Color(0xFFE6E6E6), lowest = Color.White,
-            outline = Color(0xFFE0E0E0), outlineVariant = Color(0xFFEDEDED),
-        )
-    }
-
-    fun groupedBackground(style: com.olbyine.music.data.UiStyle, dark: Boolean): Color? =
-        if (style == com.olbyine.music.data.UiStyle.IOS && !dark) Color(0xFFF2F2F7) else null
-
-    fun scheme(style: com.olbyine.music.data.UiStyle, dark: Boolean): ColorScheme {
-        val t = tones(style, dark)
-        val mono = style == com.olbyine.music.data.UiStyle.IOS
-        val base = (if (dark) darkColorScheme() else lightColorScheme()).let {
-            if (mono) it.copy(error = t.ink, onError = t.background, errorContainer = t.high, onErrorContainer = t.ink) else it
-        }
-        return base.copy(
-            primary = t.accent,
-            onPrimary = t.onAccent,
-            primaryContainer = t.accentContainer,
-            onPrimaryContainer = t.onAccentContainer,
-            inversePrimary = t.accent,
-            secondary = t.secondary,
-            onSecondary = Color.White,
-            secondaryContainer = t.high,
-            onSecondaryContainer = t.ink,
-            tertiary = t.tertiary,
-            onTertiary = Color.White,
-            tertiaryContainer = t.tertiary.copy(alpha = .18f).compositeOverOpaque(t.background),
-            onTertiaryContainer = t.ink,
-            background = t.background,
-            onBackground = t.ink,
-            surface = t.background,
-            onSurface = t.ink,
-            surfaceVariant = t.high,
-            onSurfaceVariant = t.inkVariant,
-            surfaceTint = Color.Transparent,
-            inverseSurface = t.ink,
-            inverseOnSurface = t.background,
-            outline = t.outline,
-            outlineVariant = t.outlineVariant,
-            surfaceBright = if (dark) t.high else t.card,
-            surfaceDim = if (dark) t.background else t.high,
-            surfaceContainerLowest = t.lowest,
-            surfaceContainerLow = t.card,
-            surfaceContainer = t.card,
-            surfaceContainerHigh = t.high,
-            surfaceContainerHighest = t.highest,
-        )
-    }
-
-    private fun Color.compositeOverOpaque(background: Color): Color = Color(
-        red = red * alpha + background.red * (1f - alpha),
-        green = green * alpha + background.green * (1f - alpha),
-        blue = blue * alpha + background.blue * (1f - alpha),
-    )
 }
 
 internal object MonetScheme {

@@ -45,7 +45,6 @@ internal fun FlowingBackground(
     seed: String,
     fallbackColors: List<Int>,
     modifier: Modifier = Modifier,
-    beatReactive: Boolean = false,
     style: String = "ios",
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -83,7 +82,6 @@ internal fun FlowingBackground(
         },
         update = { view ->
             texture?.let(view::setTexture)
-            view.beatReactive = beatReactive
             view.iosStyle = style == "ios"
             view.still = reduceMotion
             view.setWindowActive(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !paused)
@@ -239,7 +237,6 @@ private class FlowingBackgroundView(context: Context) : View(context), Choreogra
     private var framePosted = false
     private var windowActive = true
     private val matrix = Matrix()
-    var beatReactive = false
     var still = false
         set(value) {
             if (field != value) {
@@ -332,13 +329,7 @@ private class FlowingBackgroundView(context: Context) : View(context), Choreogra
         if (lastFrameNanos != 0L && !still) {
             val delta = (frameTimeNanos - lastFrameNanos).coerceIn(0L, 100_000_000L)
             val seconds = delta / 1_000_000_000f
-            val fresh = beatReactive && System.nanoTime() - com.olbyine.music.playback.AudioEnergy.stamp < 300_000_000L
-            val targetEnergy = if (fresh) com.olbyine.music.playback.AudioEnergy.level else 0f
-            val targetPulse = if (fresh) com.olbyine.music.playback.AudioEnergy.beat else 0f
-            energy += (targetEnergy - energy) * (1f - kotlin.math.exp(-seconds / .35f))
-            pulse = if (targetPulse > pulse) pulse + (targetPulse - pulse) * (1f - kotlin.math.exp(-seconds / .045f))
-                else pulse * kotlin.math.exp(-seconds / .24f)
-            flowSeconds += seconds * (1f + .9f * energy)
+            flowSeconds += seconds
         }
         lastFrameNanos = frameTimeNanos
         invalidate()

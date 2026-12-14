@@ -242,13 +242,7 @@ private fun DeckPane(cover: Dp, content: @Composable ColumnScope.() -> Unit) {
                 .matchParentSize()
                 .padding(top = paneTop)
                 .clip(shape)
-                .background(
-                    when {
-                        LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL -> colors.surfaceContainer
-                        dark -> Color.White.copy(alpha = .07f)
-                        else -> Color.White.copy(alpha = .34f)
-                    },
-                )
+                .background(colors.surfaceContainer)
                 .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (dark) .10f else .30f), Color.Transparent)))
                 .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = if (dark) .28f else .8f), Color.White.copy(alpha = .03f))), shape),
         )

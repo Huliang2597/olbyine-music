@@ -27,42 +27,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-@Immutable
-internal data class GlassTuning(
-    val highlight: Float = 1f,
-    val blur: Float = 1f,
-    val opacity: Float = 1f,
-    val refraction: Float = 1f,
-    val gyro: Boolean = true,
-) {
-    companion object {
-        val PRESETS = listOf(
-            "标准" to GlassTuning(),
-            "通透" to GlassTuning(highlight = 1.2f, blur = .7f, opacity = .6f, refraction = 1.3f),
-            "磨砂" to GlassTuning(highlight = .8f, blur = 1.6f, opacity = 1.3f, refraction = .6f),
-            "强折射" to GlassTuning(highlight = 1.3f, blur = 1f, opacity = .9f, refraction = 1.8f),
-            "克制" to GlassTuning(highlight = .6f, blur = 1.1f, opacity = 1.15f, refraction = .7f),
-        )
-    }
-}
-
-internal val LocalGlassTuning = staticCompositionLocalOf { GlassTuning() }
-
 internal val LocalOnGlass = compositionLocalOf { false }
-
-internal fun GlassStyle.tuned(tuning: GlassTuning, dark: Boolean): GlassStyle {
-    val rim = (highlight.alpha * tuning.highlight * if (dark) 1.25f else 1f).coerceIn(0f, 1f)
-    val base = (tint.alpha * tuning.opacity).coerceIn(0f, 1f)
-    val veil = if (blur <= 0.dp) (base * 1.35f).coerceIn(0f, .96f) else base
-    return copy(
-        blur = blur * tuning.blur * if (dark) 1f else 1.2f,
-        tint = if (dark) tint.copy(alpha = veil) else androidx.compose.ui.graphics.lerp(tint, Color.Black, .04f).copy(alpha = veil),
-        fallback = if (blur <= 0.dp) fallback.copy(alpha = maxOf(fallback.alpha, .94f)) else fallback,
-        highlight = highlight.copy(alpha = rim),
-        refractionAmount = refractionAmount * tuning.refraction,
-        refractionHeight = refractionHeight * sqrt(tuning.refraction.coerceAtLeast(0f)),
-    )
-}
 
 internal object GlassLight {
     private const val DEFAULT = -2.2f
@@ -135,6 +100,3 @@ internal fun Modifier.lightRim(shape: Shape, strength: Float, width: Dp = 1.dp):
     )
     drawOutline(shape.createOutline(size, layoutDirection, this), brush, style = Stroke(width.toPx()))
 }
-
-internal val com.olbyine.music.data.UserSettings.glassTuning: GlassTuning
-    get() = GlassTuning(glassHighlight, glassBlur, glassOpacity, glassRefraction, glassGyro)

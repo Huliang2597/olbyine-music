@@ -46,8 +46,6 @@ data class AmAlbum(
     val releaseDate: String?,
     val genre: String?,
     val artworkTemplate: String?,
-    val motionSquare: String?,
-    val motionTall: String?,
 )
 
 data class AmArtist(val id: String, val name: String, val artworkTemplate: String?, val bio: String)
@@ -190,11 +188,9 @@ class AppleMusicClient(context: Context) {
     }
 
     suspend fun album(id: String, storefront: String = _settings.value.storefront): AmAlbum? = withContext(Dispatchers.IO) {
-        val url = "$API/v1/catalog/$storefront/albums/$id?extend=editorialVideo"
+        val url = "$API/v1/catalog/$storefront/albums/$id"
         val data = runCatching { get(url) }.getOrNull()?.optJSONArray("data")?.optJSONObject(0) ?: return@withContext null
         val attributes = data.optJSONObject("attributes") ?: return@withContext null
-        val video = attributes.optJSONObject("editorialVideo")
-        fun videoUrl(key: String) = video?.optJSONObject(key)?.optString("video")?.takeIf { it.startsWith("https://") }
         AmAlbum(
             id = id,
             name = attributes.optString("name"),
@@ -205,8 +201,6 @@ class AppleMusicClient(context: Context) {
             releaseDate = attributes.optString("releaseDate").takeIf(String::isNotBlank),
             genre = attributes.optJSONArray("genreNames")?.optString(0)?.takeIf { it.isNotBlank() && it != "音乐" && it != "Music" },
             artworkTemplate = attributes.optJSONObject("artwork")?.optString("url")?.takeIf(String::isNotBlank),
-            motionSquare = videoUrl("motionDetailSquare") ?: videoUrl("motionSquareVideo1x1"),
-            motionTall = videoUrl("motionDetailTall") ?: videoUrl("motionTallVideo3x4"),
         )
     }
 
@@ -317,8 +311,6 @@ class AppleMusicClient(context: Context) {
                         releaseDate = attributes.optString("releaseDate").takeIf(String::isNotBlank),
                         genre = null,
                         artworkTemplate = attributes.optJSONObject("artwork")?.optString("url"),
-                        motionSquare = null,
-                        motionTall = null,
                     )
                 }.orEmpty()
             if (albums.isNotEmpty()) return@withContext albums

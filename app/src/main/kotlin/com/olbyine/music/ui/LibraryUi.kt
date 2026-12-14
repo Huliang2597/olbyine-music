@@ -893,7 +893,7 @@ internal fun LibraryScreen(
                 materialAlpha = { barAlpha() },
             )
         }
-        val material = LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL
+        val material = true
         Box(Modifier.fillMaxWidth().glass(headerSource, frosted, dynamics = headerDynamics)) {
         androidx.compose.runtime.CompositionLocalProvider(LocalGlassSource provides headerSource) {
             Column(
@@ -1388,8 +1388,8 @@ private fun AddMenu(
             Icons.Rounded.Add,
             "添加",
             { expanded = true },
-            container = MaterialTheme.colorScheme.primary.takeIf { LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL },
-            tint = if (LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+            container = MaterialTheme.colorScheme.primary,
+            tint = MaterialTheme.colorScheme.onPrimary,
             iconSize = 22.dp,
         )
         OlbyineDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -1941,7 +1941,7 @@ private fun CollectionHeader(
     onFanCard: ((Track) -> Unit)? = null,
 ) {
     val fan = remember(tracks) { tracks.distinctBy { it.coverPath ?: it.artworkUrl ?: it.id }.take(5) }
-    val showFan = onFanCard != null && fan.size >= 3 && playerFx(com.olbyine.music.data.PlayerFx.BOUNCE_CARDS)
+    val showFan = false
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 38.dp, iconSize = 19.dp)

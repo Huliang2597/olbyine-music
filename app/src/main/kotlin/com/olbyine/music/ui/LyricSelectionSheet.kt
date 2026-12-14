@@ -202,7 +202,7 @@ internal fun LyricSelectionSheet(
                         color = colors.onSurfaceVariant,
                     )
                     Spacer(Modifier.width(8.dp))
-                    LiquidSwitch(
+                    OlbyineSwitch(
                         checked = withTranslation,
                         onCheckedChange = { value ->
                             cardPreview = null
@@ -301,7 +301,7 @@ internal fun LyricSelectionSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("添加水印", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                    LiquidSwitch(
+                    OlbyineSwitch(
                         checked = withWatermark,
                         onCheckedChange = { value ->
                             cardPreview = null

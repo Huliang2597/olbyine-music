@@ -1,9 +1,0 @@
-// 只在编译时用的 Xposed API 桩代码（真正的实现由 LSPosed 在运行时提供，不打进安装包）
-plugins {
-    id 'java-library'
-}
-
-java {
-    sourceCompatibility = JavaVersion.VERSION_17
-    targetCompatibility = JavaVersion.VERSION_17
-}

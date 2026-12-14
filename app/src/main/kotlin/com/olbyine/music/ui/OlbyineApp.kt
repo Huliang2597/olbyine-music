@@ -180,12 +180,9 @@ fun OlbyineApp(state: MainUiState, lyrics: LyricsDocument, viewModel: MainViewMo
         LocalIsTv provides isTv,
         LocalStyleSpec provides remember(state.settings.uiStyle) { styleSpecOf(state.settings.uiStyle) },
         LocalHaptics provides haptics,
-        LocalGlassTuning provides state.settings.glassTuning,
         LocalReduceMotion provides reduceMotion,
-        LocalPlayerFx provides state.settings.playerFx,
         LocalPlayerButtons provides state.settings.playerButtons,
     ) {
-        TrackGlassLight(state.settings.glassTuning.gyro && !reduceMotion && state.settings.uiStyle != com.olbyine.music.data.UiStyle.MATERIAL)
         TvFocusHost(isTv) { HapticRipple { TvLinkHost(tvLink) { ListenTogetherHost(viewModel.listenTogether) { OlbyineAppContent(state, lyrics, viewModel) } } } }
     }
 }
@@ -338,7 +335,6 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
     val metadataRevision by viewModel.metadataRevision.collectAsState()
     val playlistImport by viewModel.playlistImport.collectAsState()
     val basePopups = rememberGlassPopupHostState()
-    val motionArtwork by viewModel.motionArtwork.collectAsState()
     val appleSettings by viewModel.appleMusicSettings.collectAsState()
     val usbDriver by viewModel.usbDriverState.collectAsState()
     val neteaseState by viewModel.neteaseState.collectAsState()
@@ -577,7 +573,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
     val overlayMiniMove = remember { androidx.compose.animation.core.Animatable(0f) }
     var overlayHandoff by remember { mutableStateOf(false) }
     val overlayOnScreen = ncmStack.entries.isNotEmpty() || webDavOpen
-    val materialStyle = playerState.settings.uiStyle == com.olbyine.music.data.UiStyle.MATERIAL
+    val materialStyle = true
     val materialDockJoined = materialStyle && !appLayout.tablet
     val webDavDockProgress by animateFloatAsState(
         targetValue = if (materialDockJoined && webDavOpen) 1f else 0f,
@@ -864,52 +860,23 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                 } } },
             ) { scaffoldPadding ->
                 val customBackground = state.settings.customBackgroundPath
-                val artworkBackdrop = playerCoverPath?.takeIf { state.settings.artworkBackdrop && customBackground == null }
-                val animeTheme = state.settings.animeTheme.takeIf { AnimeThemes.valid(it) && customBackground == null }
-                val themeDesignId = state.settings.themeDesignId.takeIf { it.isNotBlank() && customBackground == null }
-                val pageBackdrop = customBackground != null || artworkBackdrop != null || animeTheme != null || themeDesignId != null
+                val pageBackdrop = customBackground != null
                 Box(Modifier.fillMaxSize().backdropSource(dockSource).dismissKeyboardOnTap()) {
                 KeyboardDismissLayer()
                 // 背景单独录一层，二级页面拿它做高斯模糊底
                 Box(Modifier.fillMaxSize().then(if (pageBackdrop) Modifier.backdropSource(wallpaperSource) else Modifier)) {
-                when {
-                    customBackground != null -> CustomBackground(
+                if (customBackground != null) {
+                    CustomBackground(
                         path = customBackground,
                         blur = state.settings.customBackgroundBlur,
                         dim = state.settings.customBackgroundDim,
                         scrim = MaterialTheme.colorScheme.background,
                     )
-                    // 播放页完全展开时主界面整层透明不画，背景的逐帧动画也停下来
-                    themeDesignId != null -> CompositionLocalProvider(LocalMotionPaused provides mainHidden) {
-                        ThemeDesignBackdrop(themeDesignId, state.settings.themeAccent, viewModel, MaterialTheme.colorScheme.background, baseDark)
-                    }
-                    animeTheme != null -> CompositionLocalProvider(LocalMotionPaused provides mainHidden) {
-                        AnimeBackdrop(
-                            theme = animeTheme,
-                            dark = baseDark,
-                            scrim = MaterialTheme.colorScheme.background,
-                        )
-                    }
-                    else -> {
-                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
-                        androidx.compose.animation.Crossfade(
-                            targetState = artworkBackdrop,
-                            animationSpec = tween(700),
-                            label = "artwork-backdrop",
-                        ) { cover ->
-                            if (cover != null) {
-                                CustomBackground(
-                                    path = cover,
-                                    blur = 1f,
-                                    dim = if (baseDark) .58f else .52f,
-                                    scrim = MaterialTheme.colorScheme.background,
-                                )
-                            }
-                        }
-                    }
+                } else {
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
                 }
                 }
-                val tabMaterial = LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL
+                val tabMaterial = true
                 val tabReduce = LocalReduceMotion.current
                 AnimatedContent(
                     targetState = baseDestination,
@@ -1139,18 +1106,6 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                     }
                 }
                 }
-                if (playerFx(com.olbyine.music.data.PlayerFx.GRADUAL_BLUR) && !appLayout.tablet && dockHeightPx > 0 && !NcmSelection.active) {
-                    val dockHeight = with(androidx.compose.ui.platform.LocalDensity.current) { dockHeightPx.toDp() }
-                    Box(Modifier.fillMaxSize()) {
-                        Box(
-                            Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(dockHeight + 18.dp)
-                                .gradualBlur(dockSource, BlurEdge.BOTTOM, strength = 10.dp, layers = 4, solid = dockHeight),
-                        )
-                    }
-                }
                 if (appLayout.tablet) {
                     TabletSidebar(
                         layout = appLayout,
@@ -1186,10 +1141,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                     onPlay = { server, entries, index -> runPlaybackAction { viewModel.playWebDav(server, entries, index) } },
                 )
             }
-            val overlayWallpaper = wallpaperSource.takeIf {
-                state.settings.customBackgroundPath != null || (playerCoverPath != null && state.settings.artworkBackdrop) ||
-                    AnimeThemes.valid(state.settings.animeTheme) || state.settings.themeDesignId.isNotBlank()
-            }
+            val overlayWallpaper = wallpaperSource.takeIf { state.settings.customBackgroundPath != null }
             CompositionLocalProvider(
                 LocalPageWallpaper provides overlayWallpaper,
                 LocalTrackActions provides trackActions,
@@ -1273,7 +1225,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                                     lyric = miniLyric.value,
                                     lyricClock = miniClock,
                                     source = if (!ncmStack.isEmpty && overlayMiniProgress > 0.99f) overlaySource else dockSource,
-                                    style = miniPlayerStyle(playerState.settings.liquidGlassEnabled && LocalStyleSpec.current.dock == DockKind.FLOATING_GLASS, miniDockJoin),
+                                    style = miniPlayerStyle(miniDockJoin),
                                     modifier = (if (appLayout.tablet) Modifier.widthIn(max = 600.dp) else Modifier.fillMaxWidth())
                                         .graphicsLayer {
                                         translationX = -(dockCenterX - rootSize.width / 2f) * overlayMiniProgress
@@ -1305,7 +1257,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
 
             }
             SphereScrimOverlay()
-            GlassPopupLayer(basePopups, if (overlayOnScreen) overlaySource else dockSource, popupGlassStyle(state.settings.glassPopups, state.settings.glassBlur))
+            GlassPopupLayer(basePopups, if (overlayOnScreen) overlaySource else dockSource, popupGlassStyle())
         }
 
         if (sheetComposed) {
@@ -1329,14 +1281,6 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
             )
             MaterialTheme(colorScheme = playerColorScheme) { HapticRipple {
                 val streamCellular by com.olbyine.music.data.NetworkState.cellular.collectAsState()
-                val motionPresentation = motionArtwork?.let { motion ->
-                    MotionPresentation(
-                        cover = motion.square?.takeIf { state.settings.motionCover },
-                        background = motion.tall?.takeIf { state.settings.motionBackground && playerBackgroundEnabled },
-                        playing = playerState.playback.isPlaying && sheetSettledOpen,
-                        tall = motion.tall?.takeIf { state.settings.motionCover },
-                    )
-                }
                 CompositionLocalProvider(
                     LocalTrackActions provides trackActions,
                     LocalPlayerBackdrop provides playerBackdrop,
@@ -1347,7 +1291,6 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                     LocalNeteaseLinks provides openNeteaseLink,
                     LocalOpenArtist provides openArtist, LocalOpenArtistWith provides openArtistWith,
                     LocalGlassPopupHost provides playerPopups,
-                    LocalMotionArtwork provides motionPresentation,
                     LocalQueuePanel provides { if (togetherState.room != null || playerState.queue.isNotEmpty()) queueOpen = true },
                     LocalAppLayout provides appLayout,
                     LocalNeteaseQuality provides ((if (streamCellular) state.settings.neteaseQualityMobile else state.settings.neteaseQualityWifi) to viewModel::switchNeteaseQuality),
@@ -1360,13 +1303,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                         }
                     },
                 ) {
-                val playerPopupStyle = popupGlassStyle(state.settings.glassPopups, state.settings.glassBlur)
-                // 自定义播放页是整页不透明的设计画布：停在播放页时，底下的流光背景 / 动态封面视频完全看不见，
-                // 不画也不跑（滑到歌词页时立刻恢复，从停下的地方接着动）
-                val customPlayerOn = state.settings.playerDesignId.isNotBlank() && track != null && !listening
-                val customCovers by remember(customPlayerOn) {
-                    derivedStateOf { customPlayerOn && kotlin.math.abs(pager.value) < 0.001f && !pager.dragging }
-                }
+                val playerPopupStyle = popupGlassStyle()
                 PlayerSheetHost(
                     sheet = sheet,
                     pager = pager,
@@ -1391,8 +1328,6 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                     },
                     background = {
                         Box(Modifier.fillMaxSize().backdropSource(playerBackdrop).background(MaterialTheme.colorScheme.background)) {
-                        Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (customCovers) 0f else 1f }) {
-                        CompositionLocalProvider(LocalMotionPaused provides customCovers) {
                             val custom = state.settings.customBackgroundPath
                             if (playerBackgroundEnabled && custom != null && state.settings.customBackgroundOnPlayer) {
                                 CustomBackground(
@@ -1407,34 +1342,9 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                                     seed = track.id,
                                     fallbackColors = playerState.artworkColors,
                                     modifier = Modifier.fillMaxSize(),
-                                    beatReactive = state.settings.beatPulse && !listening,
                                     style = state.settings.backgroundStyle,
                                 )
-                                val tall = motionPresentation?.background
-                                if (tall != null) {
-                                    MotionVideo(
-                                        tall,
-                                        playing = motionPresentation.playing && !customCovers,
-                                        modifier = Modifier.fillMaxSize(),
-                                        blurRadius = 64.dp,
-                                    )
-                                    Box(
-                                        Modifier.fillMaxSize().background(
-                                            androidx.compose.ui.graphics.Brush.verticalGradient(
-                                                0f to Color.Black.copy(alpha = .18f),
-                                                .45f to Color.Black.copy(alpha = .10f),
-                                                .72f to Color.Black.copy(alpha = .45f),
-                                                1f to Color.Black.copy(alpha = .80f),
-                                            ),
-                                        ),
-                                    )
-                                }
                             }
-                            if (playerBackgroundEnabled && state.settings.playerFx and com.olbyine.music.data.PlayerFx.FILM_GRAIN != 0) {
-                                FilmGrain(active = playerPageShown && !customCovers && !LocalReduceMotion.current, modifier = Modifier.fillMaxSize())
-                            }
-                        }
-                        }
                         }
                     },
                     miniSurface = {
@@ -1445,7 +1355,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                                     track = track,
                                     playback = playerState.playback,
                                     source = if (!ncmStack.isEmpty && overlayMiniProgress > .99f) overlaySource else dockSource,
-                                    style = miniPlayerStyle(playerState.settings.liquidGlassEnabled && LocalStyleSpec.current.dock == DockKind.FLOATING_GLASS, miniDockJoin),
+                                    style = miniPlayerStyle(miniDockJoin),
                                 )
                             }
                             }
@@ -1534,7 +1444,6 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                             onOpenExternalApp = openExternalApp,
                             shared = shared,
                             pageActive = playerPageShown,
-                            onTransition = viewModel::setTransitionMode,
                             onAddToPlaylist = { playlistPickerFor = state.currentTrack },
                             onGoToAlbum = {
                                 state.currentTrack?.let { current ->
@@ -1619,7 +1528,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                                 onPrevious = skipPrevious,
                                 onNext = skipNext,
                                 onPlayMode = onPlayMode,
-                                glassButtons = state.settings.playerGlassButtons && state.settings.uiStyle != com.olbyine.music.data.UiStyle.MATERIAL,
+                                glassButtons = false,
                                 onFavorite = { viewModel.toggleFavorite(track) },
                                 onPlayQueueIndex = viewModel::playQueueIndex,
                                 artworkColors = playerState.artworkColors,
@@ -1851,7 +1760,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                 if (playerOpen) Modifier.navigationBarsPadding() else Modifier,
             ).offset { IntOffset(0, -snackbarBottom.roundToPx()) },
         ) { data ->
-            if (LocalStyleSpec.current.style != com.olbyine.music.data.UiStyle.MATERIAL) StyledToast(data) else Snackbar(
+            Snackbar(
                 snackbarData = data,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 shape = RoundedCornerShape(16.dp),
@@ -2094,37 +2003,6 @@ private fun rememberMiniLyric(
     }
 }
 
-@Composable
-private fun dockGlass(liquid: Boolean, cornerRadius: Dp): GlassStyle {
-    val colors = MaterialTheme.colorScheme
-    val dark = colors.background.luminance() < 0.5f
-    return if (liquid) {
-        GlassStyle(
-            cornerRadius = cornerRadius,
-            blur = 5.dp,
-            tint = if (dark) Color.Black.copy(alpha = .24f) else Color.White.copy(alpha = .34f),
-            saturation = 1.5f,
-            lens = true,
-            refractionHeight = 24.dp,
-            refractionAmount = 24.dp,
-            dispersion = true,
-            highlight = Color.White.copy(alpha = if (dark) .55f else .8f),
-            shadow = 14.dp,
-            fallback = colors.surfaceContainerHigh,
-        )
-    } else {
-        GlassStyle(
-            cornerRadius = cornerRadius,
-            blur = 26.dp,
-            tint = colors.surfaceContainerHigh.copy(alpha = if (dark) .70f else .66f),
-            saturation = 1.7f,
-            highlight = Color.White.copy(alpha = if (dark) .14f else .45f),
-            shadow = 14.dp,
-            fallback = colors.surfaceContainerHigh,
-        )
-    }
-}
-
 private suspend fun resolvePlayerCover(
     track: com.olbyine.music.data.Track?,
     kuwoCover: (suspend (Long, String, String) -> String?)? = null,
@@ -2160,22 +2038,16 @@ private fun embeddedCoverFile(uriText: String): String? {
 }
 
 @Composable
-private fun miniPlayerStyle(liquid: Boolean, dockJoin: Float = 0f): GlassStyle {
-    val spec = LocalStyleSpec.current
+private fun miniPlayerStyle(dockJoin: Float = 0f): GlassStyle {
     val colors = MaterialTheme.colorScheme
-    return when (spec.style) {
-        com.olbyine.music.data.UiStyle.IOS -> dockGlass(liquid, MiniCorner)
-        com.olbyine.music.data.UiStyle.MATERIAL -> GlassStyle(
-            cornerRadius = 16.dp * (1f - dockJoin),
-            blur = 0.dp,
-            tint = androidx.compose.ui.graphics.lerp(colors.surfaceContainerHigh, colors.surfaceContainer, dockJoin),
-            saturation = 1f,
-            shadow = 3.dp * (1f - dockJoin),
-            fallback = androidx.compose.ui.graphics.lerp(colors.surfaceContainerHigh, colors.surfaceContainer, dockJoin),
-        )
-        com.olbyine.music.data.UiStyle.HYPEROS -> dockGlass(false, 28.dp)
-        com.olbyine.music.data.UiStyle.COLOROS -> dockGlass(false, 18.dp)
-    }
+    return GlassStyle(
+        cornerRadius = 16.dp * (1f - dockJoin),
+        blur = 0.dp,
+        tint = androidx.compose.ui.graphics.lerp(colors.surfaceContainerHigh, colors.surfaceContainer, dockJoin),
+        saturation = 1f,
+        shadow = 3.dp * (1f - dockJoin),
+        fallback = androidx.compose.ui.graphics.lerp(colors.surfaceContainerHigh, colors.surfaceContainer, dockJoin),
+    )
 }
 
 @Composable
@@ -2204,13 +2076,12 @@ private fun BottomDock(
     dockReveal: Float = 1f,
     joinedDockHeightPx: Int? = null,
 ) {
-    val liquid = state.settings.liquidGlassEnabled
     val spec = LocalStyleSpec.current
     val density = LocalDensity.current
     val navBottom = WindowInsets.navigationBars.getBottom(density)
     val bottomPadding = if (navBottom > 0) with(density) { navBottom.toDp() } + 6.dp else 10.dp
     val showMini = state.currentTrack != null && !miniSuppressed
-    val joined = spec.style == com.olbyine.music.data.UiStyle.MATERIAL && !tablet
+    val joined = !tablet
     Column(
         modifier.fillMaxWidth().padding(start = startInset)
             .then(if (joined) Modifier.background(MaterialTheme.colorScheme.surfaceContainer) else Modifier),
@@ -2245,119 +2116,8 @@ private fun BottomDock(
                 .then(if (dockReveal <= .001f) Modifier.clearAndSetSemantics {} else Modifier)
                 .graphicsLayer { alpha = dockReveal },
             contentAlignment = Alignment.TopCenter,
-        ) { when (spec.dock) {
-            DockKind.FLOATING_GLASS -> Box(
-                Modifier.fillMaxWidth().padding(bottom = bottomPadding),
-                contentAlignment = Alignment.TopCenter,
-            ) {
-                LiquidTabBar(
-                    tabs = DockTabs,
-                    selected = selected,
-                    source = source,
-                    liquid = liquid,
-                    hapticsEnabled = state.settings.hapticsEnabled,
-                    onSelect = onSelect,
-                )
-            }
-            DockKind.FLOATING_BAR -> FloatingTabBar(
-                tabs = DockTabs,
-                selected = selected,
-                source = source,
-                onSelect = onSelect,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = bottomPadding),
-            )
-            DockKind.FLAT_BAR -> FlatTabBar(DockTabs, selected, source, onSelect)
-            DockKind.NAVIGATION_BAR -> MaterialNavigationBar(DockTabs, selected, onSelect)
-        } }
-    }
-}
-
-@Composable
-private fun FlatTabBar(tabs: List<DockTab>, selected: AppDestination, source: BackdropSource, onSelect: (AppDestination) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val haptics = rememberHaptics()
-    val style = remember(colors) {
-        GlassStyle(
-            cornerRadius = 0.dp,
-            blur = 24.dp,
-            tint = colors.surfaceContainer.copy(alpha = .82f),
-            saturation = 1.6f,
-            fallback = colors.surfaceContainer,
-        )
-    }
-    Box(Modifier.fillMaxWidth().glass(source, style).navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().height(62.dp), verticalAlignment = Alignment.CenterVertically) {
-            tabs.forEach { tab ->
-                val isSelected = tab.destination == selected
-                val tint by animateColorAsState(if (isSelected) colors.primary else colors.onSurfaceVariant, label = "flat-tab")
-                val tabPress = remember { MutableInteractionSource() }
-                val pressed = rememberPressProgress(tabPress)
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clickable(
-                            interactionSource = tabPress,
-                            indication = null,
-                            role = Role.Tab,
-                        ) {
-                            haptics.tab(com.olbyine.music.data.HapticArea.GESTURES)
-                            onSelect(tab.destination)
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Box(Modifier.graphicsLayer { val s = 1f - .1f * pressed.value; scaleX = s; scaleY = s }) {
-                        IconSwap(if (isSelected) tab.selectedIcon else tab.icon, tab.label, 24.dp, tint)
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    Text(tab.label, fontSize = 11.sp, color = tint, fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FloatingTabBar(
-    tabs: List<DockTab>,
-    selected: AppDestination,
-    source: BackdropSource,
-    onSelect: (AppDestination) -> Unit,
-    modifier: Modifier,
-) {
-    val colors = MaterialTheme.colorScheme
-    val haptics = rememberHaptics()
-    Box(modifier.fillMaxWidth().height(64.dp).glass(source, dockGlass(false, 32.dp))) {
-        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            tabs.forEach { tab ->
-                val isSelected = tab.destination == selected
-                val tint by animateColorAsState(if (isSelected) colors.primary else colors.onSurfaceVariant, label = "hyper-tab")
-                val lift by animateFloatAsState(if (isSelected) 1f else 0f, spring(dampingRatio = .92f, stiffness = 600f), label = "hyper-lift")
-                val tabPress = remember { MutableInteractionSource() }
-                val pressed = rememberPressProgress(tabPress)
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clickable(
-                            interactionSource = tabPress,
-                            indication = null,
-                            role = Role.Tab,
-                        ) {
-                            haptics.tab(com.olbyine.music.data.HapticArea.GESTURES)
-                            onSelect(tab.destination)
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Box(Modifier.graphicsLayer { val s = 1f + .08f * lift - .08f * pressed.value; scaleX = s; scaleY = s }) {
-                        IconSwap(if (isSelected) tab.selectedIcon else tab.icon, tab.label, 24.dp, tint)
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    Text(tab.label, fontSize = 10.5.sp, color = tint, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal)
-                }
-            }
+        ) {
+            MaterialNavigationBar(DockTabs, selected, onSelect)
         }
     }
 }
@@ -2442,9 +2202,6 @@ internal val MiniHeight = 58.dp
 internal val MiniArtSize = 42.dp
 internal val MiniArtInset = 8.dp
 private val MaterialNavigationHeight = 80.dp
-private val TabWidth = 92.dp
-private val TabBarHeight = 62.dp
-private val TabBarPadding = 5.dp
 
 private data class DockTab(
     val destination: AppDestination,
@@ -2458,156 +2215,6 @@ private val DockTabs = listOf(
     DockTab(AppDestination.ONLINE, "流媒体", Icons.Outlined.Cloud, Icons.Rounded.Cloud),
     DockTab(AppDestination.SETTINGS, "设置", Icons.Outlined.Settings, Icons.Rounded.Settings),
 )
-
-@Composable
-private fun LiquidTabBar(
-    tabs: List<DockTab>,
-    selected: AppDestination,
-    source: BackdropSource,
-    liquid: Boolean,
-    hapticsEnabled: Boolean,
-    onSelect: (AppDestination) -> Unit,
-) {
-    val density = LocalDensity.current
-    val haptics = rememberHaptics()
-    val scope = rememberCoroutineScope()
-    val tabWidthPx = with(density) { TabWidth.toPx() }
-    val paddingPx = with(density) { TabBarPadding.toPx() }
-    val maxX = tabWidthPx * (tabs.size - 1)
-    val selectedIndex = tabs.indexOfFirst { it.destination == selected }.coerceAtLeast(0)
-    val indicatorX = remember { androidx.compose.animation.core.Animatable(selectedIndex * tabWidthPx) }
-    val press = remember { androidx.compose.animation.core.Animatable(0f) }
-    var velocity by remember { mutableStateOf(0f) }
-    var dragging by remember { mutableStateOf(false) }
-    val currentTabs by androidx.compose.runtime.rememberUpdatedState(tabs)
-    val currentSelect by androidx.compose.runtime.rememberUpdatedState(onSelect)
-    LaunchedEffect(selectedIndex, tabWidthPx) {
-        if (!dragging) indicatorX.animateTo(selectedIndex * tabWidthPx, spring(dampingRatio = .72f, stiffness = 380f))
-    }
-    val accentSource = rememberBackdropSource()
-    val barStyle = dockGlass(liquid, TabBarHeight / 2)
-    val primary = MaterialTheme.colorScheme.primary
-    val indicatorStyle = barStyle.copy(
-        cornerRadius = (TabBarHeight - TabBarPadding * 2) / 2,
-        lens = liquid,
-        refractionHeight = 12.dp,
-        refractionAmount = 16.dp,
-        dispersion = liquid,
-        highlight = if (liquid) Color.White.copy(alpha = .85f) else Color.Transparent,
-        shadow = 0.dp,
-    )
-    val indicatorDynamics = remember { GlassDynamics(lensProgress = { press.value }) }
-
-    Box(
-        Modifier
-            .width(TabWidth * tabs.size + TabBarPadding * 2)
-            .height(TabBarHeight)
-            .glass(source, barStyle)
-            .pointerInput(tabs.size, tabWidthPx) {
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    val start = indicatorX.value
-                    val fingerX = down.position.x - paddingPx - tabWidthPx / 2f
-                    val onIndicator = kotlin.math.abs(fingerX - start) < tabWidthPx / 2f
-                    val origin = if (onIndicator) start else fingerX.coerceIn(0f, maxX)
-                    dragging = true
-                    scope.launch { press.animateTo(1f, spring(dampingRatio = .85f, stiffness = 600f)) }
-                    if (!onIndicator) scope.launch { indicatorX.animateTo(origin, spring(dampingRatio = .8f, stiffness = 600f)) }
-                    val tracker = VelocityTracker().apply { addPosition(down.uptimeMillis, down.position) }
-                    var moved = false
-                    var lastIndex = kotlin.math.round(origin / tabWidthPx).toInt()
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-                        tracker.addPosition(change.uptimeMillis, change.position)
-                        val dx = change.position.x - down.position.x
-                        if (!moved && kotlin.math.abs(dx) > viewConfiguration.touchSlop) moved = true
-                        if (moved) {
-                            val x = rubberbandClamp(origin + dx, 0f, maxX, dimension = tabWidthPx * .4f)
-                            scope.launch { indicatorX.snapTo(x) }
-                            velocity = tracker.calculateVelocity().x
-                            val index = kotlin.math.round(x / tabWidthPx).toInt().coerceIn(0, currentTabs.lastIndex)
-                            if (index != lastIndex) {
-                                haptics.tick(com.olbyine.music.data.HapticArea.GESTURES)
-                                lastIndex = index
-                            }
-                            change.consume()
-                        }
-                    }
-                    val flingVelocity = tracker.calculateVelocity().x
-                    val finalIndex = if (moved) {
-                        kotlin.math.round((indicatorX.value + projectFling(flingVelocity, .99f)) / tabWidthPx).toInt()
-                    } else {
-                        ((down.position.x - paddingPx) / tabWidthPx).toInt()
-                    }.coerceIn(0, currentTabs.lastIndex)
-                    dragging = false
-                    velocity = 0f
-                    scope.launch {
-                        indicatorX.animateTo(
-                            finalIndex * tabWidthPx,
-                            spring(dampingRatio = .86f, stiffness = 420f),
-                            initialVelocity = if (moved) flingVelocity else 0f,
-                        )
-                    }
-                    scope.launch { press.animateTo(0f, spring(dampingRatio = .82f, stiffness = 300f)) }
-                    if (!moved || finalIndex != lastIndex) haptics.tab(com.olbyine.music.data.HapticArea.GESTURES)
-                    currentSelect(currentTabs[finalIndex].destination)
-                }
-            }
-            .padding(TabBarPadding),
-    ) {
-        TabRowContent(tabs, accent = true, modifier = Modifier.matchParentSize().hiddenBackdropSource(accentSource))
-        TabRowContent(tabs, accent = false, modifier = Modifier.matchParentSize())
-        Box(
-            Modifier
-                .width(TabWidth)
-                .fillMaxHeight()
-                .graphicsLayer {
-                    translationX = indicatorX.value
-                    val p = press.value
-                    val stretch = (kotlin.math.abs(velocity) / 7000f).coerceAtMost(.16f) * p
-                    scaleX = 1f + .08f * p + stretch
-                    scaleY = 1f + .08f * p - stretch * .5f
-                }
-                .glass(source, indicatorStyle, dynamics = indicatorDynamics, sharpSources = listOf(accentSource))
-                .drawBehind { drawRect(primary.copy(alpha = .13f * (1f - press.value * .6f))) },
-        )
-    }
-}
-
-@Composable
-private fun TabRowContent(tabs: List<DockTab>, accent: Boolean, modifier: Modifier) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        tabs.forEach { tab ->
-            Column(
-                Modifier.width(TabWidth).fillMaxHeight(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                val tabInk = if (accent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                val dockIcon = if (accent) tab.selectedIcon else tab.icon
-                val isSettingsTab = tab.destination == AppDestination.SETTINGS
-                StyledCenteredIcon(
-                    dockIcon,
-                    contentDescription = if (accent) null else tab.label,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .then(if (isSettingsTab) Modifier.offset(x = (5f / 3f).dp) else Modifier),
-                    tint = tabInk,
-                    opticalCenterInset = 0.dp,
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    tab.label,
-                    fontSize = 11.sp,
-                    fontWeight = if (accent) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (accent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
 
 @Composable
 private fun MiniPlayerSurface(

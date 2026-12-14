@@ -106,11 +106,10 @@ internal fun TabletSidebar(
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < .5f
     val haptics = rememberHaptics()
-    val material = LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL
     val style = GlassStyle(
         cornerRadius = 0.dp,
-        blur = if (material) 0.dp else 30.dp,
-        tint = if (material) colors.surfaceContainerLow else colors.surfaceContainer.copy(alpha = if (dark) .58f else .62f),
+        blur = 0.dp,
+        tint = colors.surfaceContainerLow,
         saturation = 1.8f,
         fallback = colors.surfaceContainer,
     )
@@ -156,7 +155,7 @@ internal fun TabletSidebar(
         } else {
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
                 Text(
-                    "Olbyine",
+                    "Olbyine Lite",
                     Modifier.padding(start = 10.dp, top = 18.dp, bottom = 10.dp),
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,

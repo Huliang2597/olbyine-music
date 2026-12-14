@@ -137,101 +137,11 @@ private class HapticIndicationNode(
 @Composable
 internal fun HapticRipple(content: @Composable () -> Unit) {
     val haptics = LocalHaptics.current
-    val style = LocalStyleSpec.current.style
-    val colors = androidx.compose.material3.MaterialTheme.colorScheme
-    val dark = colors.background.luminance() < .5f
-    val ripple = androidx.compose.foundation.LocalIndication.current
-    val base: androidx.compose.foundation.Indication = when (style) {
-        com.olbyine.music.data.UiStyle.MATERIAL -> ripple
-        else -> remember(style, colors.onSurface, dark) {
-            StylePressIndication(
-                kind = when (style) {
-                    com.olbyine.music.data.UiStyle.COLOROS -> StylePress.SINK
-                    com.olbyine.music.data.UiStyle.HYPEROS -> StylePress.DARKEN
-                    else -> StylePress.HIGHLIGHT
-                },
-                overlay = when (style) {
-                    com.olbyine.music.data.UiStyle.HYPEROS -> if (dark) Color.White.copy(alpha = .10f) else Color.Black.copy(alpha = .07f)
-                    com.olbyine.music.data.UiStyle.COLOROS -> colors.onSurface.copy(alpha = if (dark) .08f else .05f)
-                    else -> colors.onSurface.copy(alpha = if (dark) .14f else .10f)
-                },
-            )
-        }
-    }
+    val base: androidx.compose.foundation.Indication = androidx.compose.foundation.LocalIndication.current
     if (haptics == null || base !is androidx.compose.foundation.IndicationNodeFactory || base is HapticIndication) {
         content()
         return
     }
     val wrapped = remember(base, haptics) { HapticIndication(base, haptics) }
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.LocalIndication provides wrapped, content = content)
-}
-
-internal enum class StylePress {
-    HIGHLIGHT,
-    SINK,
-    DARKEN,
-}
-
-private class StylePressIndication(val kind: StylePress, val overlay: Color) : androidx.compose.foundation.IndicationNodeFactory {
-    override fun create(interactionSource: androidx.compose.foundation.interaction.InteractionSource): androidx.compose.ui.node.DelegatableNode =
-        StylePressNode(interactionSource, kind, overlay)
-
-    override fun equals(other: Any?) = other is StylePressIndication && other.kind == kind && other.overlay == overlay
-    override fun hashCode() = kind.hashCode() * 31 + overlay.hashCode()
-}
-
-private class StylePressNode(
-    private val source: androidx.compose.foundation.interaction.InteractionSource,
-    private val kind: StylePress,
-    private val overlay: Color,
-) : androidx.compose.ui.Modifier.Node(), androidx.compose.ui.node.DrawModifierNode {
-    private val progress = androidx.compose.animation.core.Animatable(0f)
-    private var job: kotlinx.coroutines.Job? = null
-    private var downAt = 0L
-
-    override fun onAttach() {
-        coroutineScope.launch {
-            source.interactions.collect { interaction ->
-                when (interaction) {
-                    is androidx.compose.foundation.interaction.PressInteraction.Press -> {
-                        downAt = android.os.SystemClock.uptimeMillis()
-                        job?.cancel()
-                        job = coroutineScope.launch {
-                            progress.animateTo(1f, if (kind == StylePress.SINK) appleSpring(.16f) else androidx.compose.animation.core.tween(60)) { invalidateDraw() }
-                        }
-                    }
-                    is androidx.compose.foundation.interaction.PressInteraction.Release,
-                    is androidx.compose.foundation.interaction.PressInteraction.Cancel -> {
-                        job?.cancel()
-                        val held = android.os.SystemClock.uptimeMillis() - downAt
-                        job = coroutineScope.launch {
-                            if (held < 90) {
-                                progress.animateTo(1f, androidx.compose.animation.core.tween(40)) { invalidateDraw() }
-                                kotlinx.coroutines.delay(90 - held)
-                            }
-                            progress.animateTo(
-                                0f,
-                                when (kind) {
-                                    StylePress.SINK -> appleSpring(.28f, damping = .9f)
-                                    StylePress.HIGHLIGHT -> androidx.compose.animation.core.tween(280, easing = OlbyineTokens.Motion.easeOut)
-                                    StylePress.DARKEN -> androidx.compose.animation.core.tween(180, easing = OlbyineTokens.Motion.easeOut)
-                                },
-                            ) { invalidateDraw() }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    override fun androidx.compose.ui.graphics.drawscope.ContentDrawScope.draw() {
-        val p = progress.value
-        if (kind == StylePress.SINK && p != 0f) {
-            val s = 1f - .02f * p
-            scale(s, s) { this@draw.drawContent() }
-        } else {
-            drawContent()
-        }
-        if (p > 0.001f) drawRect(overlay.copy(alpha = overlay.alpha * p.coerceIn(0f, 1f)))
-    }
 }

@@ -4,12 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.appwidget.AppWidgetManager
-import android.appwidget.AppWidgetProvider
-import android.content.BroadcastReceiver
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
@@ -21,9 +16,7 @@ import android.graphics.Shader
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.os.SystemClock
-import android.widget.RemoteViews
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -73,14 +66,10 @@ internal class LyricOutputs(
     private val app = context.applicationContext as OlbyineApplication
     private val handler = Handler(Looper.getMainLooper())
     private val notifications = context.getSystemService(NotificationManager::class.java)
-    private val power = context.getSystemService(PowerManager::class.java)
     private var document = LyricsDocument.Empty
     private var settings = UserSettings()
     private var lineIndex = Int.MIN_VALUE
     private var lineKey: String? = null
-    private var widgetUpdatedAt = 0L
-    @Volatile private var widgetPlaylists: List<WidgetPlaylistEntry> = emptyList()
-    private val widgets = LyricsWidgetRenderer(context)
     private var liveShown = false
     private var liveChip: String? = null
     private var livePostedAt = 0L
@@ -106,18 +95,9 @@ internal class LyricOutputs(
         ensureChannel()
         scope.launch { app.listenTogether.state.map { it.room != null }.distinctUntilChanged().collect { update(force = true) } }
         scope.launch {
-            kotlinx.coroutines.flow.combine(app.musicLibrary.playlists, app.musicLibrary.tracks) { playlists, tracks ->
-                widgetPlaylistEntries(playlists, tracks, context.packageName)
-            }.flowOn(kotlinx.coroutines.Dispatchers.Default).distinctUntilChanged().collect {
-                widgetPlaylists = it
-                player()?.let { p -> renderWidget(p, full = true) }
-            }
-        }
-        scope.launch {
             app.lyricsHub.document.collect {
                 document = it
                 floating.document = it
-                widgets.setDocument(it, settings.lyricWordByWord)
                 floating.refresh()
                 update(force = true)
             }
@@ -126,7 +106,6 @@ internal class LyricOutputs(
             app.settings.settings.collect {
                 val before = settings
                 settings = it
-                if (before.lyricWordByWord != it.lyricWordByWord) widgets.setDocument(document, it.lyricWordByWord)
                 if (before.statusBarLyricsEnabled && !it.statusBarLyricsEnabled) cancelLive()
                 if ((before.bluetoothLyrics || before.notificationLyrics) && !it.bluetoothLyrics && !it.notificationLyrics) restoreMetadata()
                 floating.apply(it.floatingLyrics, it.floatingLyricsMode, it.floatingLyricsLocked, it.lyricOffsetMs, it.lyricTranslation, it.floatingLyricsColor)
@@ -148,7 +127,6 @@ internal class LyricOutputs(
         if (active === this) active = null
         if (FloatingLyrics.active === floating) FloatingLyrics.active = null
         floating.release()
-        widgets.release()
         handler.removeCallbacks(tick)
         running = false
         cancelLive()
@@ -198,12 +176,7 @@ internal class LyricOutputs(
                 publishMetadata(player, if (playing) text else null, null, asTitle = false)
                 lyricTitledId = id
             }
-            renderWidget(player, full = true)
             return
-        }
-        // 小组件的逐帧刷新由渲染线程自己驱动；这里每秒补一次播放位置采样，顺便在亮屏后把循环唤醒
-        if (playing && hasWidgets && SystemClock.uptimeMillis() - widgetUpdatedAt >= WIDGET_SAMPLE_MS) {
-            renderWidget(player, full = false)
         }
     }
 
@@ -424,79 +397,6 @@ internal class LyricOutputs(
         runCatching { player.replaceMediaItem(index, item.buildUpon().setMediaMetadata(restored).build()) }
     }
 
-    private var hasWidgets = true
-
-    private fun renderWidget(player: Player, full: Boolean) {
-        val manager = AppWidgetManager.getInstance(context)
-        val ids = WidgetKind.entries.associateWith { kind ->
-            runCatching { manager.getAppWidgetIds(ComponentName(context, kind.provider)) }.getOrDefault(IntArray(0))
-        }
-        hasWidgets = ids.values.any { it.isNotEmpty() }
-        if (!hasWidgets) return
-        if (!full && power?.isInteractive == false) return
-        widgetUpdatedAt = SystemClock.uptimeMillis()
-        val item = player.currentMediaItem
-        val metadata = item?.mediaMetadata
-        val title = metadata?.extras?.getString(LyricNotificationProvider.EXTRA_TITLE) ?: metadata?.title?.toString()
-        val artist = metadata?.extras?.getString(LyricNotificationProvider.EXTRA_ARTIST) ?: metadata?.artist?.toString()
-        val position = player.currentPosition + settings.lyricOffsetMs
-        val synced = item?.mediaId != null && document.trackId == item.mediaId && document.isSynchronized
-        val lyricLine = if (synced) document.lines.getOrNull(document.lineIndexAt(position))?.text else null
-        widgets.submit(
-            WidgetSnapshot(
-                ids = ids,
-                style = settings.widgetStyle,
-                fps = settings.widgetFps,
-                title = title ?: context.getString(R.string.widget_idle_title),
-                artist = artist ?: context.getString(R.string.widget_idle_subtitle),
-                artwork = metadata?.artworkUri,
-                track = item?.mediaId,
-                playing = player.isPlaying,
-                positionMs = position,
-                sampledAt = SystemClock.uptimeMillis(),
-                durationMs = player.duration.takeIf { it > 0 } ?: metadata?.durationMs ?: 0L,
-                translation = settings.lyricTranslation,
-                lyricLine = lyricLine,
-                queue = if (ids[WidgetKind.QUEUE]?.isNotEmpty() == true) widgetQueue(player) else emptyList(),
-                playlists = widgetPlaylists,
-            ),
-            full,
-        )
-    }
-
-    /** 播放顺序里排在当前歌后面的歌（随机播放时按随机顺序，列表循环时绕回开头）。 */
-    private fun widgetQueue(player: Player): List<WidgetQueueEntry> {
-        val count = player.mediaItemCount
-        if (count <= 1) return emptyList()
-        val order = player.playOrder() ?: IntArray(count) { it }
-        val at = order.indexOf(player.currentMediaItemIndex)
-        if (at < 0) return emptyList()
-        val wrap = player.repeatMode == Player.REPEAT_MODE_ALL
-        val out = ArrayList<WidgetQueueEntry>(6)
-        var step = 1
-        while (out.size < 6 && step < count) {
-            val k = at + step
-            if (k >= count && !wrap) break
-            val index = order[k % count]
-            val meta = player.getMediaItemAt(index).mediaMetadata
-            out += WidgetQueueEntry(
-                index = index,
-                title = meta.extras?.getString(LyricNotificationProvider.EXTRA_TITLE) ?: meta.title?.toString().orEmpty(),
-                artist = meta.extras?.getString(LyricNotificationProvider.EXTRA_ARTIST) ?: meta.artist?.toString().orEmpty(),
-                artwork = meta.artworkUri,
-            )
-            step++
-        }
-        return out
-    }
-
-    fun refreshWidgets() {
-        handler.post {
-            widgets.invalidate()
-            update(force = true)
-        }
-    }
-
     private fun coverFromUri(uri: android.net.Uri?): Bitmap? {
         if (uri == null) return null
         return when (uri.scheme) {
@@ -541,150 +441,10 @@ internal class LyricOutputs(
         private const val CHANNEL = "lyrics_status"
         private const val LIVE_ID = 0x4C59
         private const val TICK_MS = 120L
-        private const val WIDGET_SAMPLE_MS = 1_000L
         private const val LIVE_CHIP_WIDTH = 12
         private const val LIVE_MIN_INTERVAL_MS = 450L
         private const val COVER_PX = 160
         private const val FLYME_ALWAYS_SHOW_TICKER = 0x1000000
         private const val FLYME_ONLY_UPDATE_TICKER = 0x2000000
     }
-}
-
-/** 所有 Olbyine 小组件的公共行为：添加、调整尺寸时让渲染器按当前样式重画。 */
-open class OlbyineWidgetProvider(private val initialLayout: Int) : AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: AppWidgetManager, appWidgetIds: IntArray) {
-        val views = RemoteViews(context.packageName, initialLayout)
-        LyricsWidgetProvider.bindActions(context, views)
-        manager.updateAppWidget(appWidgetIds, views)
-        LyricOutputs.active?.refreshWidgets()
-    }
-
-    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, appWidgetId: Int, newOptions: android.os.Bundle) {
-        LyricOutputs.active?.refreshWidgets()
-    }
-}
-
-class NowPlayingWidgetProvider : OlbyineWidgetProvider(R.layout.widget_now_playing)
-
-class QueueWidgetProvider : OlbyineWidgetProvider(R.layout.widget_queue)
-
-class PlaylistsWidgetProvider : OlbyineWidgetProvider(R.layout.widget_playlists)
-
-class LyricsWidgetProvider : OlbyineWidgetProvider(R.layout.widget_lyrics) {
-    companion object {
-        internal fun bindActions(context: Context, views: RemoteViews) {
-            fun action(name: String, code: Int) = PendingIntent.getBroadcast(
-                context,
-                code,
-                Intent(context, WidgetActionReceiver::class.java).setAction(name),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            val locked = (context.applicationContext as? OlbyineApplication)?.listenTogether?.state?.value?.room != null
-            views.setViewVisibility(R.id.widget_previous, if (locked) android.view.View.INVISIBLE else android.view.View.VISIBLE)
-            views.setViewVisibility(R.id.widget_next, if (locked) android.view.View.INVISIBLE else android.view.View.VISIBLE)
-            views.setOnClickPendingIntent(R.id.widget_previous, action(WidgetActionReceiver.PREVIOUS, 1))
-            views.setOnClickPendingIntent(R.id.widget_toggle, action(WidgetActionReceiver.TOGGLE, 2))
-            views.setOnClickPendingIntent(R.id.widget_next, action(WidgetActionReceiver.NEXT, 3))
-            views.setOnClickPendingIntent(
-                android.R.id.background,
-                MainActivity.openPlayerIntent(context),
-            )
-        }
-    }
-}
-
-class WidgetActionReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == PINNED) {
-            pinnedAt = SystemClock.uptimeMillis()
-            android.widget.Toast.makeText(context, "已添加歌词小组件", android.widget.Toast.LENGTH_SHORT).show()
-            LyricOutputs.active?.refreshWidgets()
-            return
-        }
-        val playback = (context.applicationContext as? OlbyineApplication)?.playback ?: return
-        val pending = goAsync()
-        when (intent.action) {
-            TOGGLE -> playback.togglePlayPause()
-            PLAY_INDEX -> intent.getIntExtra(EXTRA_INDEX, -1).takeIf { it >= 0 }?.let(playback::playQueueIndex)
-            PLAY_PLAYLIST -> {
-                val app = context.applicationContext as OlbyineApplication
-                val id = intent.getStringExtra(EXTRA_PLAYLIST)
-                val library = app.musicLibrary.tracks.value
-                val tracks = if (id == FAVORITES_ID) library.filter { it.favorite } else {
-                    val byId = library.associateBy { it.id }
-                    app.musicLibrary.playlists.value.firstOrNull { it.id == id }?.trackIds?.mapNotNull(byId::get).orEmpty()
-                }
-                if (tracks.isNotEmpty()) playback.playQueue(tracks, 0)
-            }
-            NEXT -> playback.skipNext()
-            PREVIOUS -> playback.skipPrevious()
-        }
-        Handler(Looper.getMainLooper()).postDelayed({ pending.finish() }, 1_500)
-    }
-
-    companion object {
-        const val TOGGLE = "com.olbyine.music.widget.TOGGLE"
-        const val NEXT = "com.olbyine.music.widget.NEXT"
-        const val PREVIOUS = "com.olbyine.music.widget.PREVIOUS"
-        const val PINNED = "com.olbyine.music.widget.PINNED"
-        const val PLAY_INDEX = "com.olbyine.music.widget.PLAY_INDEX"
-        const val PLAY_PLAYLIST = "com.olbyine.music.widget.PLAY_PLAYLIST"
-        private const val EXTRA_INDEX = "index"
-        private const val EXTRA_PLAYLIST = "playlist"
-        internal const val FAVORITES_ID = "__favorites__"
-
-        internal fun playIndexIntent(context: Context, slot: Int, index: Int): PendingIntent = PendingIntent.getBroadcast(
-            context,
-            100 + slot,
-            Intent(context, WidgetActionReceiver::class.java).setAction(PLAY_INDEX).putExtra(EXTRA_INDEX, index),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-
-        internal fun playPlaylistIntent(context: Context, slot: Int, id: String): PendingIntent = PendingIntent.getBroadcast(
-            context,
-            200 + slot,
-            Intent(context, WidgetActionReceiver::class.java).setAction(PLAY_PLAYLIST).putExtra(EXTRA_PLAYLIST, id),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        @Volatile private var pinnedAt = 0L
-
-        fun pinnedRecently(): Boolean = pinnedAt != 0L && SystemClock.uptimeMillis() - pinnedAt < 10_000
-
-        fun pinnedCallback(context: Context): PendingIntent = PendingIntent.getBroadcast(
-            context,
-            9,
-            Intent(context, WidgetActionReceiver::class.java).setAction(PINNED),
-            PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0),
-        )
-    }
-}
-
-/** 歌单小组件的数据：「我喜欢」排第一，然后是用户歌单；封面取前几首歌各自的封面。 */
-private fun widgetPlaylistEntries(
-    playlists: List<com.olbyine.music.data.Playlist>,
-    tracks: List<com.olbyine.music.data.Track>,
-    packageName: String,
-): List<WidgetPlaylistEntry> {
-    val byId = tracks.associateBy { it.id }
-    fun artworks(list: List<com.olbyine.music.data.Track>) =
-        list.asSequence().mapNotNull { trackArtworkUri(it, packageName) }.distinct().take(4).toList()
-    val out = ArrayList<WidgetPlaylistEntry>()
-    val favorites = tracks.filter { it.favorite }
-    if (favorites.isNotEmpty()) {
-        out += WidgetPlaylistEntry(WidgetActionReceiver.FAVORITES_ID, "我喜欢", favorites.size, artworks(favorites.take(24)))
-    }
-    for (playlist in playlists) {
-        val items = playlist.trackIds.asSequence().take(24).mapNotNull(byId::get).toList()
-        out += WidgetPlaylistEntry(playlist.id, playlist.name, playlist.trackIds.size, artworks(items))
-        if (out.size >= 8) break
-    }
-    return out
-}
-
-/** 和 PlaybackConnection 给 MediaItem 设封面的规则一致：本地封面文件 → 在线封面 → 内嵌封面。 */
-private fun trackArtworkUri(track: com.olbyine.music.data.Track, packageName: String): android.net.Uri? {
-    track.coverPath?.let { return android.net.Uri.fromFile(File(it)) }
-    track.artworkUrl?.let { return android.net.Uri.parse(it) }
-    val media = track.uri.substringBefore("#cue=")
-    return if (media.startsWith("content://") || media.startsWith("file://")) EmbeddedArtworkProvider.uriFor(packageName, media) else null
 }

@@ -129,9 +129,6 @@ data class Playlist(
 enum class ThemeMode { SYSTEM, DARK, LIGHT }
 
 enum class UiStyle(val label: String) {
-    IOS("iOS"),
-    COLOROS("ColorOS"),
-    HYPEROS("澎湃 OS"),
     MATERIAL("原生 Android"),
 }
 
@@ -154,32 +151,11 @@ data class UserSettings(
     val lyricFontWeight: Int = 700,
     val lyricFontPath: String? = null,
     val usbBitPerfectEnabled: Boolean = true,
-    val liquidGlassEnabled: Boolean = false,
     val dynamicAccentEnabled: Boolean = true,
-    val playerGlassButtons: Boolean = false,
-    val glassPopups: Boolean = true,
-    val glassHighlight: Float = 1f,
-    val glassBlur: Float = 1f,
-    val glassOpacity: Float = 1f,
-    val glassRefraction: Float = 1f,
-    val glassGyro: Boolean = true,
     val customBackgroundPath: String? = null,
     val customBackgroundBlur: Float = 0.35f,
     val customBackgroundDim: Float = 0.35f,
     val customBackgroundOnPlayer: Boolean = false,
-    /** 二次元主题：""=关闭，sakura / starry / summer。 */
-    val animeTheme: String = "",
-    /** Material 3 Expressive 界面（Beta）。 */
-    val expressiveBeta: Boolean = false,
-    /** 自定义播放页设计 id，空 = 默认播放页。 */
-    val playerDesignId: String = "",
-    /** 自定义主题设计 id，空 = 不用。 */
-    val themeDesignId: String = "",
-    /** 主题设计带的强调色，0 = 跟随封面。 */
-    val themeAccent: Long = 0L,
-    val motionCover: Boolean = true,
-    val motionBackground: Boolean = false,
-    val beatPulse: Boolean = false,
     val lyricBlur: Boolean = false,
     val lyricPlayedOpacity: Float = .85f,
     val lyricWordByWord: Boolean = true,
@@ -193,32 +169,19 @@ data class UserSettings(
     val backgroundStyle: String = "ios",
     val layoutMode: String = "auto",
     val albumStyle: String = "grid",
-    val uiStyle: UiStyle = UiStyle.IOS,
+    val uiStyle: UiStyle = UiStyle.MATERIAL,
     val usbDirectDriver: Boolean = false,
     val importMinDurationSec: Int = 30,
     val importSkipDuplicates: Boolean = true,
     val autoCompleteMetadata: Boolean = true,
     val hapticAreas: Int = HapticArea.DEFAULT,
-    val artworkBackdrop: Boolean = true,
-    val playerFx: Int = PlayerFx.DEFAULT,
     val playerButtons: Int = PlayerButtons.DEFAULT,
     val notificationLyrics: Boolean = false,
     val bluetoothLyrics: Boolean = false,
     val floatingLyrics: Boolean = false,
-    /** 熄屏时在锁屏上显示 Olbyine 自己的播放界面（逐字歌词 + 流动背景）。 */
-    val lockScreenPlayer: Boolean = false,
-    /** 息屏显示：播放时熄屏，黑底低亮度显示时间、歌曲和播放控制（类似 AOD）。 */
-    val aodPlayer: Boolean = false,
-    /** 系统自带息屏开着时，播放中也改用 Olbyine 的息屏（系统息屏不显示白名单外播放器的控件）。 */
-    val aodOverSystem: Boolean = false,
-    val lockScreenStyle: String = "classic",
     val floatingLyricsMode: String = "karaoke",
     val floatingLyricsLocked: Boolean = false,
     val floatingLyricsColor: Int = 0,
-    val widgetStyle: Int = 0,
-    val widgetFps: Float = 30f,
-    val transitionMode: TransitionMode = TransitionMode.OFF,
-    val crossfadeSeconds: Float = 6f,
     val floatOutput: Boolean = false,
     val eqEnabled: Boolean = false,
     val eqPreset: String = "flat",
@@ -272,35 +235,6 @@ object HapticArea {
     )
 }
 
-object PlayerFx {
-    const val TITLE_REVEAL = 1
-    const val HEART_BURST = 2
-    const val COVER_TILT = 4
-    const val ELASTIC_SEEK = 8
-    const val ROLLING_TIME = 16
-    const val BADGE_SHINE = 32
-    const val FILM_GRAIN = 64
-    const val GRADUAL_BLUR = 128
-    const val SHREDDER = 256
-    const val GLASS_ICONS = 512
-    const val BOUNCE_CARDS = 1024
-    const val DEFAULT = TITLE_REVEAL or HEART_BURST or COVER_TILT or ELASTIC_SEEK or ROLLING_TIME or BADGE_SHINE or
-        GRADUAL_BLUR or SHREDDER or GLASS_ICONS or BOUNCE_CARDS
-
-    val labels = listOf(
-        Triple(TITLE_REVEAL, "标题模糊显现", "切歌时歌名和歌手从模糊中逐字变清晰（BlurText）"),
-        Triple(HEART_BURST, "收藏脉冲", "点红心时（播放页和各个列表里）先收成一个点，再弹回并迸出光环与火花（PulseHeart + ClickSpark）"),
-        Triple(COVER_TILT, "封面倾斜反光", "按住封面时封面朝手指方向倾斜，手指处出现一道高光（TiltedCard + GlareHover）"),
-        Triple(ELASTIC_SEEK, "弹性进度条", "拖进度条超过两端时像橡皮筋一样被拉长，松手后弹回（ElasticSlider）"),
-        Triple(ROLLING_TIME, "时间数字滚动", "进度时间像里程表一样逐位滚动（Counter）"),
-        Triple(BADGE_SHINE, "音质标签流光", "格式与 BIT-PERFECT 标签上不时扫过一道光（ShinyText）"),
-        Triple(FILM_GRAIN, "胶片颗粒", "播放页背景叠一层细微的胶片噪点，也能减轻渐变色带（Noise）"),
-        Triple(GRADUAL_BLUR, "底部渐进模糊", "页面滚到底栏下面时逐渐失焦，越靠近底边越模糊（GradualBlur）"),
-        Triple(SHREDDER, "队列碎纸机", "播放队列里长按一首歌拖进底部的缝里，它会被切成纸条卷着落下并移出队列（Shredder）"),
-        Triple(BOUNCE_CARDS, "弹跳封面", "歌单和文件夹页顶部的封面像一叠照片弹出、展开，按住一张会摆正抬起（BounceCards）"),
-    )
-}
-
 object PlayerButtons {
     const val PREVIOUS = 1
     const val PLAY = 2
@@ -309,10 +243,9 @@ object PlayerButtons {
     const val FAVORITE = 16
     const val FOLDER = 32
     const val QUEUE = 64
-    const val TRANSITION = 128
     const val SOURCE = 256
     const val MENU = 512
-    const val DEFAULT = PREVIOUS or PLAY or NEXT or MODE or FAVORITE or FOLDER or QUEUE or TRANSITION or SOURCE or MENU
+    const val DEFAULT = PREVIOUS or PLAY or NEXT or MODE or FAVORITE or FOLDER or QUEUE or SOURCE or MENU
 
     val labels = listOf(
         Triple(PREVIOUS, "上一首", "播放控件左侧的上一首按钮"),
@@ -322,15 +255,8 @@ object PlayerButtons {
         Triple(FAVORITE, "收藏", "歌名右侧的红心"),
         Triple(FOLDER, "在文件夹中显示", "播放控件最右侧的文件夹按钮"),
         Triple(QUEUE, "播放队列", "底栏打开播放队列的按钮"),
-        Triple(TRANSITION, "歌曲过渡", "底栏切换过渡方式的按钮"),
         Triple(MENU, "更多菜单", "底栏最左侧的菜单按钮"),
     )
-}
-
-enum class TransitionMode(val label: String, val description: String) {
-    OFF("关闭", "歌曲之间无缝衔接"),
-    CROSSFADE("淡入淡出", "上一首淡出的同时下一首淡入"),
-    AUTOMIX("自动过渡", "分析结尾与开头，跳过静音，按歌曲自动决定过渡长度"),
 }
 
 enum class UsbVolumeMode(val label: String) {

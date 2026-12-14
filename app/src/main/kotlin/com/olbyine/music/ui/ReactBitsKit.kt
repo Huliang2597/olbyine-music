@@ -124,7 +124,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.olbyine.music.data.Album
 import com.olbyine.music.data.HapticArea
-import com.olbyine.music.data.PlayerFx
 import com.olbyine.music.data.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -175,7 +174,7 @@ internal fun PulseHeart(
     onLongPress: (() -> Unit)? = null,
 ) {
     val reduce = LocalReduceMotion.current
-    val sparks = playerFx(PlayerFx.HEART_BURST)
+    val sparks = false
     var shownLiked by remember { mutableStateOf(liked) }
     var shownCount by remember { mutableLongStateOf(count ?: 0L) }
     var confirming by remember { mutableStateOf(false) }
@@ -239,7 +238,6 @@ internal fun PulseHeart(
                 Modifier
                     .size(iconSize)
                     .semantics { contentDescription = if (shownLiked) "已收藏" else "收藏" }
-                    .drawBehind { drawHeartBurst(burst.value, likedColor) }
                     .graphicsLayer {
                         val k = (1f - (1f - PULSE_DOT) * pulseSwell(clock.value)).coerceAtLeast(.9f)
                         scaleX = k

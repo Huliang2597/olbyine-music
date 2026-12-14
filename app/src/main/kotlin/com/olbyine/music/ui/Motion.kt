@@ -104,7 +104,7 @@ internal fun rememberPressProgress(interaction: InteractionSource): State<Float>
 @Composable
 internal fun AnimatedVisibilityScope.morphBlur(radius: Dp = 3.dp): Modifier {
     if (Build.VERSION.SDK_INT < 31) return Modifier
-    val strength = LocalGlassTuning.current.blur
+    val strength = 1f
     if (strength <= 0f) return Modifier
     val amount by transition.animateFloat(
         transitionSpec = { tween(OlbyineTokens.Motion.quickMs + 40, easing = OlbyineTokens.Motion.easeOut) },

@@ -142,7 +142,6 @@ internal fun Modifier.glass(
     dynamics: GlassDynamics? = null,
     sharpSources: List<BackdropSource> = emptyList(),
 ): Modifier = composed {
-    val style = style.tuned(LocalGlassTuning.current, androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < .5f)
     val effectLayer = rememberGraphicsLayer()
     val sharpLayer = rememberGraphicsLayer()
     val edgeLayers = if (style.progressiveEdge > 0.dp) {

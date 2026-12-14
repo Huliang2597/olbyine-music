@@ -149,7 +149,7 @@ internal fun TvSettingsPage(store: TvStore, state: LazyListState, entry: FocusRe
 
         item(key = "h-about") { TvSettingHeader("关于") }
         item(key = "version") {
-            TvSettingRow("版本", "Olbyine ${BuildConfig.VERSION_NAME}", "设置会在电视上单独保存，不影响手机") {}
+            TvSettingRow("版本", "Olbyine Lite ${BuildConfig.VERSION_NAME}", "设置会在电视上单独保存，不影响手机") {}
         }
     }
 }

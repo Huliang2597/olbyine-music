@@ -13,9 +13,8 @@ dependencyResolutionManagement {
         maven { url 'https://jitpack.io' }
     }
 }
-rootProject.name = "Olbyine"
+rootProject.name = "Olbyine-Lite"
 include(":app")
 include(":alac-decoder")
-include(":xposed-stub")
 include(":lyrickt")
 project(":lyrickt").projectDir = file("third_party/LyricKt/lyrics")

@@ -6,9 +6,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.olbyine.music.data.AlbumInfo
 import com.olbyine.music.data.AppleMusicSettings
-import com.olbyine.music.data.MotionArtwork
-import com.olbyine.music.data.MotionArtworkRepository
-import com.olbyine.music.data.UiStyle
 import com.olbyine.music.data.ArtistInfo
 import com.olbyine.music.data.ArtworkPaletteRepository
 import com.olbyine.music.data.MetadataCandidate
@@ -976,31 +973,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLyricFontWeight(value: Int) = settingsRepository.setLyricFontWeight(value)
 
-    fun setLiquidGlassEnabled(value: Boolean) = settingsRepository.setLiquidGlassEnabled(value)
-
     fun setDynamicAccentEnabled(value: Boolean) = settingsRepository.setDynamicAccentEnabled(value)
 
     fun setUsbBitPerfectEnabled(value: Boolean) = settingsRepository.setUsbBitPerfectEnabled(value)
 
-    fun setPlayerGlassButtons(value: Boolean) = settingsRepository.setPlayerGlassButtons(value)
-
-    fun setGlassPopups(value: Boolean) = settingsRepository.setGlassPopups(value)
-
-    fun setGlassTuning(highlight: Float, blur: Float, opacity: Float, refraction: Float, gyro: Boolean) =
-        settingsRepository.setGlassTuning(highlight, blur, opacity, refraction, gyro)
-
-    fun setGlassBlur(value: Float) {
-        val current = settingsRepository.settings.value
-        settingsRepository.setGlassTuning(current.glassHighlight, value, current.glassOpacity, current.glassRefraction, current.glassGyro)
-    }
-
     fun setCustomBackgroundBlur(value: Float) = settingsRepository.setCustomBackgroundBlur(value)
 
     fun setCustomBackgroundDim(value: Float) = settingsRepository.setCustomBackgroundDim(value)
-    fun setAnimeTheme(value: String) = settingsRepository.setAnimeTheme(value)
-    fun setExpressiveBeta(value: Boolean) = settingsRepository.setExpressiveBeta(value)
-    fun setPlayerDesign(id: String) = settingsRepository.setPlayerDesign(id)
-    fun setThemeDesign(id: String, accent: Long) = settingsRepository.setThemeDesign(id, accent)
 
     fun setCustomBackgroundOnPlayer(value: Boolean) = settingsRepository.setCustomBackgroundOnPlayer(value)
 
@@ -1050,10 +1029,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPlayMode(shuffle: Boolean, repeatMode: Int) = playback.setPlayMode(shuffle, repeatMode)
 
-    fun setMotionCover(value: Boolean) = settingsRepository.setMotionCover(value)
-    fun setMotionBackground(value: Boolean) = settingsRepository.setMotionBackground(value)
-    fun setBeatPulse(value: Boolean) = settingsRepository.setBeatPulse(value)
-
     fun setLyricBlur(value: Boolean) = settingsRepository.setLyricBlur(value)
     fun setLyricPlayedOpacity(value: Float) = settingsRepository.setLyricPlayedOpacity(value)
     fun setLyricWordByWord(value: Boolean) = settingsRepository.setLyricWordByWord(value)
@@ -1061,16 +1036,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setLyricRomanization(value: Boolean) = settingsRepository.setLyricRomanization(value)
     fun setLyricSubScale(value: Float) = settingsRepository.setLyricSubScale(value)
     fun setFloatingLyrics(value: Boolean) = settingsRepository.setFloatingLyrics(value)
-    fun setLockScreenPlayer(value: Boolean) = settingsRepository.setLockScreenPlayer(value)
-    fun setAodPlayer(value: Boolean) = settingsRepository.setAodPlayer(value)
-    fun setAodOverSystem(value: Boolean) = settingsRepository.setAodOverSystem(value)
-    fun setLockScreenStyle(value: String) = settingsRepository.setLockScreenStyle(value)
     fun setResumeAfterOtherApp(value: Boolean) = settingsRepository.setResumeAfterOtherApp(value)
     fun setFloatingLyricsMode(value: String) = settingsRepository.setFloatingLyricsMode(value)
     fun setFloatingLyricsLocked(value: Boolean) = settingsRepository.setFloatingLyricsLocked(value)
     fun setFloatingLyricsColor(value: Int) = settingsRepository.setFloatingLyricsColor(value)
-    fun setWidgetStyle(value: Int) = settingsRepository.setWidgetStyle(value)
-    fun setWidgetFps(value: Float) = settingsRepository.setWidgetFps(value)
     fun setLyricDoubleTapSeek(value: Boolean) = settingsRepository.setLyricDoubleTapSeek(value)
     fun setLyricMvStyle(value: String) = settingsRepository.setLyricMvStyle(value)
     fun setShowSourceSwitch(value: Boolean) = settingsRepository.setShowSourceSwitch(value)
@@ -1079,7 +1048,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setBackgroundStyle(value: String) = settingsRepository.setBackgroundStyle(value)
     fun setLayoutMode(value: String) = settingsRepository.setLayoutMode(value)
     fun setAlbumStyle(value: String) = settingsRepository.setAlbumStyle(value)
-    fun setUiStyle(value: UiStyle) = settingsRepository.setUiStyle(value)
 
     val usbDriverState: StateFlow<com.olbyine.music.playback.usb.UsbDriverState> =
         com.olbyine.music.playback.usb.UsbAudioDriver.state
@@ -1089,12 +1057,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setImportSkipDuplicates(value: Boolean) = settingsRepository.setImportSkipDuplicates(value)
     fun setAutoCompleteMetadata(value: Boolean) = settingsRepository.setAutoCompleteMetadata(value)
     fun setHapticArea(area: Int, enabled: Boolean) = settingsRepository.setHapticArea(area, enabled)
-    fun setArtworkBackdrop(value: Boolean) = settingsRepository.setArtworkBackdrop(value)
-    fun setPlayerFx(bit: Int, enabled: Boolean) = settingsRepository.setPlayerFx(bit, enabled)
     fun setNotificationLyrics(value: Boolean) = settingsRepository.setNotificationLyrics(value)
     fun setBluetoothLyrics(value: Boolean) = settingsRepository.setBluetoothLyrics(value)
-    fun setTransitionMode(value: com.olbyine.music.data.TransitionMode) = settingsRepository.setTransitionMode(value)
-    fun setCrossfadeSeconds(value: Float) = settingsRepository.setCrossfadeSeconds(value)
     fun setFloatOutput(value: Boolean) = settingsRepository.setFloatOutput(value)
     fun setEqEnabled(value: Boolean) = settingsRepository.setEqEnabled(value)
     fun setEqPreset(value: String) = settingsRepository.setEqPreset(value)
@@ -1925,53 +1889,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         app.appleMusic.setUserToken(value)
         message.value = if (value.isNullOrBlank()) "已移除 Apple Music 令牌" else "已保存 Apple Music 令牌"
     }
-
-    private val motionRepository by lazy { MotionArtworkRepository(getApplication(), app.appleMusic) }
-
-    private data class MotionQuery(val title: String, val artist: String, val album: String, val durationMs: Long)
-
-    private data class MotionNow(val mediaId: String?, val title: String, val artist: String, val album: String, val durationMs: Long)
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val motionArtwork: StateFlow<MotionArtwork?> = combine(
-        library.tracks,
-        playback.state
-            .map { state ->
-                // 切歌瞬间播放器里的时长可能还是上一首的，拿去匹配会把对的结果筛掉，所以这里不用（曲库里的歌仍用曲库时长）
-                MotionNow(state.currentMediaId, state.currentTitle.orEmpty(), state.currentArtist.orEmpty(), state.currentAlbum.orEmpty(), 0L)
-            }
-            .distinctUntilChanged(),
-        _externalLyrics,
-        settingsRepository.settings,
-    ) { tracks, now, external, settings ->
-        if (!settings.motionCover && !settings.motionBackground) return@combine null
-        if (external.visible) {
-            external.nowPlaying?.let { MotionQuery(it.title, it.artist, it.album, it.durationMs) }
-        } else {
-            val fromLibrary = tracks.firstOrNull { it.id == now.mediaId }
-            when {
-                fromLibrary != null -> MotionQuery(
-                    fromLibrary.title,
-                    fromLibrary.artist.takeUnless { a -> a == "未知艺术家" }.orEmpty(),
-                    fromLibrary.album.takeUnless { a -> a == "未知专辑" }.orEmpty(),
-                    fromLibrary.durationMs,
-                )
-                now.title.isNotBlank() -> MotionQuery(
-                    now.title,
-                    now.artist.takeUnless { a -> a == "未知艺术家" }.orEmpty(),
-                    now.album.takeUnless { a -> a == "未知专辑" }.orEmpty(),
-                    now.durationMs,
-                )
-                else -> null
-            }
-        }
-    }
-        .distinctUntilChanged()
-        .transformLatest { query ->
-            emit(null)
-            if (query != null) emit(runCatching { motionRepository.forTrack(query.title, query.artist, query.album, query.durationMs) }.getOrNull())
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), null)
 
     private val _playlistImport = MutableStateFlow(PlaylistImportUiState())
     val playlistImport: StateFlow<PlaylistImportUiState> = _playlistImport

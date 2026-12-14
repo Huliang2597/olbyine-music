@@ -105,7 +105,7 @@ internal class FloatingLyrics(private val context: Context, private val player: 
             gravity = Gravity.TOP or Gravity.LEFT
             x = runCatching { prefs.getInt(KEY_X, (16 * density).toInt()) }.getOrDefault((16 * density).toInt())
             y = runCatching { prefs.getInt(KEY_Y, (metrics.heightPixels * .62f).toInt()) }.getOrDefault((metrics.heightPixels * .62f).toInt())
-            title = "Olbyine 桌面歌词"
+            title = "Olbyine Lite 桌面歌词"
         }
         // 三层：面板（窗口背景）→ LyricKt 歌词 → 透明的控制层（拖动、缩放、按钮都在这一层，歌词本身不接收触摸）
         val container = FloatingLyricsFrame(context)

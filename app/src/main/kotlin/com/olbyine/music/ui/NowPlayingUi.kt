@@ -227,7 +227,6 @@ internal fun PlayerPage(
     onOpenExternalApp: () -> Unit,
     shared: SharedArtworkState,
     pageActive: Boolean,
-    onTransition: (com.olbyine.music.data.TransitionMode) -> Unit = {},
     onAddToPlaylist: () -> Unit = {},
     onGoToAlbum: () -> Unit = {},
     onShareLyric: () -> Unit = {},
@@ -306,20 +305,7 @@ internal fun PlayerPage(
         val shortLandscape = maxWidth > maxHeight && maxHeight < 500.dp
         val fullCover = state.settings.fullScreenCover && maxHeight > maxWidth &&
             (listening == null || listening.access)
-        val customPlayer = state.settings.playerDesignId.takeIf { it.isNotBlank() && track != null && listening == null }
-        if (customPlayer != null && CustomPlayerPage(customPlayer, paused = !pageActive)) {
-            // 自定义播放页：右上角留一个菜单入口，队列和歌词等功能仍可用
-            // 设计画布自己画封面：展开 / 收起时飞行的封面只留在迷你条上淡出，不再按普通播放页的位置放大盖住歌名
-            androidx.compose.runtime.DisposableEffect(Unit) {
-                shared.fullCornerPx = 0f
-                onDispose { shared.fullCornerPx = null }
-            }
-            Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)) {
-                IconButton(onClick = onLyrics) { Icon(Icons.Rounded.Lyrics, "歌词", tint = Color.White.copy(alpha = .85f)) }
-                IconButton(onClick = onQueue) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "队列", tint = Color.White.copy(alpha = .85f)) }
-                if (track != null) playerMenu(track)
-            }
-        } else if (fullCover && track != null) {
+        if (fullCover && track != null) {
             FullCoverPlayerBody(
                 state = state,
                 track = track,
@@ -340,7 +326,6 @@ internal fun PlayerPage(
                 onQueue = onQueue,
                 onListening = onListening,
                 onOpenExternalApp = onOpenExternalApp,
-                onTransition = onTransition,
                 menu = { playerMenu(track) },
                 onCoverLongPress = onCoverLongPress,
             )
@@ -403,7 +388,6 @@ internal fun PlayerPage(
                     onQueue = onQueue,
                     onListening = onListening,
                     onOpenExternalApp = onOpenExternalApp,
-                    onTransition = onTransition,
                     menu = { playerMenu(track) },
                     onCoverLongPress = onCoverLongPress,
                 )
@@ -443,18 +427,17 @@ private fun PlayerBody(
     onQueue: () -> Unit,
     onListening: (Boolean) -> Unit,
     onOpenExternalApp: () -> Unit,
-    onTransition: (com.olbyine.music.data.TransitionMode) -> Unit,
     menu: @Composable () -> Unit,
     onCoverLongPress: ((CoverPreviewSource) -> Unit)? = null,
 ) {
     val showPreview = state.settings.showLyricPreview && !LocalAppLayout.current.splitPlayer
-    val glass = state.settings.playerGlassButtons && LocalStyleSpec.current.style != com.olbyine.music.data.UiStyle.MATERIAL
+    val glass = false
     androidx.compose.runtime.CompositionLocalProvider(LocalPlayerPageActive provides pageActive) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
         if (!LocalAppLayout.current.splitPlayer && maxWidth > maxHeight && maxHeight < 460.dp) {
             LandscapePlayerBody(
                 state, track, listening, maxHeight, shared, glass, onTogglePlay, onPrevious, onNext, onSeek, onLyrics,
-                onFavorite, onComposer, onModeButton, onOpenLibrary, onRevealInLibrary, onQueue, onListening, onOpenExternalApp, onTransition, menu,
+                onFavorite, onComposer, onModeButton, onOpenLibrary, onRevealInLibrary, onQueue, onListening, onOpenExternalApp, menu,
                 onCoverLongPress,
             )
             return@BoxWithConstraints
@@ -536,9 +519,6 @@ private fun PlayerBody(
                 onQueue = onQueue,
                 onListening = onListening,
                 onOpenExternalApp = onOpenExternalApp,
-                transition = state.settings.transitionMode,
-                transitionBlocked = state.settings.usbDirectDriver,
-                onTransition = onTransition,
                 menu = menu,
                 showSource = showsSourceSwitch(state, listening != null),
             )
@@ -550,7 +530,7 @@ private fun PlayerBody(
 
 @Composable
 private fun PlaybackBadges(state: MainUiState, track: Track, listening: ListeningInfo?) {
-    val shine = Modifier.shine(playerFx(com.olbyine.music.data.PlayerFx.BADGE_SHINE) && LocalPlayerPageActive.current)
+    val shine = Modifier
     if (listening != null) {
         Badge(listening.appName ?: "外部播放器", color = MaterialTheme.colorScheme.primary, filled = true)
     } else {
@@ -599,7 +579,6 @@ private fun LandscapePlayerBody(
     onQueue: () -> Unit,
     onListening: (Boolean) -> Unit,
     onOpenExternalApp: () -> Unit,
-    onTransition: (com.olbyine.music.data.TransitionMode) -> Unit,
     menu: @Composable () -> Unit,
     onCoverLongPress: ((CoverPreviewSource) -> Unit)? = null,
 ) {
@@ -668,9 +647,6 @@ private fun LandscapePlayerBody(
                         onQueue = onQueue,
                         onListening = onListening,
                         onOpenExternalApp = onOpenExternalApp,
-                        transition = state.settings.transitionMode,
-                        transitionBlocked = state.settings.usbDirectDriver,
-                        onTransition = onTransition,
                         menu = menu,
                         showSource = showsSourceSwitch(state, listening != null),
                     )
@@ -923,7 +899,7 @@ internal fun rememberPlayModeMenu(current: PlayMode, onPlayMode: (PlayMode) -> U
 
 @Composable
 internal fun playerButtonGlass(cornerRadius: Dp): GlassStyle =
-    playerGlass(LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.IOS, cornerRadius)
+    playerGlass(false, cornerRadius)
 
 @Composable
 internal fun playerGlass(liquid: Boolean, cornerRadius: Dp): GlassStyle = if (liquid) {
@@ -1182,7 +1158,6 @@ private fun PlayerArtwork(
     val currentLongPress by rememberUpdatedState(onLongPress)
     val previewCoordinates = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
     val previewView = androidx.compose.ui.platform.LocalView.current
-    val tilt = rememberTiltGlare(playerFx(com.olbyine.music.data.PlayerFx.COVER_TILT))
     Box(
         Modifier.size(size).onGloballyPositioned { coordinates ->
             val page = shared.pageCoordinates
@@ -1207,7 +1182,6 @@ private fun PlayerArtwork(
         },
         label = "playing-artwork",
     ) { shown ->
-        val motion = LocalMotionArtwork.current
         Box(
             Modifier
                 .size(size)
@@ -1217,7 +1191,6 @@ private fun PlayerArtwork(
                     scaleY = s
                     alpha = if (shared.transitioning()) 0f else 1f
                 }
-                .tiltLayer(tilt)
                 .shadow(
                     elevation = 30.dp,
                     shape = RoundedCornerShape(OlbyineTokens.Corner.artwork),
@@ -1225,7 +1198,6 @@ private fun PlayerArtwork(
                     spotColor = Color.Black.copy(alpha = shadowAlpha),
                 )
                 .clip(RoundedCornerShape(OlbyineTokens.Corner.artwork))
-                .tiltOverlay(tilt)
                 .onGloballyPositioned { previewCoordinates[0] = it }
                 .pointerInput(shown.id, onLongPress != null) {
                     detectTapGestures(
@@ -1240,16 +1212,7 @@ private fun PlayerArtwork(
                     )
                 },
         ) {
-            val cover = motion?.cover
-            var motionPainted by remember(cover) { mutableStateOf(false) }
-            if (cover == null || !motionPainted) {
-                TrackArtwork(shown, Modifier.fillMaxSize(), corner = 0.dp, decodeEdge = LARGE_COVER_EDGE)
-            }
-            if (cover != null) {
-                MotionVideo(cover, playing = motion.playing, modifier = Modifier.fillMaxSize()) { painted ->
-                    motionPainted = painted
-                }
-            }
+            TrackArtwork(shown, Modifier.fillMaxSize(), corner = 0.dp, decodeEdge = LARGE_COVER_EDGE)
         }
     }
     }
@@ -1430,7 +1393,7 @@ internal fun SeekBar(
     val currentDuration by rememberUpdatedState(duration)
     val shownMs = shownSecond * 1_000L
     val haptics = rememberHaptics()
-    val elastic = playerFx(com.olbyine.music.data.PlayerFx.ELASTIC_SEEK)
+    val elastic = false
     var stretch by remember { mutableFloatStateOf(0f) }
     var stretchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val scope = rememberCoroutineScope()
@@ -1891,9 +1854,6 @@ private fun UtilityRow(
     onQueue: () -> Unit,
     onListening: (Boolean) -> Unit,
     onOpenExternalApp: () -> Unit,
-    transition: com.olbyine.music.data.TransitionMode,
-    transitionBlocked: Boolean,
-    onTransition: (com.olbyine.music.data.TransitionMode) -> Unit,
     menu: @Composable () -> Unit,
     showSource: Boolean = true,
 ) {
@@ -1906,9 +1866,6 @@ private fun UtilityRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         HeldSlot(playerButton(com.olbyine.music.data.PlayerButtons.MENU)) { menu() }
-        HeldSlot(!listening && playerButton(com.olbyine.music.data.PlayerButtons.TRANSITION)) {
-            TransitionButton(transition, transitionBlocked, onTransition, ink)
-        }
         if (showSource) {
             HeldSlot(true) { SourceSwitch(listening, onListening) }
         }
@@ -1917,61 +1874,6 @@ private fun UtilityRow(
         } else {
             HeldSlot(playerButton(com.olbyine.music.data.PlayerButtons.QUEUE)) {
                 GhostIconButton(Icons.AutoMirrored.Rounded.QueueMusic, if (togetherRoom != null) "一起听待播队列，${togetherRoom.playback?.waitSongCount ?: 0} 首" else "播放队列，$queueSize 首", onQueue, size = 46.dp, iconSize = 24.dp, tint = ink, enabled = togetherRoom != null || queueSize > 0)
-            }
-        }
-    }
-}
-
-@Composable
-private fun TransitionButton(
-    mode: com.olbyine.music.data.TransitionMode,
-    blocked: Boolean,
-    onSelect: (com.olbyine.music.data.TransitionMode) -> Unit,
-    ink: Color,
-) {
-    var open by remember { mutableStateOf(false) }
-    val haptics = rememberHaptics()
-    val active = mode != com.olbyine.music.data.TransitionMode.OFF && !blocked
-    Box {
-        Box(
-            Modifier
-                .size(46.dp)
-                .clip(CircleShape)
-                .background(if (active) MaterialTheme.colorScheme.onBackground.copy(alpha = .14f) else Color.Transparent)
-                .pressable(label = "歌曲过渡") { open = true },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.Rounded.AllInclusive,
-                "歌曲过渡：${mode.label}",
-                Modifier.size(24.dp),
-                tint = if (active) MaterialTheme.colorScheme.onBackground else ink,
-            )
-        }
-        OlbyineDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            com.olbyine.music.data.TransitionMode.entries.forEach { option ->
-                GlassMenuItem(
-                    option.label,
-                    {
-                        open = false
-                        haptics.tick(com.olbyine.music.data.HapticArea.MENUS)
-                        onSelect(option)
-                    },
-                    icon = when (option) {
-                        com.olbyine.music.data.TransitionMode.OFF -> Icons.Rounded.Block
-                        com.olbyine.music.data.TransitionMode.CROSSFADE -> Icons.Rounded.SwapHoriz
-                        com.olbyine.music.data.TransitionMode.AUTOMIX -> Icons.Rounded.AllInclusive
-                    },
-                    selected = option == mode,
-                )
-            }
-            if (blocked) {
-                Text(
-                    "USB 独占驱动开启时不能过渡",
-                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }
@@ -2105,12 +2007,11 @@ private fun FullCoverPlayerBody(
     onQueue: () -> Unit,
     onListening: (Boolean) -> Unit,
     onOpenExternalApp: () -> Unit,
-    onTransition: (com.olbyine.music.data.TransitionMode) -> Unit,
     menu: @Composable () -> Unit,
     onCoverLongPress: ((CoverPreviewSource) -> Unit)? = null,
 ) {
     val showPreview = state.settings.showLyricPreview && !LocalAppLayout.current.splitPlayer
-    val glass = state.settings.playerGlassButtons && LocalStyleSpec.current.style != com.olbyine.music.data.UiStyle.MATERIAL
+    val glass = false
     androidx.compose.runtime.DisposableEffect(shared) {
         // 展开/收起动画里，封面从迷你条的圆角过渡到直角
         shared.fullCornerPx = 0f
@@ -2121,10 +2022,6 @@ private fun FullCoverPlayerBody(
         val sampled by androidx.compose.runtime.produceState<Int?>(cachedCoverBottomColor(track), track.coverPath, track.artworkUrl, track.id) {
             value = runCatching { coverBottomColor(context, track) }.getOrNull()
         }
-        val motion = LocalMotionArtwork.current
-        // 优先用竖版动态封面（完整显示），其次方形动态封面，最后静态封面
-        val video = motion?.tall ?: motion?.cover
-        val tallVideo = motion?.tall != null
         // 深浅色模式都用同一套：封面底边取色压成的深色底（保留封面的色相，不是纯黑），白色文字
         val sampledBase = sampled?.let { Color(fullCoverBaseColor(it)) } ?: Color(0xFF1A1820)
         val base by animateColorAsState(sampledBase, tween(OlbyineTokens.Motion.routeMs + 200), label = "full-cover-base")
@@ -2152,29 +2049,22 @@ private fun FullCoverPlayerBody(
                 )
             }
             // 静态封面：铺满上方约 60%（比例不够时向两侧裁切），底部渐变成从封面底边取色的纯色底
-            // 动态封面：按视频比例铺满屏幕宽度、从屏幕最顶上（状态栏后面）开始，不缩小也不裁两边；
-            // 下缘从标题上方一段开始柔和地渐变到底色（先量出下方标题+控件的实际高度来算）
-            var videoAspect by remember(video) { mutableStateOf<Float?>(null) }
             var controlsPx by remember { androidx.compose.runtime.mutableIntStateOf(0) }
             val controlsHeight = with(LocalDensity.current) { controlsPx.toDp() }
             val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-            val aspect = videoAspect ?: if (tallVideo) .75f else 1f
             // 标题区顶边（按实际量出的高度，单位 dp，不同分辨率、DPI 的屏幕自动适配）
             val controlsTop = if (controlsPx > 0) maxHeight - navBottom - controlsHeight else maxHeight * .55f
             val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             // 静态封面按原比例（正方形）铺满宽度、完整显示不裁切：底边尽量落在标题下方 72dp，
             // 屏幕高时整体往下放（最多放到顶栏下方），上方露出的部分是底色，封面上缘柔和地融进去
-            val coverHeight = if (video != null) (maxWidth / aspect).coerceAtMost(maxHeight) else maxWidth
-            val coverTop = if (video != null) 0.dp else (controlsTop + 72.dp - coverHeight).coerceIn(0.dp, statusTop + 72.dp)
+            val coverHeight = maxWidth
+            val coverTop = (controlsTop + 72.dp - coverHeight).coerceIn(0.dp, statusTop + 72.dp)
             // 下缘渐隐（含渐进模糊）带的高度：按设置里的比例，平滑曲线渐隐，两头都没有起止线
             val coverFade = coverHeight * state.settings.fullCoverBottomFade
             FullBleedArtwork(
-                video = video,
                 bottomFade = coverFade,
                 top = coverTop,
                 topFade = state.settings.fullCoverTopFadeDp.dp,
-                onVideoAspect = { videoAspect = it },
-                videoPlaying = motion?.playing == true,
                 track = track,
                 height = coverHeight,
                 playing = state.playback.isPlaying,
@@ -2258,9 +2148,6 @@ private fun FullCoverPlayerBody(
                         onQueue = onQueue,
                         onListening = onListening,
                         onOpenExternalApp = onOpenExternalApp,
-                        transition = state.settings.transitionMode,
-                        transitionBlocked = state.settings.usbDirectDriver,
-                        onTransition = onTransition,
                         menu = menu,
                         showSource = showsSourceSwitch(state, listening != null),
                     )
@@ -2289,15 +2176,12 @@ private fun fullCoverFadeStart(fadePx: Float?, height: Float): Float =
 /** 铺满宽度的封面：上缘压暗保证顶栏可读，下缘渐隐到透明，播放时画面轻微推近（保留原播放器“呼吸”的感觉）。 */
 @Composable
 private fun FullBleedArtwork(
-    video: String?,
     /** 底部渐隐（和渐进模糊）带的高度；null 时从封面 45% 处开始 */
     bottomFade: Dp? = null,
     /** 封面离屏幕顶端的距离；大于 0 时上缘也渐隐进底色 */
     top: Dp = 0.dp,
     /** 上缘渐隐的高度 */
     topFade: Dp = 44.dp,
-    onVideoAspect: (Float) -> Unit,
-    videoPlaying: Boolean,
     track: Track,
     height: Dp,
     playing: Boolean,
@@ -2363,8 +2247,7 @@ private fun FullBleedArtwork(
                         {
                             // 屏幕上是裁切显示的方形封面：起点用“整张图”所在的方框（frame）加上可见区域（visible），
                             // 预览一开始和屏幕上完全重合，再展开成完整方图；直角、无阴影，与全屏封面一致。
-                            // 屏幕上是动态视频时，静态图和画面对不上，改为原地淡入，避免闪一下。
-                            fun origin(): CoverPreviewOrigin? = if (video != null) null else
+                            fun origin(): CoverPreviewOrigin? =
                                 previewCoordinates[0]?.coverPreviewOrigin(previewView)?.let { o ->
                                     val side = maxOf(o.frame.width, o.frame.height)
                                     val c = o.frame.center
@@ -2392,17 +2275,9 @@ private fun FullBleedArtwork(
             modifier = Modifier.fillMaxSize(),
             label = "full-cover-artwork",
         ) { shown ->
-            // 静态、动态封面都按原比例完整显示，不做推近缩放
+            // 静态封面按原比例完整显示，不做推近缩放
             Box(Modifier.fillMaxSize()) {
-                var motionPainted by remember(video) { mutableStateOf(false) }
-                if (video == null || !motionPainted) {
-                    TrackArtwork(shown, Modifier.fillMaxSize(), corner = 0.dp, decodeEdge = LARGE_COVER_EDGE)
-                }
-                if (video != null) {
-                    MotionVideo(video, playing = videoPlaying, modifier = Modifier.fillMaxSize(), onVideoAspect = onVideoAspect) { painted ->
-                        motionPainted = painted
-                    }
-                }
+                TrackArtwork(shown, Modifier.fillMaxSize(), corner = 0.dp, decodeEdge = LARGE_COVER_EDGE)
                 // 渐进模糊：叠一层模糊后的同一画面，用渐变遮罩只露出下缘标题区那一段，越往下越糊
                 Box(
                     Modifier
@@ -2420,23 +2295,12 @@ private fun FullBleedArtwork(
                             )
                         },
                 ) {
-                    // 模糊的静态封面一直垫着，直到模糊视频自己出画面才撤掉，展开播放页时模糊不会晚出现；
-                    // 用和清晰封面同一尺寸的图，切歌时已经预先解码好，直接命中缓存
-                    var blurVideoPainted by remember(video) { mutableStateOf(false) }
-                    if (video == null || !blurVideoPainted) {
-                        TrackArtwork(
-                            shown,
-                            Modifier.fillMaxSize().blur(FULL_COVER_BLUR, androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle),
-                            corner = 0.dp,
-                            decodeEdge = LARGE_COVER_EDGE,
-                        )
-                    }
-                    if (video != null) {
-                        // 模糊层看不出细节，用低清晰度的一路，省流量和解码
-                        MotionVideo(video, playing = videoPlaying, modifier = Modifier.fillMaxSize(), blurRadius = FULL_COVER_BLUR, lowQuality = true) { painted ->
-                            blurVideoPainted = painted
-                        }
-                    }
+                    TrackArtwork(
+                        shown,
+                        Modifier.fillMaxSize().blur(FULL_COVER_BLUR, androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle),
+                        corner = 0.dp,
+                        decodeEdge = LARGE_COVER_EDGE,
+                    )
                 }
             }
         }

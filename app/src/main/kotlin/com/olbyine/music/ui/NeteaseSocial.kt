@@ -240,14 +240,9 @@ internal fun NeteaseChatScreen(client: NeteaseClient, thread: NeteaseThread, onB
             .clickable(remember { MutableInteractionSource() }, indication = null) {},
     ) {
         val (status, _) = rememberLoad(thread.userId) { client.userStatus(thread.userId) }
-        val material = LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL
         Row(
             Modifier.fillMaxWidth()
-                .background(if (material) colors.surfaceContainer else colors.background.copy(alpha = .96f))
-                .drawBehind {
-                    if (!material) drawRect(colors.onSurface.copy(alpha = .08f), topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - 1f),
-                        size = androidx.compose.ui.geometry.Size(size.width, 1f))
-                }
+                .background(colors.surfaceContainer)
                 .statusBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -296,7 +291,7 @@ internal fun NeteaseChatScreen(client: NeteaseClient, thread: NeteaseThread, onB
         Column(
             Modifier
                 .fillMaxWidth()
-                .background(if (material) colors.surfaceContainer else colors.background.copy(alpha = .96f))
+                .background(colors.surfaceContainer)
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
@@ -451,13 +446,8 @@ private fun ChatRow(message: NeteaseMessage, thread: NeteaseThread, bubbleMax: D
             }
             if (message.text.isNotBlank()) {
                 val (fill, ink) = chatBubbleColors(message.fromMe)
-                val corner = when (LocalStyleSpec.current.style) {
-                    com.olbyine.music.data.UiStyle.IOS -> 19.dp
-                    com.olbyine.music.data.UiStyle.HYPEROS -> 20.dp
-                    com.olbyine.music.data.UiStyle.MATERIAL -> 20.dp
-                    else -> 16.dp
-                }
-                val tail = if (LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL) 4.dp else 6.dp
+                val corner = 20.dp
+                val tail = 4.dp
                 EmojiText(
                     message.text,
                     Modifier
@@ -493,16 +483,7 @@ private fun ChatRow(message: NeteaseMessage, thread: NeteaseThread, bubbleMax: D
 private fun chatBubbleColors(fromMe: Boolean): Pair<Color, Color> {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < .5f
-    return when (LocalStyleSpec.current.style) {
-        com.olbyine.music.data.UiStyle.IOS ->
-            if (fromMe) (if (dark) Color(0xFF3A3A3C) else Color(0xFF1C1C1E)) to Color.White
-            else (if (dark) Color(0xFF262629) else Color(0xFFE9E9EB)) to colors.onSurface
-        com.olbyine.music.data.UiStyle.MATERIAL ->
-            if (fromMe) colors.primaryContainer to colors.onPrimaryContainer else colors.surfaceContainerHigh to colors.onSurface
-        else ->
-            if (fromMe) colors.primary to colors.onPrimary
-            else (if (dark) Color.White.copy(alpha = .10f) else Color.White) to colors.onSurface
-    }
+    return if (fromMe) colors.primaryContainer to colors.onPrimaryContainer else colors.surfaceContainerHigh to colors.onSurface
 }
 
 @Composable

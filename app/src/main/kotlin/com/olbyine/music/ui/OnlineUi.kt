@@ -426,22 +426,12 @@ private fun NeteaseMine(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    val profileStyle = LocalStyleSpec.current.style
-                    val signOutIconSize = when (profileStyle) {
-                        com.olbyine.music.data.UiStyle.IOS -> 24.dp
-                        com.olbyine.music.data.UiStyle.HYPEROS -> 22.2.dp
-                        com.olbyine.music.data.UiStyle.COLOROS -> 20.dp
-                        com.olbyine.music.data.UiStyle.MATERIAL -> 18.dp
-                    }
-                    val signOutIconOffset = if (profileStyle == com.olbyine.music.data.UiStyle.IOS) 2.7.dp else 0.dp
                     GhostIconButton(Icons.Rounded.Refresh, "刷新", onRefresh, size = 40.dp, iconSize = 20.dp)
                     Box(
                         Modifier.size(40.dp).offset(x = (-4).dp).clip(CircleShape).pressable(label = "退出登录", onClick = onSignOut),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Box(Modifier.offset(y = signOutIconOffset)) {
-                            IconSwap(Icons.AutoMirrored.Rounded.Logout, "退出登录", signOutIconSize, MaterialTheme.colorScheme.onSurface)
-                        }
+                        IconSwap(Icons.AutoMirrored.Rounded.Logout, "退出登录", 18.dp, MaterialTheme.colorScheme.onSurface)
                     }
                 }
                 Spacer(Modifier.height(10.dp))

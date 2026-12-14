@@ -31,10 +31,6 @@ class MainActivity : ComponentActivity() {
                 themeMode = state.settings.themeMode,
                 artworkColors = state.artworkColors.takeIf { state.currentTrack != null },
                 useWallpaper = !state.settings.dynamicAccentEnabled,
-                style = state.settings.uiStyle,
-                animeTheme = state.settings.animeTheme,
-                themeAccent = if (state.settings.themeDesignId.isNotBlank()) state.settings.themeAccent else 0L,
-                expressive = state.settings.expressiveBeta,
             ) {
                 OlbyineApp(state = state, lyrics = lyrics, viewModel = viewModel)
             }

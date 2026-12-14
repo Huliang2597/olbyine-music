@@ -91,51 +91,15 @@ internal val LocalQueuePanel = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 @Composable
 private fun queueGlass(): GlassStyle {
-    val spec = LocalStyleSpec.current
     val colors = MaterialTheme.colorScheme
-    val dark = colors.background.luminance() < .5f
-    return when (spec.style) {
-        UiStyle.IOS -> GlassStyle(
-            cornerRadius = 34.dp,
-            blur = 30.dp,
-            tint = if (dark) Color.Black.copy(alpha = .30f) else Color.White.copy(alpha = .40f),
-            saturation = 1.9f,
-            lens = true,
-            refractionHeight = 22.dp,
-            refractionAmount = 30.dp,
-            dispersion = true,
-            highlight = Color.White.copy(alpha = if (dark) .62f else .9f),
-            highlightWidth = 1.dp,
-            shadow = 24.dp,
-            fallback = colors.surfaceContainerHigh,
-        )
-        UiStyle.HYPEROS -> GlassStyle(
-            cornerRadius = 32.dp,
-            blur = 40.dp,
-            tint = if (dark) Color(0xFF1C1C1E).copy(alpha = .55f) else Color.White.copy(alpha = .55f),
-            saturation = 1.6f,
-            highlight = Color.White.copy(alpha = if (dark) .16f else .6f),
-            highlightWidth = 1.dp,
-            shadow = 20.dp,
-            fallback = colors.surfaceContainerHigh,
-        )
-        UiStyle.COLOROS -> GlassStyle(
-            cornerRadius = 26.dp,
-            blur = 32.dp,
-            tint = colors.surfaceContainer.copy(alpha = .72f),
-            saturation = 1.5f,
-            shadow = 16.dp,
-            fallback = colors.surfaceContainer,
-        )
-        UiStyle.MATERIAL -> GlassStyle(
-            cornerRadius = 28.dp,
-            blur = 0.dp,
-            tint = colors.surfaceContainerLow,
-            saturation = 1f,
-            shadow = 8.dp,
-            fallback = colors.surfaceContainerLow,
-        )
-    }
+    return GlassStyle(
+        cornerRadius = 28.dp,
+        blur = 0.dp,
+        tint = colors.surfaceContainerLow,
+        saturation = 1f,
+        shadow = 8.dp,
+        fallback = colors.surfaceContainerLow,
+    )
 }
 
 @Composable
@@ -334,7 +298,7 @@ internal fun QueuePanel(
                         liveOrder = null
                     }
                 }
-                val shredderOn = playerFx(com.olbyine.music.data.PlayerFx.SHREDDER)
+                val shredderOn = false
                 val shredder = rememberShredderState()
                 val navPx = androidx.compose.foundation.layout.WindowInsets.navigationBars.getBottom(density)
                 val navDp = with(density) { navPx.toDp() }

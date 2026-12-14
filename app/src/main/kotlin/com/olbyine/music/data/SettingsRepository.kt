@@ -58,17 +58,7 @@ class SettingsRepository(context: Context) {
 
     fun setUsbBitPerfectEnabled(value: Boolean) = update { it.copy(usbBitPerfectEnabled = value) }
 
-    fun setLiquidGlassEnabled(value: Boolean) = update { it.copy(liquidGlassEnabled = value) }
-
     fun setDynamicAccentEnabled(value: Boolean) = update { it.copy(dynamicAccentEnabled = value) }
-
-    fun setPlayerGlassButtons(value: Boolean) = update { it.copy(playerGlassButtons = value) }
-
-    fun setGlassPopups(value: Boolean) = update { it.copy(glassPopups = value) }
-
-    fun setGlassTuning(highlight: Float, blur: Float, opacity: Float, refraction: Float, gyro: Boolean) = update {
-        it.copy(glassHighlight = highlight, glassBlur = blur, glassOpacity = opacity, glassRefraction = refraction, glassGyro = gyro)
-    }
 
     fun setCustomBackground(path: String?) = update { it.copy(customBackgroundPath = path) }
 
@@ -77,17 +67,6 @@ class SettingsRepository(context: Context) {
     fun setCustomBackgroundDim(value: Float) = update { it.copy(customBackgroundDim = value.coerceIn(0f, .8f)) }
 
     fun setCustomBackgroundOnPlayer(value: Boolean) = update { it.copy(customBackgroundOnPlayer = value) }
-    fun setAnimeTheme(value: String) = update { it.copy(animeTheme = value) }
-    fun setExpressiveBeta(value: Boolean) = update { it.copy(expressiveBeta = value) }
-    fun setPlayerDesign(id: String) = update { it.copy(playerDesignId = id) }
-    fun setThemeDesign(id: String, accent: Long) = update { it.copy(themeDesignId = id, themeAccent = accent) }
-
-    fun setMotionCover(value: Boolean) = update { it.copy(motionCover = value) }
-
-    fun setMotionBackground(value: Boolean) = update { it.copy(motionBackground = value) }
-
-    fun setBeatPulse(value: Boolean) = update { it.copy(beatPulse = value) }
-
     fun setLyricBlur(value: Boolean) = update { it.copy(lyricBlur = value) }
     fun setLyricPlayedOpacity(value: Float) = update { it.copy(lyricPlayedOpacity = value.coerceIn(.2f, 1.2f)) }
     fun setLyricWordByWord(value: Boolean) = update { it.copy(lyricWordByWord = value) }
@@ -99,17 +78,10 @@ class SettingsRepository(context: Context) {
     fun setLyricSubScale(value: Float) = update { it.copy(lyricSubScale = value.coerceIn(.3f, 1f)) }
 
     fun setFloatingLyrics(value: Boolean) = update { it.copy(floatingLyrics = value) }
-    fun setLockScreenPlayer(value: Boolean) = update { it.copy(lockScreenPlayer = value) }
-    fun setAodPlayer(value: Boolean) = update { it.copy(aodPlayer = value) }
-    fun setAodOverSystem(value: Boolean) = update { it.copy(aodOverSystem = value) }
-
     fun setFloatingLyricsMode(value: String) = update { it.copy(floatingLyricsMode = if (value == "scroll") "scroll" else "karaoke") }
 
     fun setFloatingLyricsLocked(value: Boolean) = update { it.copy(floatingLyricsLocked = value) }
     fun setFloatingLyricsColor(value: Int) = update { it.copy(floatingLyricsColor = value) }
-    fun setWidgetStyle(value: Int) = update { it.copy(widgetStyle = value) }
-    fun setWidgetFps(value: Float) = update { it.copy(widgetFps = value.coerceIn(2f, 240f)) }
-
     fun setLyricDoubleTapSeek(value: Boolean) = update { it.copy(lyricDoubleTapSeek = value) }
     fun setLyricMvStyle(value: String) = update { it.copy(lyricMvStyle = value) }
 
@@ -117,8 +89,6 @@ class SettingsRepository(context: Context) {
 
 
     fun setBackgroundStyle(value: String) = update { it.copy(backgroundStyle = when (value) { "amll", "off" -> value; else -> "ios" }) }
-
-    fun setUiStyle(value: UiStyle) = update { it.copy(uiStyle = value) }
 
     fun setLayoutMode(value: String) = update { it.copy(layoutMode = value.takeIf { v -> v in LAYOUT_MODES } ?: "auto") }
 
@@ -132,17 +102,11 @@ class SettingsRepository(context: Context) {
     fun setHapticArea(area: Int, enabled: Boolean) = update {
         it.copy(hapticAreas = if (enabled) it.hapticAreas or area else it.hapticAreas and area.inv())
     }
-    fun setArtworkBackdrop(value: Boolean) = update { it.copy(artworkBackdrop = value) }
-    fun setPlayerFx(bit: Int, enabled: Boolean) = update {
-        it.copy(playerFx = if (enabled) it.playerFx or bit else it.playerFx and bit.inv())
-    }
     fun setPlayerButton(bit: Int, enabled: Boolean) = update {
         it.copy(playerButtons = if (enabled) it.playerButtons or bit else it.playerButtons and bit.inv())
     }
     fun setNotificationLyrics(value: Boolean) = update { it.copy(notificationLyrics = value) }
     fun setBluetoothLyrics(value: Boolean) = update { it.copy(bluetoothLyrics = value) }
-    fun setTransitionMode(value: TransitionMode) = update { it.copy(transitionMode = value) }
-    fun setCrossfadeSeconds(value: Float) = update { it.copy(crossfadeSeconds = value.coerceIn(1f, 12f)) }
     fun setFloatOutput(value: Boolean) = update { it.copy(floatOutput = value) }
     fun setEqEnabled(value: Boolean) = update { it.copy(eqEnabled = value) }
     fun setEqPreset(name: String) = update { current ->
@@ -186,8 +150,6 @@ class SettingsRepository(context: Context) {
 
     fun setMultiAppPlayback(value: Boolean) = update { it.copy(multiAppPlayback = value) }
     fun setResumeAfterOtherApp(value: Boolean) = update { it.copy(resumeAfterOtherApp = value) }
-    fun setLockScreenStyle(value: String) = update { it.copy(lockScreenStyle = value) }
-
     fun setStartPage(value: String) = update { it.copy(startPage = value) }
 
     fun setStartLibrarySection(value: String) = update { it.copy(startLibrarySection = value) }
@@ -215,27 +177,11 @@ class SettingsRepository(context: Context) {
             .putInt(KEY_LYRIC_WEIGHT, next.lyricFontWeight)
             .putString(KEY_LYRIC_FONT_PATH, next.lyricFontPath)
             .putBoolean(KEY_USB_BIT_PERFECT, next.usbBitPerfectEnabled)
-            .putBoolean(KEY_LIQUID_GLASS, next.liquidGlassEnabled)
             .putBoolean(KEY_DYNAMIC_ACCENT, next.dynamicAccentEnabled)
-            .putBoolean(KEY_PLAYER_GLASS_BUTTONS, next.playerGlassButtons)
-            .putBoolean(KEY_GLASS_POPUPS, next.glassPopups)
-            .putFloat("glass_highlight", next.glassHighlight)
-            .putFloat("glass_blur", next.glassBlur)
-            .putFloat("glass_opacity", next.glassOpacity)
-            .putFloat("glass_refraction", next.glassRefraction)
-            .putBoolean("glass_gyro", next.glassGyro)
             .putString(KEY_CUSTOM_BG, next.customBackgroundPath)
             .putFloat(KEY_CUSTOM_BG_BLUR, next.customBackgroundBlur)
             .putFloat(KEY_CUSTOM_BG_DIM, next.customBackgroundDim)
             .putBoolean(KEY_CUSTOM_BG_PLAYER, next.customBackgroundOnPlayer)
-            .putString(KEY_ANIME_THEME, next.animeTheme)
-            .putBoolean(KEY_EXPRESSIVE_BETA, next.expressiveBeta)
-            .putString(KEY_PLAYER_DESIGN, next.playerDesignId)
-            .putString(KEY_THEME_DESIGN, next.themeDesignId)
-            .putLong(KEY_THEME_ACCENT, next.themeAccent)
-            .putBoolean(KEY_MOTION_COVER, next.motionCover)
-            .putBoolean(KEY_MOTION_BACKGROUND, next.motionBackground)
-            .putBoolean(KEY_BEAT_PULSE, next.beatPulse)
             .putBoolean(KEY_LYRIC_BLUR, next.lyricBlur)
             .putFloat("lyric_played_opacity", next.lyricPlayedOpacity)
             .putBoolean("lyric_word_by_word", next.lyricWordByWord)
@@ -243,19 +189,13 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_LYRIC_ROMANIZATION, next.lyricRomanization)
             .putFloat(KEY_LYRIC_SUB_SCALE, next.lyricSubScale)
             .putBoolean(KEY_FLOATING_LYRICS, next.floatingLyrics)
-            .putBoolean(KEY_LOCK_SCREEN_PLAYER, next.lockScreenPlayer)
-            .putBoolean("aod_player", next.aodPlayer)
-            .putBoolean("aod_over_system", next.aodOverSystem)
             .putString(KEY_FLOATING_LYRICS_MODE, next.floatingLyricsMode)
             .putBoolean(KEY_FLOATING_LYRICS_LOCKED, next.floatingLyricsLocked)
             .putInt(KEY_FLOATING_LYRICS_COLOR, next.floatingLyricsColor)
-            .putInt(KEY_WIDGET_STYLE, next.widgetStyle)
-            .putFloat(KEY_WIDGET_FPS, next.widgetFps)
             .putBoolean(KEY_LYRIC_DOUBLE_TAP_SEEK, next.lyricDoubleTapSeek)
             .putString(KEY_LYRIC_MV_STYLE, next.lyricMvStyle)
             .putBoolean(KEY_SOURCE_SWITCH, next.showSourceSwitch)
             .putString(KEY_BACKGROUND_STYLE, next.backgroundStyle)
-            .putString(KEY_UI_STYLE, next.uiStyle.name)
             .putString(KEY_LAYOUT_MODE, next.layoutMode)
             .putString(KEY_ALBUM_STYLE, next.albumStyle)
             .putBoolean(KEY_USB_DIRECT, next.usbDirectDriver)
@@ -263,14 +203,9 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_IMPORT_DUPLICATES, next.importSkipDuplicates)
             .putBoolean(KEY_AUTO_METADATA, next.autoCompleteMetadata)
             .putInt(KEY_HAPTIC_AREAS, next.hapticAreas)
-            .putBoolean(KEY_ARTWORK_BACKDROP, next.artworkBackdrop)
-            .putInt(KEY_PLAYER_FX, next.playerFx)
             .putInt(KEY_PLAYER_BUTTONS, next.playerButtons)
-            .putInt(KEY_PLAYER_FX_REV, PLAYER_FX_REV)
             .putBoolean(KEY_NOTIFICATION_LYRICS, next.notificationLyrics)
             .putBoolean(KEY_BLUETOOTH_LYRICS, next.bluetoothLyrics)
-            .putString(KEY_TRANSITION, next.transitionMode.name)
-            .putFloat(KEY_CROSSFADE, next.crossfadeSeconds)
             .putBoolean(KEY_FLOAT_OUTPUT, next.floatOutput)
             .putBoolean(KEY_EQ_ENABLED, next.eqEnabled)
             .putString(KEY_EQ_PRESET, next.eqPreset)
@@ -297,7 +232,6 @@ class SettingsRepository(context: Context) {
                 .putBoolean(KEY_KEEP_SCREEN_ON, next.keepScreenOn)
                 .putBoolean(KEY_MULTI_APP_PLAYBACK, next.multiAppPlayback)
                 .putBoolean(KEY_RESUME_AFTER_OTHER_APP, next.resumeAfterOtherApp)
-                .putString(KEY_LOCK_SCREEN_STYLE, next.lockScreenStyle)
                 .putString(KEY_START_PAGE, next.startPage)
                 .putString(KEY_START_LIBRARY_SECTION, next.startLibrarySection)
                 .putString(KEY_START_PROVIDER, next.startStreamingProvider)
@@ -321,10 +255,6 @@ class SettingsRepository(context: Context) {
         .getOrElse { fallback }
 
     private fun read(): UserSettings {
-        // 背景随节奏律动改为默认关闭：老版本存下的“开”也一次性关掉，之后用户自己再打开就保持打开
-        if (!preferences.contains(KEY_BEAT_PULSE_RESET)) {
-            preferences.edit().putBoolean(KEY_BEAT_PULSE, false).putBoolean(KEY_BEAT_PULSE_RESET, true).apply()
-        }
         val theme = runCatching {
             ThemeMode.valueOf(s(KEY_THEME, null) ?: ThemeMode.SYSTEM.name)
         }.getOrDefault(ThemeMode.SYSTEM)
@@ -345,27 +275,11 @@ class SettingsRepository(context: Context) {
             lyricFontWeight = i(KEY_LYRIC_WEIGHT, 700).coerceIn(100, 900),
             lyricFontPath = s(KEY_LYRIC_FONT_PATH, null),
             usbBitPerfectEnabled = b(KEY_USB_BIT_PERFECT, true),
-            liquidGlassEnabled = b(KEY_LIQUID_GLASS, false),
             dynamicAccentEnabled = b(KEY_DYNAMIC_ACCENT, true),
-            playerGlassButtons = b(KEY_PLAYER_GLASS_BUTTONS, true),
-            glassPopups = b(KEY_GLASS_POPUPS, true),
-            glassHighlight = f("glass_highlight", 1f),
-            glassBlur = f("glass_blur", 1f),
-            glassOpacity = f("glass_opacity", 1f),
-            glassRefraction = f("glass_refraction", 1f),
-            glassGyro = b("glass_gyro", true),
             customBackgroundPath = s(KEY_CUSTOM_BG, null),
             customBackgroundBlur = f(KEY_CUSTOM_BG_BLUR, 0.35f),
             customBackgroundDim = f(KEY_CUSTOM_BG_DIM, 0.35f),
             customBackgroundOnPlayer = b(KEY_CUSTOM_BG_PLAYER, false),
-            animeTheme = s(KEY_ANIME_THEME, null).orEmpty(),
-            expressiveBeta = b(KEY_EXPRESSIVE_BETA, false),
-            playerDesignId = s(KEY_PLAYER_DESIGN, null).orEmpty(),
-            themeDesignId = s(KEY_THEME_DESIGN, null).orEmpty(),
-            themeAccent = runCatching { preferences.getLong(KEY_THEME_ACCENT, 0L) }.getOrDefault(0L),
-            motionCover = b(KEY_MOTION_COVER, true),
-            motionBackground = b(KEY_MOTION_BACKGROUND, false),
-            beatPulse = b(KEY_BEAT_PULSE, false),
             lyricBlur = b(KEY_LYRIC_BLUR, false),
             lyricPlayedOpacity = f("lyric_played_opacity", .85f),
             lyricWordByWord = b("lyric_word_by_word", true),
@@ -373,35 +287,23 @@ class SettingsRepository(context: Context) {
             lyricRomanization = b(KEY_LYRIC_ROMANIZATION, true),
             lyricSubScale = f(KEY_LYRIC_SUB_SCALE, .5f).coerceIn(.3f, 1f),
             floatingLyrics = b(KEY_FLOATING_LYRICS, false),
-            lockScreenPlayer = b(KEY_LOCK_SCREEN_PLAYER, false),
-            aodPlayer = b("aod_player", false),
-            aodOverSystem = b("aod_over_system", false),
             floatingLyricsMode = s(KEY_FLOATING_LYRICS_MODE, null) ?: "karaoke",
             floatingLyricsLocked = b(KEY_FLOATING_LYRICS_LOCKED, false),
             floatingLyricsColor = i(KEY_FLOATING_LYRICS_COLOR, 0),
-            widgetStyle = i(KEY_WIDGET_STYLE, 0),
-            widgetFps = f(KEY_WIDGET_FPS, 30f).coerceIn(2f, 240f),
             lyricDoubleTapSeek = b(KEY_LYRIC_DOUBLE_TAP_SEEK, true),
             lyricMvStyle = s(KEY_LYRIC_MV_STYLE, null).orEmpty(),
             showSourceSwitch = b(KEY_SOURCE_SWITCH, true),
             backgroundStyle = s(KEY_BACKGROUND_STYLE, null) ?: "ios",
             usbDirectDriver = b(KEY_USB_DIRECT, false),
-            uiStyle = runCatching { UiStyle.valueOf(s(KEY_UI_STYLE, null) ?: UiStyle.IOS.name) }.getOrDefault(UiStyle.IOS),
             layoutMode = s(KEY_LAYOUT_MODE, null)?.takeIf { it in LAYOUT_MODES } ?: "auto",
             albumStyle = s(KEY_ALBUM_STYLE, null)?.takeIf { it in ALBUM_STYLES } ?: "grid",
             importMinDurationSec = i(KEY_IMPORT_MIN, 30),
             importSkipDuplicates = b(KEY_IMPORT_DUPLICATES, true),
             autoCompleteMetadata = b(KEY_AUTO_METADATA, true),
             hapticAreas = i(KEY_HAPTIC_AREAS, HapticArea.DEFAULT),
-            artworkBackdrop = b(KEY_ARTWORK_BACKDROP, true),
-            playerFx = i(KEY_PLAYER_FX, PlayerFx.DEFAULT).let { saved ->
-                if (i(KEY_PLAYER_FX_REV, 1) < 2) saved or PlayerFx.GRADUAL_BLUR or PlayerFx.SHREDDER or PlayerFx.GLASS_ICONS or PlayerFx.BOUNCE_CARDS else saved
-            },
             playerButtons = i(KEY_PLAYER_BUTTONS, PlayerButtons.DEFAULT),
             notificationLyrics = b(KEY_NOTIFICATION_LYRICS, false),
             bluetoothLyrics = b(KEY_BLUETOOTH_LYRICS, false),
-            transitionMode = runCatching { TransitionMode.valueOf(s(KEY_TRANSITION, null) ?: "OFF") }.getOrDefault(TransitionMode.OFF),
-            crossfadeSeconds = f(KEY_CROSSFADE, 6f),
             floatOutput = b(KEY_FLOAT_OUTPUT, false),
             eqEnabled = b(KEY_EQ_ENABLED, false),
             eqPreset = s(KEY_EQ_PRESET, null) ?: "flat",
@@ -429,7 +331,6 @@ class SettingsRepository(context: Context) {
             keepScreenOn = b(KEY_KEEP_SCREEN_ON, false),
             multiAppPlayback = b(KEY_MULTI_APP_PLAYBACK, false),
             resumeAfterOtherApp = b(KEY_RESUME_AFTER_OTHER_APP, true),
-            lockScreenStyle = runCatching { preferences.getString(KEY_LOCK_SCREEN_STYLE, null) }.getOrNull() ?: "classic",
             startPage = s(KEY_START_PAGE, null) ?: "library",
             startLibrarySection = s(KEY_START_LIBRARY_SECTION, null) ?: "ALL",
             startStreamingProvider = s(KEY_START_PROVIDER, null) ?: "netease",
@@ -441,15 +342,9 @@ class SettingsRepository(context: Context) {
         const val KEY_IMPORT_DUPLICATES = "import_skip_duplicates"
         const val KEY_AUTO_METADATA = "auto_complete_metadata"
         const val KEY_HAPTIC_AREAS = "haptic_areas"
-        const val KEY_ARTWORK_BACKDROP = "artwork_backdrop"
-        const val KEY_PLAYER_FX = "player_fx"
         const val KEY_PLAYER_BUTTONS = "player_buttons"
-        const val KEY_PLAYER_FX_REV = "player_fx_rev"
-        const val PLAYER_FX_REV = 2
         const val KEY_NOTIFICATION_LYRICS = "notification_lyrics"
         const val KEY_BLUETOOTH_LYRICS = "bluetooth_lyrics"
-        const val KEY_TRANSITION = "transition_mode"
-        const val KEY_CROSSFADE = "crossfade_seconds"
         const val KEY_FLOAT_OUTPUT = "float_output"
         const val KEY_EQ_ENABLED = "eq_enabled"
         const val KEY_EQ_PRESET = "eq_preset"
@@ -478,7 +373,6 @@ class SettingsRepository(context: Context) {
     const val KEY_KEEP_SCREEN_ON = "player_keep_screen_on"
     const val KEY_MULTI_APP_PLAYBACK = "multi_app_playback"
     const val KEY_RESUME_AFTER_OTHER_APP = "resume_after_other_app"
-    const val KEY_LOCK_SCREEN_STYLE = "lock_screen_style"
     const val KEY_START_PAGE = "start_page"
     const val KEY_START_LIBRARY_SECTION = "start_library_section"
     const val KEY_START_PROVIDER = "start_streaming_provider"
@@ -498,41 +392,25 @@ class SettingsRepository(context: Context) {
         const val KEY_LYRIC_WEIGHT = "lyric_weight"
         const val KEY_LYRIC_FONT_PATH = "lyric_font_path"
         const val KEY_USB_BIT_PERFECT = "usb_bit_perfect_enabled"
-        const val KEY_LIQUID_GLASS = "liquid_glass_enabled"
         const val KEY_DYNAMIC_ACCENT = "dynamic_accent_enabled"
-        const val KEY_PLAYER_GLASS_BUTTONS = "player_glass_buttons_v2"
-        const val KEY_GLASS_POPUPS = "glass_popups"
         const val KEY_CUSTOM_BG = "custom_background"
         const val KEY_CUSTOM_BG_BLUR = "custom_background_blur"
         const val KEY_CUSTOM_BG_DIM = "custom_background_dim"
         const val KEY_CUSTOM_BG_PLAYER = "custom_background_player"
-        const val KEY_ANIME_THEME = "anime_theme"
-        const val KEY_EXPRESSIVE_BETA = "expressive_beta"
-        const val KEY_PLAYER_DESIGN = "player_design"
-        const val KEY_THEME_DESIGN = "theme_design"
-        const val KEY_THEME_ACCENT = "theme_accent"
-        const val KEY_MOTION_COVER = "motion_cover"
-        const val KEY_MOTION_BACKGROUND = "motion_background"
-        const val KEY_BEAT_PULSE = "beat_pulse"
-        const val KEY_BEAT_PULSE_RESET = "beat_pulse_reset_v1"
         const val KEY_LYRIC_BLUR = "lyric_blur"
         const val KEY_LYRIC_TRANSLATION = "lyric_translation"
         const val KEY_LYRIC_ROMANIZATION = "lyric_romanization"
         const val KEY_LYRIC_SUB_SCALE = "lyric_sub_scale"
         const val KEY_FLOATING_LYRICS = "floating_lyrics"
-        const val KEY_LOCK_SCREEN_PLAYER = "lock_screen_player"
         const val KEY_FLOATING_LYRICS_MODE = "floating_lyrics_mode"
         const val KEY_FLOATING_LYRICS_LOCKED = "floating_lyrics_locked"
         const val KEY_FLOATING_LYRICS_COLOR = "floating_lyrics_color"
-        const val KEY_WIDGET_STYLE = "widget_style"
-        const val KEY_WIDGET_FPS = "widget_fps"
         const val KEY_LYRIC_DOUBLE_TAP_SEEK = "lyric_double_tap_seek"
         const val KEY_LYRIC_MV_STYLE = "lyric_mv_style"
         const val KEY_SOURCE_SWITCH = "player_source_switch"
         const val KEY_PLAY_SHUFFLE = "play_shuffle"
         const val KEY_PLAY_REPEAT = "play_repeat"
         const val KEY_BACKGROUND_STYLE = "background_style"
-        const val KEY_UI_STYLE = "ui_style"
         const val KEY_LAYOUT_MODE = "layout_mode"
         const val KEY_ALBUM_STYLE = "album_style"
         val LAYOUT_MODES = setOf("auto", "phone", "tablet")

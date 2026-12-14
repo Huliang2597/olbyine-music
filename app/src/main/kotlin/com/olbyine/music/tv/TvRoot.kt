@@ -323,7 +323,7 @@ private fun TvTopBar(
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.fillMaxWidth().padding(start = TvSafeH, end = TvSafeH, top = TvSafeV + 2.dp)) {
-        Text("Olbyine", color = TvColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterStart))
+        Text("Olbyine Lite", color = TvColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterStart))
         Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (now.active) TvTabButton("正在播放", Icons.Rounded.Equalizer, selected = false, requester = null, iconOnly = false, onFocus = {}, onClick = onOpenPlayer)
             TvTab.entries.filter { it.icon == null }.forEach { item ->

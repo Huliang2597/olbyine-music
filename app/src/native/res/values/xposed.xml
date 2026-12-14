@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string-array name="xposed_scope">
-        <item>com.android.systemui</item>
-        <item>com.oplus.mediacontroller</item>
-        <item>com.olbyine.music</item>
-    </string-array>
-</resources>

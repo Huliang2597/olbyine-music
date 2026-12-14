@@ -146,54 +146,6 @@ internal fun Modifier.pressable(
 internal val LocalGlassSource = staticCompositionLocalOf<BackdropSource?> { null }
 
 @Composable
-internal fun controlGlass(corner: Dp, accent: Color? = null): GlassStyle? {
-    val colors = MaterialTheme.colorScheme
-    val dark = colors.background.luminance() < .5f
-    if (LocalOnGlass.current) return null
-    return when (LocalStyleSpec.current.style) {
-        com.olbyine.music.data.UiStyle.MATERIAL -> null
-        com.olbyine.music.data.UiStyle.IOS -> GlassStyle(
-            cornerRadius = corner,
-            blur = 6.dp,
-            tint = accent?.let { it.copy(alpha = it.alpha * .82f) } ?: if (dark) Color.White.copy(alpha = .10f) else Color.White.copy(alpha = .38f),
-            saturation = 1.5f,
-            contrast = 1.1f,
-            lens = true,
-            refractionHeight = (corner * .55f).coerceAtMost(16.dp),
-            refractionAmount = 14.dp,
-            depthEffect = true,
-            highlight = Color.White.copy(alpha = if (dark) .5f else .85f),
-            highlightWidth = .8.dp,
-            shadow = 6.dp,
-            fallback = accent ?: colors.surfaceContainerHigh,
-        )
-        else -> GlassStyle(
-            cornerRadius = corner,
-            blur = 20.dp,
-            tint = accent?.let { it.copy(alpha = it.alpha * .88f) } ?: colors.surfaceContainerHigh.copy(alpha = if (dark) .55f else .62f),
-            saturation = 1.6f,
-            highlight = Color.White.copy(alpha = if (dark) .14f else .5f),
-            shadow = 4.dp,
-            fallback = accent ?: colors.surfaceContainerHigh,
-        )
-    }
-}
-
-@Composable
-internal fun Modifier.controlSurface(style: GlassStyle, shape: androidx.compose.ui.graphics.Shape): Modifier {
-    val source = LocalGlassSource.current
-    if (source != null) return this.glass(source, style)
-    val dark = MaterialTheme.colorScheme.background.luminance() < .5f
-    val tuned = style.tuned(LocalGlassTuning.current, dark)
-    return this
-        .then(if (tuned.shadow > 0.dp) Modifier.shadow(tuned.shadow, shape, clip = false, ambientColor = Color.Black.copy(alpha = .3f), spotColor = Color.Black.copy(alpha = .3f)) else Modifier)
-        .clip(shape)
-        .background(tuned.tint)
-        .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (dark) .10f else .26f), Color.Transparent)))
-        .lightRim(shape, tuned.highlight.alpha.coerceAtLeast(if (dark) .32f else .6f))
-}
-
-@Composable
 internal fun OlbyineIconButton(
     icon: ImageVector,
     contentDescription: String?,
@@ -205,40 +157,13 @@ internal fun OlbyineIconButton(
     tint: Color = MaterialTheme.colorScheme.onSurface,
     enabled: Boolean = true,
 ) {
-    val uiStyle = LocalStyleSpec.current.style
-    val burst = rememberHeartBurst(icon)
     val alpha by animateFloatAsState(if (enabled) 1f else .38f, tween(OlbyineTokens.Motion.quickMs), label = "icon-enabled")
-    if (uiStyle != com.olbyine.music.data.UiStyle.MATERIAL && container == null) {
-        val haptics = rememberHaptics()
-        val interaction = remember { MutableInteractionSource() }
-        val press = rememberPressProgress(interaction)
-        Box(
-            modifier
-                .size(size)
-                .clip(CircleShape)
-                .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = androidx.compose.ui.semantics.Role.Button) {
-                    haptics.click(com.olbyine.music.data.HapticArea.MENUS)
-                    onClick()
-                }
-                .drawBehind { drawHeartBurst(burst.value, tint) }
-                .graphicsLayer { this.alpha = alpha * (1f - .6f * press.value) },
-            contentAlignment = Alignment.Center,
-        ) {
-            IconSwap(icon, contentDescription, iconSize * 1.12f, tint)
-        }
-        return
-    }
-    val glass = controlGlass(size / 2, accent = container?.let { if (uiStyle == com.olbyine.music.data.UiStyle.IOS) MaterialTheme.colorScheme.onSurface else it })
     Box(
         modifier
             .size(size)
             .pressable(enabled = enabled, label = contentDescription, onClick = onClick)
-            .drawBehind { drawHeartBurst(burst.value, tint) }
-            .then(
-                if (glass != null) Modifier.controlSurface(glass, CircleShape)
-                else Modifier.clip(CircleShape).background(container ?: MaterialTheme.colorScheme.surfaceContainerHigh),
-            )
             .clip(CircleShape)
+            .background(container ?: MaterialTheme.colorScheme.surfaceContainerHigh)
             .graphicsLayer { this.alpha = alpha },
         contentAlignment = Alignment.Center,
     ) {
@@ -256,12 +181,10 @@ internal fun GhostIconButton(
     tint: Color = MaterialTheme.colorScheme.onSurface,
     enabled: Boolean = true,
 ) {
-    val burst = rememberHeartBurst(icon)
     val alpha by animateFloatAsState(if (enabled) 1f else .38f, tween(OlbyineTokens.Motion.quickMs), label = "icon-enabled")
     Box(
         modifier
             .size(size)
-            .drawBehind { drawHeartBurst(burst.value, tint) }
             .clip(CircleShape)
             .pressable(enabled = enabled, label = contentDescription, onClick = onClick)
             .graphicsLayer { this.alpha = alpha },
@@ -274,67 +197,7 @@ internal fun GhostIconButton(
 @Composable
 internal fun IconSwap(icon: ImageVector, contentDescription: String?, iconSize: Dp, tint: Color) {
     val animatedTint by androidx.compose.animation.animateColorAsState(tint, tween(OlbyineTokens.Motion.standardMs), label = "icon-tint")
-    val styled = styledVector(icon)
-    val reduce = LocalReduceMotion.current
-    AnimatedContent(
-        targetState = styled,
-        transitionSpec = {
-            val heart = targetState == Icons.Rounded.Favorite || glyphOf(targetState)?.first == GlyphKey.HEART_ON
-            val enterSpring = if (heart) androidx.compose.animation.core.spring<Float>(dampingRatio = .62f, stiffness = 700f)
-            else appleSpring(response = .18f)
-            (fadeIn(tween(110, easing = OlbyineTokens.Motion.easeOut)) + scaleIn(initialScale = if (heart) .4f else .6f, animationSpec = enterSpring))
-                .togetherWith(fadeOut(tween(70)) + scaleOut(targetScale = .6f, animationSpec = tween(100, easing = OlbyineTokens.Motion.easeOut)))
-                .using(SizeTransform(clip = false))
-        },
-        contentAlignment = Alignment.Center,
-        label = "icon-swap",
-    ) { shown ->
-        val glyph = glyphOf(shown)
-        val changing = transition.currentState == androidx.compose.animation.EnterExitState.PreEnter
-        val strokes = remember(shown) { if (glyph != null) strokePathNames(shown) else emptyList() }
-        val drawOn = strokes.isNotEmpty() && changing && !reduce
-        val drawn = remember { androidx.compose.animation.core.Animatable(if (drawOn) 0f else 1f) }
-        LaunchedEffect(Unit) { if (drawn.value < 1f) drawn.animateTo(1f, tween(220, easing = OlbyineTokens.Motion.easeOut)) }
-        if (drawn.value < 1f) {
-            val progress = drawn.value
-            val config = remember(progress) {
-                object : androidx.compose.ui.graphics.vector.VectorConfig {
-                    @Suppress("UNCHECKED_CAST")
-                    override fun <T> getOrDefault(property: androidx.compose.ui.graphics.vector.VectorProperty<T>, defaultValue: T): T =
-                        if (property == androidx.compose.ui.graphics.vector.VectorProperty.TrimPathEnd) progress as T else defaultValue
-                }
-            }
-            val painter = androidx.compose.ui.graphics.vector.rememberVectorPainter(
-                defaultWidth = shown.defaultWidth,
-                defaultHeight = shown.defaultHeight,
-                viewportWidth = shown.viewportWidth,
-                viewportHeight = shown.viewportHeight,
-                name = shown.name,
-                tintColor = animatedTint,
-                autoMirror = shown.autoMirror,
-            ) { _, _ -> androidx.compose.ui.graphics.vector.RenderVectorGroup(shown.root, strokes.associateWith { config }) }
-            Icon(painter, contentDescription, Modifier.size(iconSize).then(morphBlur()), tint = animatedTint)
-        } else {
-            Icon(shown, contentDescription, Modifier.size(iconSize).then(morphBlur()), tint = animatedTint)
-        }
-    }
-}
-@Composable
-internal fun rememberHeartBurst(icon: ImageVector): State<Float> {
-    val burst = remember { androidx.compose.animation.core.Animatable(1f) }
-    val previous = remember { arrayOf(icon) }
-    val enabled = playerFx(com.olbyine.music.data.PlayerFx.HEART_BURST)
-    LaunchedEffect(icon) {
-        val was = previous[0]
-        previous[0] = icon
-        if (enabled && was == Icons.Rounded.FavoriteBorder &&
-            icon == Icons.Rounded.Favorite
-        ) {
-            burst.snapTo(0f)
-            burst.animateTo(1f, tween(640, easing = androidx.compose.animation.core.LinearEasing))
-        }
-    }
-    return burst.asState()
+    Icon(icon, contentDescription, Modifier.size(iconSize), tint = animatedTint)
 }
 
 internal enum class PillStyle { FILLED, TONAL, OUTLINED }
@@ -356,33 +219,12 @@ private class PillLook(
 
 @Composable
 private fun pillLook(style: PillStyle): PillLook {
-    val ui = LocalStyleSpec.current.style
     val colors = MaterialTheme.colorScheme
-    val dark = colors.background.luminance() < .5f
     val clear = Color.Transparent
-    return when (ui) {
-        com.olbyine.music.data.UiStyle.IOS -> when (style) {
-            PillStyle.FILLED -> PillLook(colors.primary, clear, colors.onPrimary, .5f, .97f, .75f, clear, false, 0.dp, clear, false, FontWeight.SemiBold)
-            PillStyle.TONAL -> PillLook(if (dark) Color(0xFF2C2C2E) else Color.White, if (dark) Color.White.copy(alpha = .10f) else Color.Black.copy(alpha = .07f), colors.onSurface, .5f, .97f, .7f, clear, false,
-                if (dark) 0.dp else 3.dp, Color.Black.copy(alpha = .10f), false, FontWeight.SemiBold)
-            PillStyle.OUTLINED -> PillLook(clear, colors.outline, colors.primary, .5f, .97f, .7f, clear, false, 0.dp, clear, false, FontWeight.SemiBold)
-        }
-        com.olbyine.music.data.UiStyle.COLOROS -> when (style) {
-            PillStyle.FILLED -> PillLook(colors.primary, clear, colors.onPrimary, .5f, .94f, 1f, Color.Black.copy(alpha = .08f), false,
-                if (dark) 0.dp else 10.dp, colors.primary.copy(alpha = .45f), false, FontWeight.Medium)
-            PillStyle.TONAL -> PillLook(colors.primary.copy(alpha = if (dark) .20f else .11f), clear, colors.primary, .5f, .94f, 1f, colors.primary.copy(alpha = .08f), false, 0.dp, clear, false, FontWeight.Medium)
-            PillStyle.OUTLINED -> PillLook(clear, colors.primary.copy(alpha = .55f), colors.primary, .5f, .94f, 1f, colors.primary.copy(alpha = .06f), false, 0.dp, clear, false, FontWeight.Medium)
-        }
-        com.olbyine.music.data.UiStyle.HYPEROS -> when (style) {
-            PillStyle.FILLED -> PillLook(colors.primary, clear, colors.onPrimary, .34f, .97f, 1f, Color.Black.copy(alpha = .12f), false, 0.dp, clear, false, FontWeight.SemiBold)
-            PillStyle.TONAL -> PillLook(colors.surfaceContainerHigh, clear, colors.onSurface, .34f, .97f, 1f, Color.Black.copy(alpha = if (dark) .2f else .06f), false, 0.dp, clear, false, FontWeight.SemiBold)
-            PillStyle.OUTLINED -> PillLook(clear, colors.outline, colors.onSurface, .34f, .97f, 1f, Color.Black.copy(alpha = .05f), false, 0.dp, clear, false, FontWeight.SemiBold)
-        }
-        com.olbyine.music.data.UiStyle.MATERIAL -> when (style) {
-            PillStyle.FILLED -> PillLook(colors.primary, clear, colors.onPrimary, .5f, 1f, 1f, clear, false, 0.dp, clear, true, FontWeight.Medium)
-            PillStyle.TONAL -> PillLook(colors.secondaryContainer, clear, colors.onSecondaryContainer, .5f, 1f, 1f, clear, false, 0.dp, clear, true, FontWeight.Medium)
-            PillStyle.OUTLINED -> PillLook(clear, colors.outline, colors.primary, .5f, 1f, 1f, clear, false, 0.dp, clear, true, FontWeight.Medium)
-        }
+    return when (style) {
+        PillStyle.FILLED -> PillLook(colors.primary, clear, colors.onPrimary, .5f, 1f, 1f, clear, false, 0.dp, clear, true, FontWeight.Medium)
+        PillStyle.TONAL -> PillLook(colors.secondaryContainer, clear, colors.onSecondaryContainer, .5f, 1f, 1f, clear, false, 0.dp, clear, true, FontWeight.Medium)
+        PillStyle.OUTLINED -> PillLook(clear, colors.outline, colors.primary, .5f, 1f, 1f, clear, false, 0.dp, clear, true, FontWeight.Medium)
     }
 }
 
@@ -398,7 +240,7 @@ internal fun PillButton(
     horizontalPadding: Dp = 18.dp,
 ) {
     val look = pillLook(style)
-    val material = LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL
+    val material = true
     val haptics = rememberHaptics()
     val interaction = remember { MutableInteractionSource() }
     val press = rememberPressProgress(interaction)
@@ -632,7 +474,7 @@ internal fun OlbyineSearchField(
     val focused by interaction.collectIsFocusedAsState()
     val rim by animateColorAsState(if (focused) colors.primary.copy(alpha = .55f) else colors.primary.copy(alpha = 0f), tween(OlbyineTokens.Motion.standardMs), label = "search-rim")
     val glyph by animateColorAsState(if (focused) colors.primary else colors.onSurfaceVariant, tween(OlbyineTokens.Motion.standardMs), label = "search-glyph")
-    val shape = if (LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.HYPEROS) RoundedCornerShape(16.dp) else CircleShape
+    val shape = CircleShape
     var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     LaunchedEffect(value, focused) {
         val laggingEcho = value.isNotEmpty() && value.length < field.text.length && field.text.startsWith(value)
@@ -759,22 +601,11 @@ internal fun WindowBlurBehind(radius: Dp, progress: (() -> Float)? = null) {
 internal fun frostedBarStyle(): GlassStyle {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
-    if (LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL) {
-        if (LocalPageBackdrop.current) {
-            return GlassStyle(cornerRadius = 0.dp, blur = 24.dp, tint = colors.background.copy(alpha = if (dark) .66f else .60f),
-                saturation = 1.5f, fallback = colors.surfaceContainer)
-        }
-        return GlassStyle(cornerRadius = 0.dp, blur = 0.dp, tint = colors.surfaceContainer, saturation = 1f, fallback = colors.surfaceContainer)
+    if (LocalPageBackdrop.current) {
+        return GlassStyle(cornerRadius = 0.dp, blur = 24.dp, tint = colors.background.copy(alpha = if (dark) .66f else .60f),
+            saturation = 1.5f, fallback = colors.surfaceContainer)
     }
-    return GlassStyle(
-        cornerRadius = 0.dp,
-        blur = 24.dp,
-        tint = colors.background.copy(alpha = if (dark) .70f else .74f),
-        saturation = 2.1f,
-        fallback = colors.background.copy(alpha = .97f),
-        fadeEdge = BarEdge,
-        tintFalloff = true,
-    )
+    return GlassStyle(cornerRadius = 0.dp, blur = 0.dp, tint = colors.surfaceContainer, saturation = 1f, fallback = colors.surfaceContainer)
 }
 
 internal val LocalPageBackdrop = staticCompositionLocalOf { false }
@@ -824,21 +655,17 @@ internal fun Modifier.pageSurface(): Modifier {
 
 @Composable
 internal fun rememberBarAlpha(ramp: Dp, scrolled: () -> Float): () -> Float {
-    if (LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL) {
-        val under by remember { androidx.compose.runtime.derivedStateOf { scrolled() > 1f } }
-        val fraction = animateFloatAsState(
-            if (under) 1f else 0f,
-            spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow),
-            label = "bar-material",
-        )
-        return remember(fraction) { { fraction.value } }
-    }
-    val rampPx = with(androidx.compose.ui.platform.LocalDensity.current) { ramp.toPx() }.coerceAtLeast(1f)
-    return remember(rampPx) { { scrolled() / rampPx } }
+    val under by remember { androidx.compose.runtime.derivedStateOf { scrolled() > 1f } }
+    val fraction = animateFloatAsState(
+        if (under) 1f else 0f,
+        spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow),
+        label = "bar-material",
+    )
+    return remember(fraction) { { fraction.value } }
 }
 
 internal val BarEdge: Dp
-    @Composable get() = if (LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL) 0.dp else 44.dp
+    @Composable get() = 0.dp
 
 internal class TopClipShape(private val heightPx: Float) : androidx.compose.ui.graphics.Shape {
     override fun createOutline(

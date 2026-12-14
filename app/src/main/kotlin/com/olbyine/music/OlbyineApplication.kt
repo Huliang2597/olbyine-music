@@ -89,8 +89,6 @@ class OlbyineApplication : Application() {
         listenTogether
         musicLibrary.remoteHeaders = webDav::headersFor
         appScope.launch { runCatching { musicLibrary.dropStoredCovers() } }
-        // Root 加过 ColorOS 媒体白名单的：云控覆盖掉了就补回去
-        appScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { com.olbyine.music.playback.ColorOsMediaWhitelist.keepAlive(this@OlbyineApplication) } }
         com.olbyine.music.playback.usb.UsbAudioDriver.init(this)
         DiagnosticLogs.initialize(this)
         appScope.launch {
