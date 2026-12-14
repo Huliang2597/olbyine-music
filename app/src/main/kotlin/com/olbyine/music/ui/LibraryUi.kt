@@ -352,7 +352,6 @@ internal fun LibraryScreen(
     onMatchMetadata: (Track) -> Unit,
     onImportNeteasePlaylist: () -> Unit,
     onAddStreamedPlaylist: (String) -> Unit,
-    onExternalLyrics: () -> Unit,
     albumRequest: String? = null,
     onAlbumRequestHandled: () -> Unit = {},
     composerRequest: String? = null,
@@ -985,7 +984,6 @@ internal fun LibraryScreen(
                                 onImportLyrics = { onImportLyrics(null) },
                                 onCreatePlaylist = { creatingPlaylist = true },
                                 onImportNetease = onImportNeteasePlaylist,
-                                onExternalLyrics = onExternalLyrics,
                             )
                         }
                     }
@@ -1109,7 +1107,6 @@ private fun TitleHeader(
     onImportLyrics: () -> Unit,
     onCreatePlaylist: () -> Unit,
     onImportNetease: () -> Unit,
-    onExternalLyrics: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     var sortExpanded by remember(menu) { mutableStateOf(false) }
@@ -1272,7 +1269,7 @@ private fun TitleHeader(
                     }
                 }
             }
-            AddMenu(onImportAudio, onImportFolder, onImportLyrics, onCreatePlaylist, onImportNetease, onExternalLyrics)
+            AddMenu(onImportAudio, onImportFolder, onImportLyrics, onCreatePlaylist, onImportNetease)
         }
     }
 }
@@ -1379,7 +1376,6 @@ private fun AddMenu(
     onImportLyrics: () -> Unit,
     onCreatePlaylist: () -> Unit,
     onImportNetease: () -> Unit,
-    onExternalLyrics: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
@@ -1402,8 +1398,6 @@ private fun AddMenu(
             MenuDivider()
             GlassMenuItem("新建歌单", { expanded = false; onCreatePlaylist() }, icon = Icons.AutoMirrored.Rounded.PlaylistAdd)
             GlassMenuItem("导入网易云 / Spotify 歌单", { expanded = false; onImportNetease() }, icon = Icons.Rounded.CloudDownload)
-            MenuDivider()
-            GlassMenuItem("监听其他播放器", { expanded = false; onExternalLyrics() }, icon = Icons.Rounded.Headphones)
         }
     }
 }

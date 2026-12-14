@@ -212,7 +212,7 @@ private enum class SettingsPage(val title: String, val subtitle: String, val ico
     AUDIO("音频输出", "输出模式、USB 独占驱动与位完美", Icons.Rounded.Usb),
     EQUALIZER("均衡器", "10 段均衡、预设、声道平衡", Icons.Rounded.Equalizer),
     LIBRARY("曲库与导入", "过滤视频和短音频、去重、自动补全信息", Icons.Rounded.LibraryMusic),
-    ONLINE("在线服务", "网易云账号、Apple Music、WebDAV、监听其他播放器", Icons.Rounded.Cloud),
+    ONLINE("在线服务", "网易云账号、Apple Music、WebDAV", Icons.Rounded.Cloud),
     DOWNLOADS("下载管理", "已下载的歌曲、占用空间与删除", Icons.Rounded.FileDownloadDone),
     BACKUP("备份与恢复", "把配置和登录信息导出，或备份到 WebDAV", Icons.Rounded.Backup),
     HAPTICS("触感反馈", "选择哪些操作带震动", Icons.Rounded.Vibration),
@@ -243,7 +243,6 @@ internal fun SettingsScreen(
     bottomContentPadding: Dp,
     onImportFont: () -> Unit,
     onPickBackground: () -> Unit,
-    onExternalLyrics: () -> Unit,
     onNeteaseLogin: () -> Unit,
 ) {
     // 返回栈：首页 → 大类 → 具体页面 → 再下一级（如创意工坊）
@@ -291,7 +290,7 @@ internal fun SettingsScreen(
                     SettingsPage.AUDIO -> AudioPage(state, viewModel)
                     SettingsPage.EQUALIZER -> EqualizerPage(state, viewModel)
                     SettingsPage.LIBRARY -> LibrarySettingsPage(state, viewModel)
-                    SettingsPage.ONLINE -> OnlineSettingsPage(state, viewModel, onExternalLyrics, onNeteaseLogin)
+                    SettingsPage.ONLINE -> OnlineSettingsPage(state, viewModel, onNeteaseLogin)
                     SettingsPage.HAPTICS -> HapticsPage(state, viewModel)
                     SettingsPage.DOWNLOADS -> DownloadManagerPage(viewModel)
                     SettingsPage.BACKUP -> BackupPage(viewModel)
@@ -625,9 +624,6 @@ private fun PlayerButtonsPage(state: MainUiState, viewModel: MainViewModel) {
             }
             SettingSwitch(icon, title, description, settings.playerButtons and bit != 0) { viewModel.setPlayerButton(bit, it) }
         }
-        GroupDivider()
-        SettingSwitch(Icons.Rounded.Headphones, "本地 / 监听切换", "播放页底部的切换；播放网易云 / SoundCloud 歌曲时会自动隐藏",
-            settings.showSourceSwitch, viewModel::setShowSourceSwitch)
     }
     Note("关掉的按钮只是不绘制，位置仍然占着，所以其他按钮不会挪动；随时回来打开即可。")
 }
@@ -890,7 +886,7 @@ private fun LibrarySettingsPage(state: MainUiState, viewModel: MainViewModel) {
 }
 
 @Composable
-private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onExternalLyrics: () -> Unit, onNeteaseLogin: () -> Unit) {
+private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onNeteaseLogin: () -> Unit) {
     val settings = state.settings
     val netease by viewModel.neteaseState.collectAsState()
     val apple by viewModel.appleMusicSettings.collectAsState()
@@ -1080,9 +1076,6 @@ private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onE
                 openWebDav,
             )
         }
-    }
-    SettingsGroup("其他播放器") {
-        LinkRow(Icons.Rounded.Headphones, "监听模式", "网易云音乐、Spotify、QQ 音乐等播放时，在 Olbyine 里同步显示封面、进度与逐字歌词", onExternalLyrics)
     }
     if (tokenDialog) {
         AppleTokenDialog(

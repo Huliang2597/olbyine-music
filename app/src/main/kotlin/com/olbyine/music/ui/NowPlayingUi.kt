@@ -193,18 +193,10 @@ internal fun PlaybackState.playMode(): PlayMode = when {
 
 internal val LocalPlayerBackdrop = androidx.compose.runtime.staticCompositionLocalOf<BackdropSource?> { null }
 
-internal data class ListeningInfo(
-    val appName: String?,
-    val access: Boolean,
-    val searching: Boolean,
-    val message: String?,
-)
-
 @Composable
 internal fun PlayerPage(
     state: MainUiState,
     lyrics: LyricsDocument,
-    listening: ListeningInfo?,
     onTogglePlay: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
@@ -222,9 +214,6 @@ internal fun PlayerPage(
     onPlayQueueIndex: (Int) -> Unit,
     onOpenLibrary: () -> Unit,
     onRevealInLibrary: () -> Unit = {},
-    onListening: (Boolean) -> Unit,
-    onGrantAccess: () -> Unit,
-    onOpenExternalApp: () -> Unit,
     shared: SharedArtworkState,
     pageActive: Boolean,
     onAddToPlaylist: () -> Unit = {},
@@ -242,71 +231,60 @@ internal fun PlayerPage(
     val onQueue: () -> Unit = { openQueue?.invoke() ?: run { queueVisible = true } }
     val playerMenu: @Composable (Track) -> Unit = { track ->
         PlayerMenu(
-            enabled = listening == null,
+            enabled = true,
             hasLyrics = track.hasLyrics,
             onSearchLyrics = onSearchLyrics,
             onImportLyrics = onImportLyrics,
-            speed = if (listening == null) state.playback.playbackSpeed else null,
+            speed = state.playback.playbackSpeed,
             onSpeed = onSpeed,
-            showLyricTools = listening == null,
+            showLyricTools = true,
             quickActions = { close ->
                 val songId = track.id.removePrefix("ncm:").toLongOrNull()?.takeIf { track.id.startsWith("ncm:") }
                 val scId = track.id.removePrefix("sc:").toLongOrNull()?.takeIf { track.id.startsWith("sc:") }
                 val openComments = LocalNeteaseComments.current
                 val openScComments = LocalScComments.current
                 MenuQuickAction(Icons.Rounded.Lyrics, "歌词") { close(); onLyrics() }
-                if (listening == null) {
-                    MenuQuickAction(Icons.AutoMirrored.Rounded.PlaylistAdd, "加入歌单") { close(); onAddToPlaylist() }
-                    MenuQuickAction(Icons.Rounded.Share, "分享") { close(); onShareSong() }
-                    when {
-                        songId != null && openComments != null ->
-                            MenuQuickAction(Icons.Rounded.ChatBubbleOutline, "评论") { close(); openComments(songId, track.title) }
-                        scId != null && openScComments != null ->
-                            MenuQuickAction(Icons.Rounded.ChatBubbleOutline, "评论") { close(); openScComments(scId, track.title) }
-                        else -> MenuQuickAction(Icons.Rounded.Person, "信息") { close(); onInfo() }
-                    }
-                } else {
-                    MenuQuickAction(Icons.Rounded.Person, "信息") { close(); onInfo() }
+                MenuQuickAction(Icons.AutoMirrored.Rounded.PlaylistAdd, "加入歌单") { close(); onAddToPlaylist() }
+                MenuQuickAction(Icons.Rounded.Share, "分享") { close(); onShareSong() }
+                when {
+                    songId != null && openComments != null ->
+                        MenuQuickAction(Icons.Rounded.ChatBubbleOutline, "评论") { close(); openComments(songId, track.title) }
+                    scId != null && openScComments != null ->
+                        MenuQuickAction(Icons.Rounded.ChatBubbleOutline, "评论") { close(); openScComments(scId, track.title) }
+                    else -> MenuQuickAction(Icons.Rounded.Person, "信息") { close(); onInfo() }
                 }
             },
         ) { close ->
-            if (listening == null) {
-                val together = LocalListenTogether.current
-                if (together != null && com.olbyine.music.data.ListenTogetherProtocol.isNeteaseStream(track.id, track.uri)) {
-                    GlassMenuItem("一起听", { close(); together.showPanel("setup") }, icon = Icons.Rounded.Headphones)
-                }
-                LocalTvLink.current?.let { tvLink ->
-                    val linked by tvLink.state.collectAsStateWithLifecycle()
-                    GlassMenuItem(if (linked.connected != null) "电视投放中" else "投到电视", { close(); tvLink.showPanel(true) },
-                        icon = if (linked.connected != null) Icons.Rounded.CastConnected else Icons.Rounded.Cast, selected = linked.connected != null)
-                }
-                GlassMenuItem("歌手与专辑", { close(); onInfo() }, icon = Icons.Rounded.Person)
-                GlassMenuItem("前往专辑", { close(); onGoToAlbum() }, icon = Icons.Rounded.Album, enabled = !track.id.startsWith("sc:"))
-                                                GlassMenuItem("定时关闭", { close(); onSleepTimer() }, icon = Icons.Rounded.Bedtime)
-                val downloadTrack = LocalDownloadTrack.current
-                if (downloadTrack != null && track.id.startsWith("ncm:")) {
-                    GlassMenuItem("下载", { close(); downloadTrack(track) }, icon = Icons.Rounded.FileDownload)
-                }
-                GlassMenuItem("匹配封面与信息", { close(); onMatchMetadata() }, icon = Icons.Rounded.Image)
-                if (!track.isOnline) {
-                    GlassMenuItem("从音乐库移除", { close(); onRemoveFromLibrary() }, icon = Icons.Rounded.DeleteOutline)
-                }
-            } else {
-                GlassMenuItem("打开${listening.appName ?: "播放器"}", { close(); onOpenExternalApp() },
-                    icon = Icons.AutoMirrored.Rounded.OpenInNew)
+            val together = LocalListenTogether.current
+            if (together != null && com.olbyine.music.data.ListenTogetherProtocol.isNeteaseStream(track.id, track.uri)) {
+                GlassMenuItem("一起听", { close(); together.showPanel("setup") }, icon = Icons.Rounded.Headphones)
+            }
+            LocalTvLink.current?.let { tvLink ->
+                val linked by tvLink.state.collectAsStateWithLifecycle()
+                GlassMenuItem(if (linked.connected != null) "电视投放中" else "投到电视", { close(); tvLink.showPanel(true) },
+                    icon = if (linked.connected != null) Icons.Rounded.CastConnected else Icons.Rounded.Cast, selected = linked.connected != null)
+            }
+            GlassMenuItem("歌手与专辑", { close(); onInfo() }, icon = Icons.Rounded.Person)
+            GlassMenuItem("前往专辑", { close(); onGoToAlbum() }, icon = Icons.Rounded.Album, enabled = !track.id.startsWith("sc:"))
+            GlassMenuItem("定时关闭", { close(); onSleepTimer() }, icon = Icons.Rounded.Bedtime)
+            val downloadTrack = LocalDownloadTrack.current
+            if (downloadTrack != null && track.id.startsWith("ncm:")) {
+                GlassMenuItem("下载", { close(); downloadTrack(track) }, icon = Icons.Rounded.FileDownload)
+            }
+            GlassMenuItem("匹配封面与信息", { close(); onMatchMetadata() }, icon = Icons.Rounded.Image)
+            if (!track.isOnline) {
+                GlassMenuItem("从音乐库移除", { close(); onRemoveFromLibrary() }, icon = Icons.Rounded.DeleteOutline)
             }
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { shared.pageCoordinates = it }) {
         val shortLandscape = maxWidth > maxHeight && maxHeight < 500.dp
-        val fullCover = state.settings.fullScreenCover && maxHeight > maxWidth &&
-            (listening == null || listening.access)
+        val fullCover = state.settings.fullScreenCover && maxHeight > maxWidth
         if (fullCover && track != null) {
             FullCoverPlayerBody(
                 state = state,
                 track = track,
                 lyrics = lyrics,
-                listening = listening,
                 shared = shared,
                 pageActive = pageActive,
                 topExtra = topExtra,
@@ -320,54 +298,33 @@ internal fun PlayerPage(
                 onModeButton = openModeMenu,
                 onRevealInLibrary = onRevealInLibrary,
                 onQueue = onQueue,
-                onListening = onListening,
-                onOpenExternalApp = onOpenExternalApp,
                 menu = { playerMenu(track) },
                 onCoverLongPress = onCoverLongPress,
             )
         } else Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             if (shortLandscape) Spacer(Modifier.height(6.dp)) else PlayerTopBar(
-                eyebrow = when {
-                    listening != null -> "正在监听" + (listening.appName?.let { " · $it" } ?: "")
-                    track != null -> "正在播放"
-                    else -> "播放器"
-                },
-                title = track?.album?.takeIf(String::isNotBlank) ?: if (track != null && listening == null) "本地音乐" else "",
+                eyebrow = if (track != null) "正在播放" else "播放器",
+                title = track?.album?.takeIf(String::isNotBlank) ?: if (track != null) "本地音乐" else "",
             )
             ListenTogetherPlayerStrip()
             if (topExtra != null) {
                 Box(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp), contentAlignment = Alignment.Center) { topExtra() }
             }
             when {
-                listening != null && !listening.access -> {
-                    AccessCard(onGrantAccess, Modifier.weight(1f))
-                    SourceRow(listening = true, onListening = onListening)
-                }
                 track == null -> {
-                    if (listening != null) {
-                        EmptyState(
-                            icon = Icons.Rounded.Headphones,
-                            title = "没有检测到正在播放的应用",
-                            message = "在网易云音乐、Spotify、QQ 音乐等应用里开始播放，这里会同步显示封面、进度和逐字歌词",
-                            modifier = Modifier.weight(1f),
-                        )
-                    } else {
-                        EmptyState(
-                            icon = Icons.Rounded.MusicNote,
-                            title = "还没有在播放的歌曲",
-                            message = "去音乐库挑一首，或切到“监听”看其他播放器的歌词",
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            PillButton("前往音乐库", onOpenLibrary, icon = Icons.Rounded.LibraryMusic)
-                        }
+                    EmptyState(
+                        icon = Icons.Rounded.MusicNote,
+                        title = "还没有在播放的歌曲",
+                        message = "去音乐库挑一首歌开始播放",
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        PillButton("前往音乐库", onOpenLibrary, icon = Icons.Rounded.LibraryMusic)
                     }
-                    if (showsSourceSwitch(state, listening != null)) SourceRow(listening = listening != null, onListening = onListening)
                 }
                 else -> PlayerBody(
                     state = state,
                     track = track,
                     lyrics = lyrics,
-                    listening = listening,
                     modifier = Modifier.weight(1f),
                     shared = shared,
                     pageActive = pageActive,
@@ -382,8 +339,6 @@ internal fun PlayerPage(
                     onOpenLibrary = onOpenLibrary,
                     onRevealInLibrary = onRevealInLibrary,
                     onQueue = onQueue,
-                    onListening = onListening,
-                    onOpenExternalApp = onOpenExternalApp,
                     menu = { playerMenu(track) },
                     onCoverLongPress = onCoverLongPress,
                 )
@@ -406,7 +361,6 @@ private fun PlayerBody(
     state: MainUiState,
     track: Track,
     lyrics: LyricsDocument,
-    listening: ListeningInfo?,
     modifier: Modifier,
     shared: SharedArtworkState,
     pageActive: Boolean,
@@ -421,8 +375,6 @@ private fun PlayerBody(
     onOpenLibrary: () -> Unit,
     onRevealInLibrary: () -> Unit,
     onQueue: () -> Unit,
-    onListening: (Boolean) -> Unit,
-    onOpenExternalApp: () -> Unit,
     menu: @Composable () -> Unit,
     onCoverLongPress: ((CoverPreviewSource) -> Unit)? = null,
 ) {
@@ -432,8 +384,8 @@ private fun PlayerBody(
     BoxWithConstraints(modifier.fillMaxWidth()) {
         if (!LocalAppLayout.current.splitPlayer && maxWidth > maxHeight && maxHeight < 460.dp) {
             LandscapePlayerBody(
-                state, track, listening, maxHeight, shared, glass, onTogglePlay, onPrevious, onNext, onSeek, onLyrics,
-                onFavorite, onComposer, onModeButton, onOpenLibrary, onRevealInLibrary, onQueue, onListening, onOpenExternalApp, menu,
+                state, track, maxHeight, shared, glass, onTogglePlay, onPrevious, onNext, onSeek, onLyrics,
+                onFavorite, onComposer, onModeButton, onOpenLibrary, onRevealInLibrary, onQueue, menu,
                 onCoverLongPress,
             )
             return@BoxWithConstraints
@@ -456,13 +408,13 @@ private fun PlayerBody(
             )
             Spacer(Modifier.weight(1f))
             Spacer(Modifier.height(18.dp))
-            TrackTitleRow(track, if (listening == null) onFavorite else null, if (listening == null) onComposer else null, state.lxFavorites)
+            TrackTitleRow(track, onFavorite, onComposer, state.lxFavorites)
             Spacer(Modifier.height(14.dp))
             SeekBar(
                 playback = state.playback,
                 fallbackDuration = track.durationMs,
                 onSeek = onSeek,
-            ) { PlaybackBadges(state, track, listening) }
+            ) { PlaybackBadges(state, track) }
             Spacer(Modifier.height(6.dp))
             TransportControls(
                 playback = state.playback,
@@ -471,7 +423,7 @@ private fun PlayerBody(
                 onPrevious = onPrevious,
                 onNext = onNext,
                 onModeButton = onModeButton,
-                modeEnabled = listening == null,
+                modeEnabled = true,
                 trailing = {
                         HeldSlot(playerButton(com.olbyine.music.data.PlayerButtons.FOLDER)) {
                             SideGlyph(
@@ -479,7 +431,7 @@ private fun PlayerBody(
                                 "在文件夹中显示",
                                 onRevealInLibrary,
                                 glass,
-                                enabled = listening == null,
+                                enabled = true,
                             )
                         }
                     },
@@ -489,34 +441,20 @@ private fun PlayerBody(
                 enter = fadeIn(tween(180)) + expandVertically(tween(220)),
                 exit = fadeOut(tween(130)) + shrinkVertically(tween(180)),
             ) {
-                if (listening != null && lyrics.lines.isEmpty()) {
-                    Box(Modifier.fillMaxWidth().height(62.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            if (listening.searching) "正在匹配歌词…" else listening.message ?: "暂无歌词",
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = .55f),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                } else {
-                    PlayerLyricPreview(
-                        document = lyrics,
-                        trackId = track.id,
-                        playback = state.playback,
-                        offsetMs = state.settings.lyricOffsetMs,
-                        active = pageActive,
-                        onOpen = onLyrics,
-                        showTranslation = state.settings.lyricTranslation,
-                    )
-                }
+                PlayerLyricPreview(
+                    document = lyrics,
+                    trackId = track.id,
+                    playback = state.playback,
+                    offsetMs = state.settings.lyricOffsetMs,
+                    active = pageActive,
+                    onOpen = onLyrics,
+                    showTranslation = state.settings.lyricTranslation,
+                )
             }
             UtilityRow(
-                listening = listening != null,
                 queueSize = state.queue.size,
                 onQueue = onQueue,
-                onListening = onListening,
-                onOpenExternalApp = onOpenExternalApp,
                 menu = menu,
-                showSource = showsSourceSwitch(state, listening != null),
             )
             Spacer(Modifier.height(4.dp))
         }
@@ -525,32 +463,28 @@ private fun PlayerBody(
 }
 
 @Composable
-private fun PlaybackBadges(state: MainUiState, track: Track, listening: ListeningInfo?) {
+private fun PlaybackBadges(state: MainUiState, track: Track) {
     val shine = Modifier
-    if (listening != null) {
-        Badge(listening.appName ?: "外部播放器", color = MaterialTheme.colorScheme.primary, filled = true)
-    } else {
-        QualityBadge(track, shine)
-        val driver by com.olbyine.music.playback.usb.UsbAudioDriver.state.collectAsState()
-        if (driver.status == com.olbyine.music.playback.usb.UsbDriverStatus.STREAMING) {
+    QualityBadge(track, shine)
+    val driver by com.olbyine.music.playback.usb.UsbAudioDriver.state.collectAsState()
+    if (driver.status == com.olbyine.music.playback.usb.UsbDriverStatus.STREAMING) {
+        Spacer(Modifier.width(6.dp))
+        Badge(
+            if (driver.bitPerfect) "USB 直连 · BIT-PERFECT" else "USB 直连",
+            shine,
+            color = MaterialTheme.colorScheme.primary,
+            filled = true,
+        )
+    } else when (state.usbBitPerfectState.status) {
+        UsbBitPerfectStatus.ACTIVE -> {
             Spacer(Modifier.width(6.dp))
-            Badge(
-                if (driver.bitPerfect) "USB 直连 · BIT-PERFECT" else "USB 直连",
-                shine,
-                color = MaterialTheme.colorScheme.primary,
-                filled = true,
-            )
-        } else when (state.usbBitPerfectState.status) {
-            UsbBitPerfectStatus.ACTIVE -> {
-                Spacer(Modifier.width(6.dp))
-                Badge("BIT-PERFECT", shine, color = MaterialTheme.colorScheme.primary, filled = true)
-            }
-            UsbBitPerfectStatus.NATIVE_RATE -> {
-                Spacer(Modifier.width(6.dp))
-                Badge("USB 原采样率", shine, color = MaterialTheme.colorScheme.primary, filled = true)
-            }
-            else -> Unit
+            Badge("BIT-PERFECT", shine, color = MaterialTheme.colorScheme.primary, filled = true)
         }
+        UsbBitPerfectStatus.NATIVE_RATE -> {
+            Spacer(Modifier.width(6.dp))
+            Badge("USB 原采样率", shine, color = MaterialTheme.colorScheme.primary, filled = true)
+        }
+        else -> Unit
     }
 }
 
@@ -558,7 +492,6 @@ private fun PlaybackBadges(state: MainUiState, track: Track, listening: Listenin
 private fun LandscapePlayerBody(
     state: MainUiState,
     track: Track,
-    listening: ListeningInfo?,
     height: Dp,
     shared: SharedArtworkState,
     glass: Boolean,
@@ -573,8 +506,6 @@ private fun LandscapePlayerBody(
     onOpenLibrary: () -> Unit,
     onRevealInLibrary: () -> Unit,
     onQueue: () -> Unit,
-    onListening: (Boolean) -> Unit,
-    onOpenExternalApp: () -> Unit,
     menu: @Composable () -> Unit,
     onCoverLongPress: ((CoverPreviewSource) -> Unit)? = null,
 ) {
@@ -612,18 +543,15 @@ private fun LandscapePlayerBody(
                 ) {
                     if (roomy) {
                         Overline(
-                            when {
-                                listening != null -> "正在监听" + (listening.appName?.let { " · $it" } ?: "")
-                                else -> track.album.takeIf(String::isNotBlank) ?: "正在播放"
-                            },
+                            track.album.takeIf(String::isNotBlank) ?: "正在播放",
                             color = MaterialTheme.colorScheme.onBackground.copy(alpha = .62f),
                         )
                         Spacer(Modifier.height(4.dp))
                     }
-                    TrackTitleRow(track, if (listening == null) onFavorite else null, if (listening == null) onComposer else null, state.lxFavorites)
+                    TrackTitleRow(track, onFavorite, onComposer, state.lxFavorites)
                     Spacer(Modifier.height(if (roomy) 12.dp else 6.dp))
                     SeekBar(playback = state.playback, fallbackDuration = track.durationMs, onSeek = onSeek) {
-                        PlaybackBadges(state, track, listening)
+                        PlaybackBadges(state, track)
                     }
                     LandscapeTransport(
                         playback = state.playback,
@@ -632,19 +560,15 @@ private fun LandscapePlayerBody(
                         onPrevious = onPrevious,
                         onNext = onNext,
                         onModeButton = onModeButton,
-                        modeEnabled = listening == null,
+                        modeEnabled = true,
                         playSize = if (roomy) 60.dp else 52.dp,
                         onRevealInLibrary = onRevealInLibrary,
-                        folderEnabled = listening == null,
+                        folderEnabled = true,
                     )
                     UtilityRow(
-                        listening = listening != null,
                         queueSize = state.queue.size,
                         onQueue = onQueue,
-                        onListening = onListening,
-                        onOpenExternalApp = onOpenExternalApp,
                         menu = menu,
-                        showSource = showsSourceSwitch(state, listening != null),
                     )
                 }
             }
@@ -925,210 +849,6 @@ internal fun playerGlass(liquid: Boolean, cornerRadius: Dp): GlassStyle = if (li
         shadow = 10.dp,
         fallback = Color.Black.copy(alpha = .5f),
     )
-}
-
-private val SOURCES = listOf(false to "本地", true to "监听")
-
-private fun sourceIcon(listening: Boolean) = if (listening) Icons.Rounded.Headphones else Icons.Rounded.PhoneAndroid
-
-@Composable
-internal fun SourceSwitch(listening: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
-    when (LocalStyleSpec.current.switch) {
-        SwitchKind.LIQUID -> LiquidSourceSwitch(listening, onChange, modifier)
-        SwitchKind.MATERIAL -> MaterialSourceSwitch(listening, onChange, modifier)
-        SwitchKind.COLOROS -> FlatSourceSwitch(listening, onChange, modifier, segment = 68.dp, height = 36.dp, inset = 3.dp)
-        SwitchKind.HYPEROS -> FlatSourceSwitch(listening, onChange, modifier, segment = 74.dp, height = 40.dp, inset = 4.dp)
-    }
-}
-
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-private fun MaterialSourceSwitch(listening: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier) {
-    val colors = MaterialTheme.colorScheme
-    val muted = remember(colors.primary) { mutedAccent(colors.primary) }
-    val ink = colors.onBackground
-    SingleChoiceSegmentedButtonRow(modifier) {
-        SOURCES.forEachIndexed { index, (value, label) ->
-            SegmentedButton(
-                selected = value == listening,
-                onClick = { if (value != listening) onChange(value) },
-                shape = SegmentedButtonDefaults.itemShape(index, SOURCES.size),
-                colors = SegmentedButtonDefaults.colors(
-                    activeContainerColor = muted.first,
-                    activeContentColor = muted.second,
-                    activeBorderColor = ink.copy(alpha = .32f),
-                    inactiveContainerColor = Color.Transparent,
-                    inactiveContentColor = ink.copy(alpha = .72f),
-                    inactiveBorderColor = ink.copy(alpha = .32f),
-                ),
-                label = { Text(label, style = MaterialTheme.typography.labelLarge) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun FlatSourceSwitch(
-    listening: Boolean,
-    onChange: (Boolean) -> Unit,
-    modifier: Modifier,
-    segment: Dp,
-    height: Dp,
-    inset: Dp,
-) {
-    val density = LocalDensity.current
-    val spec: androidx.compose.animation.core.AnimationSpec<Float> =
-        if (LocalReduceMotion.current) androidx.compose.animation.core.snap() else spring(dampingRatio = .8f, stiffness = 520f)
-    val position by animateFloatAsState(if (listening) 1f else 0f, spec, label = "source-flat")
-    val ink = MaterialTheme.colorScheme.onBackground
-    val onThumb = Color(0xFF1C1C1E)
-    Box(
-        modifier
-            .width(segment * 2 + inset * 2)
-            .height(height)
-            .clip(CircleShape)
-            .background(Color.White.copy(alpha = .12f))
-            .padding(inset),
-    ) {
-        Box(
-            Modifier
-                .width(segment)
-                .fillMaxHeight()
-                .graphicsLayer { translationX = position * with(density) { segment.toPx() } }
-                .shadow(2.dp, CircleShape)
-                .background(Color.White.copy(alpha = .94f), CircleShape),
-        )
-        SourceSegments(listening, onChange, segment) { value ->
-            val on = if (value) position else 1f - position
-            androidx.compose.ui.graphics.lerp(ink.copy(alpha = .62f), onThumb, on)
-        }
-    }
-}
-
-@Composable
-private fun SourceSegments(listening: Boolean, onChange: (Boolean) -> Unit, segment: Dp, tint: (Boolean) -> Color) {
-    Row(Modifier.fillMaxHeight()) {
-        SOURCES.forEach { (value, label) ->
-            val selected = value == listening
-            val color = tint(value)
-            Row(
-                Modifier
-                    .width(segment)
-                    .fillMaxHeight()
-                    .clip(CircleShape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        role = Role.RadioButton,
-                        onClickLabel = label,
-                    ) { if (!selected) onChange(value) },
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(sourceIcon(value), null, Modifier.size(15.dp), tint = color)
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = color,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LiquidSourceSwitch(listening: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier) {
-    val source = LocalPlayerBackdrop.current
-    val density = LocalDensity.current
-    val segment = 72.dp
-    val inset = 3.dp
-    val position by animateFloatAsState(
-        if (listening) 1f else 0f,
-        spring(dampingRatio = .74f, stiffness = 420f),
-        label = "source-switch",
-    )
-    val ink = MaterialTheme.colorScheme.onBackground
-    val track = remember {
-        GlassStyle(
-            cornerRadius = 19.dp,
-            blur = 10.dp,
-            tint = Color.White.copy(alpha = .06f),
-            saturation = 1.6f,
-            highlight = Color.White.copy(alpha = .35f),
-            fallback = Color.White.copy(alpha = .12f),
-        )
-    }
-    val lens = remember {
-        GlassStyle(
-            cornerRadius = 16.dp,
-            blur = 2.dp,
-            tint = Color.White.copy(alpha = .16f),
-            saturation = 1.9f,
-            lens = true,
-            refractionHeight = 10.dp,
-            refractionAmount = 12.dp,
-            dispersion = true,
-            highlight = Color.White.copy(alpha = .9f),
-            shadow = 6.dp,
-            fallback = Color.White.copy(alpha = .22f),
-        )
-    }
-    Box(
-        modifier
-            .width(segment * 2 + inset * 2)
-            .height(38.dp)
-            .glass(source, track)
-            .padding(inset),
-    ) {
-        Box(
-            Modifier
-                .width(segment)
-                .fillMaxHeight()
-                .graphicsLayer {
-                    translationX = position * with(density) { segment.toPx() }
-                    val travel = 1f - abs(position - .5f) * 2f
-                    scaleX = 1f + .12f * travel
-                    scaleY = 1f - .06f * travel
-                }
-                .glass(source, lens),
-        )
-        SourceSegments(listening, onChange, segment) { value -> ink.copy(alpha = if (value == listening) 1f else .6f) }
-    }
-}
-
-private fun showsSourceSwitch(state: MainUiState, listening: Boolean): Boolean =
-    listening || (state.settings.showSourceSwitch && state.currentTrack?.isOnline != true)
-
-@Composable
-private fun SourceRow(listening: Boolean, onListening: (Boolean) -> Unit) {
-    Box(Modifier.fillMaxWidth().padding(bottom = 14.dp), contentAlignment = Alignment.Center) {
-        SourceSwitch(listening, onListening)
-    }
-}
-
-@Composable
-private fun AccessCard(onGrant: () -> Unit, modifier: Modifier = Modifier) {
-    val ink = MaterialTheme.colorScheme.onBackground
-    Column(
-        modifier.fillMaxWidth().padding(horizontal = 36.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        StyledIcon(Icons.Rounded.NotificationsActive, null, Modifier.size(52.dp), tint = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.height(16.dp))
-        Text("需要“通知使用权”", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = ink)
-        Spacer(Modifier.height(10.dp))
-        Text(
-            "Android 只允许有通知使用权的应用读取其他播放器的歌名和进度。Olbyine 只用它同步歌词，不读取任何通知内容。\n在系统页面里打开 Olbyine 的开关，返回后自动生效。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = ink.copy(alpha = .75f),
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(20.dp))
-        PillButton("前往系统设置", onGrant, icon = Icons.Rounded.NotificationsActive)
-    }
 }
 
 @Composable
@@ -1843,13 +1563,9 @@ private fun HeldSlot(visible: Boolean, content: @Composable () -> Unit) {
 
 @Composable
 private fun UtilityRow(
-    listening: Boolean,
     queueSize: Int,
     onQueue: () -> Unit,
-    onListening: (Boolean) -> Unit,
-    onOpenExternalApp: () -> Unit,
     menu: @Composable () -> Unit,
-    showSource: Boolean = true,
 ) {
     val togetherState = LocalListenTogether.current?.state?.collectAsStateWithLifecycle()?.value
     val togetherRoom = togetherState?.room
@@ -1860,15 +1576,8 @@ private fun UtilityRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         HeldSlot(playerButton(com.olbyine.music.data.PlayerButtons.MENU)) { menu() }
-        if (showSource) {
-            HeldSlot(true) { SourceSwitch(listening, onListening) }
-        }
-        if (listening) {
-            GhostIconButton(Icons.AutoMirrored.Rounded.OpenInNew, "打开播放器", onOpenExternalApp, size = 46.dp, iconSize = 22.dp, tint = ink)
-        } else {
-            HeldSlot(playerButton(com.olbyine.music.data.PlayerButtons.QUEUE)) {
-                GhostIconButton(Icons.AutoMirrored.Rounded.QueueMusic, if (togetherRoom != null) "一起听待播队列，${togetherRoom.playback?.waitSongCount ?: 0} 首" else "播放队列，$queueSize 首", onQueue, size = 46.dp, iconSize = 24.dp, tint = ink, enabled = togetherRoom != null || queueSize > 0)
-            }
+        HeldSlot(playerButton(com.olbyine.music.data.PlayerButtons.QUEUE)) {
+            GhostIconButton(Icons.AutoMirrored.Rounded.QueueMusic, if (togetherRoom != null) "一起听待播队列，${togetherRoom.playback?.waitSongCount ?: 0} 首" else "播放队列，$queueSize 首", onQueue, size = 46.dp, iconSize = 24.dp, tint = ink, enabled = togetherRoom != null || queueSize > 0)
         }
     }
 }
@@ -1985,7 +1694,6 @@ private fun FullCoverPlayerBody(
     state: MainUiState,
     track: Track,
     lyrics: LyricsDocument,
-    listening: ListeningInfo?,
     shared: SharedArtworkState,
     pageActive: Boolean,
     topExtra: (@Composable () -> Unit)?,
@@ -1999,8 +1707,6 @@ private fun FullCoverPlayerBody(
     onModeButton: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit,
     onRevealInLibrary: () -> Unit,
     onQueue: () -> Unit,
-    onListening: (Boolean) -> Unit,
-    onOpenExternalApp: () -> Unit,
     menu: @Composable () -> Unit,
     onCoverLongPress: ((CoverPreviewSource) -> Unit)? = null,
 ) {
@@ -2069,11 +1775,8 @@ private fun FullCoverPlayerBody(
             )
             Column(Modifier.fillMaxWidth().statusBarsPadding()) {
                 PlayerTopBar(
-                    eyebrow = when {
-                        listening != null -> "正在监听" + (listening.appName?.let { " · $it" } ?: "")
-                        else -> "正在播放"
-                    },
-                    title = track.album.takeIf(String::isNotBlank) ?: if (listening == null) "本地音乐" else "",
+                    eyebrow = "正在播放",
+                    title = track.album.takeIf(String::isNotBlank) ?: "本地音乐",
                 )
                 ListenTogetherPlayerStrip()
                 if (topExtra != null) {
@@ -2089,13 +1792,13 @@ private fun FullCoverPlayerBody(
                     Modifier.fillMaxWidth().onSizeChanged { controlsPx = it.height },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    TrackTitleRow(track, if (listening == null) onFavorite else null, if (listening == null) onComposer else null, state.lxFavorites)
+                    TrackTitleRow(track, onFavorite, onComposer, state.lxFavorites)
                     Spacer(Modifier.height(14.dp))
                     SeekBar(
                         playback = state.playback,
                         fallbackDuration = track.durationMs,
                         onSeek = onSeek,
-                    ) { PlaybackBadges(state, track, listening) }
+                    ) { PlaybackBadges(state, track) }
                     Spacer(Modifier.height(6.dp))
                     TransportControls(
                         playback = state.playback,
@@ -2104,10 +1807,10 @@ private fun FullCoverPlayerBody(
                         onPrevious = onPrevious,
                         onNext = onNext,
                         onModeButton = onModeButton,
-                        modeEnabled = listening == null,
+                        modeEnabled = true,
                         trailing = {
                             HeldSlot(playerButton(com.olbyine.music.data.PlayerButtons.FOLDER)) {
-                                SideGlyph(Icons.Rounded.FolderOpen, "在文件夹中显示", onRevealInLibrary, glass, enabled = listening == null)
+                                SideGlyph(Icons.Rounded.FolderOpen, "在文件夹中显示", onRevealInLibrary, glass, enabled = true)
                             }
                         },
                     )
@@ -2116,34 +1819,20 @@ private fun FullCoverPlayerBody(
                         enter = fadeIn(tween(180)) + expandVertically(tween(220)),
                         exit = fadeOut(tween(130)) + shrinkVertically(tween(180)),
                     ) {
-                        if (listening != null && lyrics.lines.isEmpty()) {
-                            Box(Modifier.fillMaxWidth().height(62.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    if (listening.searching) "正在匹配歌词…" else listening.message ?: "暂无歌词",
-                                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = .55f),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                        } else {
-                            PlayerLyricPreview(
-                                document = lyrics,
-                                trackId = track.id,
-                                playback = state.playback,
-                                offsetMs = state.settings.lyricOffsetMs,
-                                active = pageActive,
-                                onOpen = onLyrics,
-                                showTranslation = state.settings.lyricTranslation,
-                            )
-                        }
+                        PlayerLyricPreview(
+                            document = lyrics,
+                            trackId = track.id,
+                            playback = state.playback,
+                            offsetMs = state.settings.lyricOffsetMs,
+                            active = pageActive,
+                            onOpen = onLyrics,
+                            showTranslation = state.settings.lyricTranslation,
+                        )
                     }
                     UtilityRow(
-                        listening = listening != null,
                         queueSize = state.queue.size,
                         onQueue = onQueue,
-                        onListening = onListening,
-                        onOpenExternalApp = onOpenExternalApp,
                         menu = menu,
-                        showSource = showsSourceSwitch(state, listening != null),
                     )
                     Spacer(Modifier.height(4.dp))
                 }

@@ -152,8 +152,6 @@ import com.olbyine.music.MainViewModel
 import com.olbyine.music.data.LyricsDocument
 import com.olbyine.music.data.Track
 import com.olbyine.music.playback.PlaybackState
-import com.olbyine.music.playback.asPlaybackState
-import com.olbyine.music.playback.asTrack
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
@@ -315,9 +313,8 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
             }
         }
     }
-    val externalLyrics by viewModel.externalLyrics.collectAsState()
     val keepOnView = androidx.compose.ui.platform.LocalView.current
-    val keepOnActive = playerOpen && state.settings.keepScreenOn && (if (externalLyrics.visible) externalLyrics.nowPlaying?.isPlaying == true else state.playback.isPlaying)
+    val keepOnActive = playerOpen && state.settings.keepScreenOn && state.playback.isPlaying
     androidx.compose.runtime.DisposableEffect(keepOnActive) {
         keepOnView.keepScreenOn = keepOnActive
         onDispose { keepOnView.keepScreenOn = false }
@@ -463,19 +460,7 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
     val haptics = rememberHaptics()
     val playerPopups = rememberGlassPopupHostState()
 
-    val listening = externalLyrics.visible
-    val external = externalLyrics.nowPlaying
-    val externalArtwork = externalLyrics.artworkPath
-    val externalTrack = remember(external?.key, externalArtwork, external?.durationMs, external?.album) {
-        external?.asTrack()?.copy(coverPath = externalArtwork)
-    }
-    val playerState = if (listening) {
-        state.copy(
-            currentTrack = externalTrack,
-            playback = external?.asPlaybackState() ?: PlaybackState(),
-            queue = emptyList(),
-        )
-    } else {
+    val playerState = run {
         val current = state.currentTrack
         if (current != null && current.isOnline) {
             val liked = if (current.id.startsWith("sc:")) {
@@ -486,63 +471,20 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
             state.copy(currentTrack = current.copy(favorite = liked))
         } else state
     }
-    val playerLyrics = if (listening) externalLyrics.document else lyrics
-    val listeningInfo = if (listening) {
-        ListeningInfo(external?.appName, externalLyrics.access, externalLyrics.searching, externalLyrics.message)
-    } else {
-        null
-    }
+    val playerLyrics = lyrics
     val togglePlay: () -> Unit = {
         haptics.click(com.olbyine.music.data.HapticArea.PLAYBACK)
-        if (listening) viewModel.externalTogglePlay() else runPlaybackAction(viewModel::togglePlayPause)
+        runPlaybackAction(viewModel::togglePlayPause)
     }
     val skipNext: () -> Unit = {
         haptics.click(com.olbyine.music.data.HapticArea.PLAYBACK)
-        if (listening) viewModel.externalNext() else viewModel.skipNext()
+        viewModel.skipNext()
     }
     val skipPrevious: () -> Unit = {
         haptics.click(com.olbyine.music.data.HapticArea.PLAYBACK)
-        if (listening) viewModel.externalPrevious() else viewModel.skipPrevious()
+        viewModel.skipPrevious()
     }
-    val seekTo: (Long) -> Unit = { position -> if (listening) viewModel.externalSeek(position) else viewModel.seekTo(position) }
-    var closingListening by remember { mutableStateOf(false) }
-    val setListening: (Boolean) -> Unit = { on ->
-        when {
-            on -> viewModel.openExternalLyrics()
-            state.currentTrack == null -> {
-                closingListening = true
-                viewModel.collapseNowPlaying()
-            }
-            else -> viewModel.closeExternalLyrics()
-        }
-    }
-    val openListening: () -> Unit = {
-        viewModel.openExternalLyrics()
-        viewModel.navigateTo(AppDestination.NOW_PLAYING)
-    }
-    val openExternalApp: () -> Unit = {
-        external?.packageName?.let { pkg ->
-            context.packageManager.getLaunchIntentForPackage(pkg)?.let { intent ->
-                runCatching { context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            }
-        }
-    }
-    val grantAccess: () -> Unit = {
-        runCatching {
-            context.startActivity(
-                android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-        }
-    }
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    androidx.compose.runtime.DisposableEffect(lifecycle) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) viewModel.refreshExternalAccess()
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
+    val seekTo: (Long) -> Unit = { position -> viewModel.seekTo(position) }
     val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let(viewModel::importCustomBackground)
     }
@@ -684,12 +626,6 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
         }
     }
     LaunchedEffect(sheetComposed) { if (!sheetComposed) lyricsWarm = false }
-    LaunchedEffect(closingListening) {
-        if (!closingListening) return@LaunchedEffect
-        snapshotFlow { sheet.value <= 0.001f || sheet.target == 1f }.first { it }
-        if (sheet.target != 1f) viewModel.closeExternalLyrics()
-        closingListening = false
-    }
 
     val view = LocalView.current
     val baseDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -898,7 +834,6 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                             onPickBackground = {
                                 backgroundPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             },
-                            onExternalLyrics = openListening,
                             onNeteaseLogin = viewModel::openNeteaseLogin,
                         )
                         AppDestination.ONLINE -> CompositionLocalProvider(
@@ -1091,7 +1026,6 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                             onMatchMetadata = { track -> viewModel.matchMetadata(track) },
                             onImportNeteasePlaylist = viewModel::openPlaylistImport,
                             onAddStreamedPlaylist = viewModel::openStreamedPlaylistPicker,
-                            onExternalLyrics = openListening,
                             albumRequest = albumRequest,
                             composerRequest = composerRequest,
                             onComposerRequestHandled = viewModel::consumeComposerRequest,
@@ -1386,7 +1320,6 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                                 lxFavorites = lxFavLive,
                             ),
                             lyrics = playerLyrics,
-                            listening = listeningInfo,
                             onTogglePlay = togglePlay,
                             onPrevious = skipPrevious,
                             onNext = skipNext,
@@ -1433,9 +1366,6 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                             onPlayQueueIndex = viewModel::playQueueIndex,
                             onOpenLibrary = { viewModel.navigateTo(AppDestination.LIBRARY) },
                             onRevealInLibrary = { state.currentTrack?.let(viewModel::revealInLibrary) },
-                            onListening = setListening,
-                            onGrantAccess = grantAccess,
-                            onOpenExternalApp = openExternalApp,
                             shared = shared,
                             pageActive = playerPageShown,
                             onAddToPlaylist = { playlistPickerFor = state.currentTrack },
@@ -1524,12 +1454,6 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                                 onFavorite = { viewModel.toggleFavorite(track) },
                                 onPlayQueueIndex = viewModel::playQueueIndex,
                                 artworkColors = playerState.artworkColors,
-                                externalStatus = if (listening) {
-                                    when {
-                                        externalLyrics.searching -> "正在匹配歌词…"
-                                        else -> externalLyrics.message ?: "暂无歌词"
-                                    }
-                                } else null,
                             )
                         }
                     } else null,

@@ -164,7 +164,6 @@ data class UserSettings(
     val lyricRomanization: Boolean = true,
     val lyricSubScale: Float = .5f,
     val lyricDoubleTapSeek: Boolean = true,
-    val showSourceSwitch: Boolean = true,
     val backgroundStyle: String = "ios",
     val layoutMode: String = "auto",
     val albumStyle: String = "grid",
@@ -242,9 +241,8 @@ object PlayerButtons {
     const val FAVORITE = 16
     const val FOLDER = 32
     const val QUEUE = 64
-    const val SOURCE = 256
     const val MENU = 512
-    const val DEFAULT = PREVIOUS or PLAY or NEXT or MODE or FAVORITE or FOLDER or QUEUE or SOURCE or MENU
+    const val DEFAULT = PREVIOUS or PLAY or NEXT or MODE or FAVORITE or FOLDER or QUEUE or MENU
 
     val labels = listOf(
         Triple(PREVIOUS, "上一首", "播放控件左侧的上一首按钮"),

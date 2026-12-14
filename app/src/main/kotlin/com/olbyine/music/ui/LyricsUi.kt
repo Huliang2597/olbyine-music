@@ -125,7 +125,6 @@ internal fun LyricsPage(
     glassButtons: Boolean,
     onFavorite: () -> Unit,
     onPlayQueueIndex: (Int) -> Unit,
-    externalStatus: String? = null,
     split: Boolean = false,
     lineBlur: Boolean = false,
     playedOpacity: Float = .85f,
@@ -141,7 +140,6 @@ internal fun LyricsPage(
 ) {
     var lyricPicker by remember(track.id) { mutableStateOf(false) }
     var lyricPickIndex by remember(track.id) { mutableStateOf<Int?>(null) }
-    val listening = externalStatus != null
     val togetherState = LocalListenTogether.current?.state?.collectAsStateWithLifecycle()?.value
     val seekEnabled = togetherState?.room == null
     var queueVisible by remember { mutableStateOf(false) }
@@ -223,7 +221,6 @@ internal fun LyricsPage(
                 width = panelWidth,
                 height = maxHeight,
                 glassButtons = glassButtons,
-                listening = listening,
                 queueAvailable = queue.isNotEmpty(),
                 onSeek = { revealControls(); onSeek(it) },
                 onTogglePlay = { revealControls(); onTogglePlay() },
@@ -233,15 +230,7 @@ internal fun LyricsPage(
                 onQueue = { revealControls(); openQueue?.invoke() ?: run { queueVisible = true } },
             )
         }
-        if (!hasLyrics && listening) {
-            EmptyState(
-                icon = Icons.Rounded.Lyrics,
-                title = externalStatus ?: "暂无歌词",
-                message = "${track.title} · ${track.artist}",
-                modifier = lyricArea.statusBarsPadding().padding(top = emptyPadTop, bottom = emptyPadBottom)
-                    .pointerInput(track.id) { detectTapGestures(onTap = { revealControls() }) },
-            )
-        } else if (!hasLyrics) {
+        if (!hasLyrics) {
             EmptyState(
                 icon = Icons.Rounded.Lyrics,
                 title = if (track.lyricsInstrumental) "纯音乐，请静心聆听" else "这首歌还没有歌词",
@@ -308,13 +297,13 @@ internal fun LyricsPage(
                     track = track,
                     lyricKind = lyricKind,
                     onBack = onBack,
-                    onFavorite = if (listening) null else onFavorite,
+                    onFavorite = onFavorite,
                     onImportLyrics = onImportLyrics,
                     onSearchLyrics = onSearchLyrics,
                     onlineSearching = onlineSearching,
                     queueAvailable = queue.isNotEmpty(),
                     onQueue = { revealControls(); openQueue?.invoke() ?: run { queueVisible = true } },
-                    lyricTools = !listening,
+                    lyricTools = true,
                 )
             }
         }
@@ -391,7 +380,7 @@ internal fun LyricsPage(
                         onNext = { revealControls(); onNext() },
                         onModeButton = { button -> revealControls(); openModeMenu(button) },
                         glass = glassButtons,
-                        modeEnabled = !listening,
+                        modeEnabled = true,
                         playSize = 66.dp,
                     ) {
                         SideGlyph(Icons.AutoMirrored.Rounded.QueueMusic, "播放队列", { revealControls(); openQueue?.invoke() ?: run { queueVisible = true } }, glassButtons, enabled = queue.isNotEmpty())
@@ -427,7 +416,6 @@ private fun LandscapeLyricsPanel(
     width: androidx.compose.ui.unit.Dp,
     height: androidx.compose.ui.unit.Dp,
     glassButtons: Boolean,
-    listening: Boolean,
     queueAvailable: Boolean,
     onSeek: (Long) -> Unit,
     onTogglePlay: () -> Unit,
@@ -478,7 +466,7 @@ private fun LandscapeLyricsPanel(
                 onNext = onNext,
                 onModeButton = onModeButton,
                 glass = glassButtons,
-                modeEnabled = !listening,
+                modeEnabled = true,
                 playSize = if (height > 360.dp) 54.dp else 48.dp,
             ) {
                 SideGlyph(Icons.AutoMirrored.Rounded.QueueMusic, "播放队列", onQueue, glassButtons, enabled = queueAvailable)

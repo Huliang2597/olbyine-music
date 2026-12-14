@@ -24,8 +24,6 @@ import com.olbyine.music.data.Playlist
 import com.olbyine.music.data.ThemeMode
 import com.olbyine.music.data.Track
 import com.olbyine.music.data.UserSettings
-import com.olbyine.music.playback.ExternalMediaMonitor
-import com.olbyine.music.playback.ExternalNowPlaying
 import com.olbyine.music.playback.PlaybackState
 import com.olbyine.music.playback.UsbBitPerfectState
 import com.olbyine.music.playback.UsbBitPerfectStatus
@@ -140,20 +138,6 @@ data class PlaylistImportUiState(
     val matches: Map<String, String> = emptyMap(),
     val message: String? = null,
 )
-
-data class ExternalLyricsUiState(
-    val visible: Boolean = false,
-    val access: Boolean = false,
-    val nowPlaying: ExternalNowPlaying? = null,
-    val document: LyricsDocument = LyricsDocument.Empty,
-    val searching: Boolean = false,
-    val message: String? = null,
-    val fallbackArtworkPath: String? = null,
-    val fallbackKey: String? = null,
-) {
-    val artworkPath: String?
-        get() = nowPlaying?.artworkPath ?: fallbackArtworkPath?.takeIf { fallbackKey == nowPlaying?.key }
-}
 
 data class NeteaseLoginUiState(
     val qrContent: String? = null,
@@ -403,8 +387,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val onlineLyrics = MutableStateFlow(OnlineLyricsUiState())
     private val artworkColors = MutableStateFlow(ArtworkPaletteRepository.DefaultColors)
     private val message = MutableStateFlow<String?>(null)
-    private val _externalLyrics = MutableStateFlow(ExternalLyricsUiState())
-    val externalLyrics: StateFlow<ExternalLyricsUiState> = _externalLyrics
     private val automaticAttempts = mutableSetOf<String>()
     private val lyricsRepair = mutableSetOf<String>()
     private val automaticLyricsQueue = Channel<String>(Channel.BUFFERED)
@@ -1041,7 +1023,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setFloatingLyricsLocked(value: Boolean) = settingsRepository.setFloatingLyricsLocked(value)
     fun setFloatingLyricsColor(value: Int) = settingsRepository.setFloatingLyricsColor(value)
     fun setLyricDoubleTapSeek(value: Boolean) = settingsRepository.setLyricDoubleTapSeek(value)
-    fun setShowSourceSwitch(value: Boolean) = settingsRepository.setShowSourceSwitch(value)
 
 
     fun setBackgroundStyle(value: String) = settingsRepository.setBackgroundStyle(value)
@@ -2025,154 +2006,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return result
     }
 
-    private val externalMonitor by lazy { ExternalMediaMonitor(getApplication()) }
-    private var externalJob: Job? = null
-    private var externalLyricsJob: Job? = null
-
-    fun openExternalLyrics() {
-        val access = externalMonitor.hasAccess()
-        _externalLyrics.value = _externalLyrics.value.copy(visible = true, access = access)
-        if (!access || externalJob?.isActive == true) return
-        if (!externalMonitor.start()) {
-            _externalLyrics.value = _externalLyrics.value.copy(access = false)
-            return
-        }
-        externalJob = viewModelScope.launch {
-            var lastKey: String? = null
-            externalMonitor.state.collect { playing ->
-                _externalLyrics.value = _externalLyrics.value.copy(nowPlaying = playing)
-                val key = playing?.key
-                if (key != lastKey) {
-                    lastKey = key
-                    loadExternalLyrics(playing)
-                    findExternalCover(playing)
-                }
-            }
-        }
-    }
-
-    fun refreshExternalAccess() {
-        if (!_externalLyrics.value.visible) return
-        if (externalMonitor.hasAccess() && externalJob?.isActive != true) openExternalLyrics()
-        else _externalLyrics.value = _externalLyrics.value.copy(access = externalMonitor.hasAccess())
-    }
-
-    private var externalCoverJob: Job? = null
-
-    private fun findExternalCover(playing: ExternalNowPlaying?) {
-        externalCoverJob?.cancel()
-        if (playing == null || playing.title.isBlank()) return
-        externalCoverJob = viewModelScope.launch {
-            delay(1_500)
-            val current = _externalLyrics.value
-            if (current.nowPlaying?.key != playing.key || current.artworkPath != null) return@launch
-            val path = runCatching {
-                withContext(Dispatchers.IO) {
-                    val candidates = metadataRepository.search(playing.title, playing.artist, playing.album)
-                    val best = candidates.firstOrNull { candidate ->
-                        candidate.coverUrl != null &&
-                            OnlineMetadataRepository.normalize(candidate.title) == OnlineMetadataRepository.normalize(playing.title)
-                    } ?: candidates.firstOrNull { it.coverUrl != null } ?: return@withContext null
-                    val bytes = metadataRepository.downloadCover(best)
-                    val directory = File(getApplication<Application>().cacheDir, "external-covers").apply { mkdirs() }
-                    directory.listFiles()?.sortedBy { it.lastModified() }?.dropLast(20)?.forEach { it.delete() }
-                    File(directory, "cover-${OnlineMetadataRepository.hash(playing.key)}.jpg").apply { writeBytes(bytes) }.absolutePath
-                }
-            }.getOrNull() ?: return@launch
-            if (_externalLyrics.value.nowPlaying?.key == playing.key) {
-                _externalLyrics.value = _externalLyrics.value.copy(fallbackArtworkPath = path, fallbackKey = playing.key)
-            }
-        }
-    }
-
-    fun closeExternalLyrics() {
-        externalJob?.cancel()
-        externalLyricsJob?.cancel()
-        externalCoverJob?.cancel()
-        externalMonitor.stop()
-        _externalLyrics.value = ExternalLyricsUiState()
-    }
-
-    override fun onCleared() {
-        if (externalJob != null) externalMonitor.stop()
-        super.onCleared()
-    }
-
-    fun externalTogglePlay() = externalMonitor.togglePlay()
-    fun externalNext() { externalMonitor.next() }
-    fun externalPrevious() { externalMonitor.previous() }
-    fun externalSeek(positionMs: Long) { externalMonitor.seekTo(positionMs) }
-
-    private fun loadExternalLyrics(playing: ExternalNowPlaying?) {
-        externalLyricsJob?.cancel()
-        if (playing == null || playing.title.isBlank()) {
-            _externalLyrics.value = _externalLyrics.value.copy(document = LyricsDocument.Empty, searching = false, message = null)
-            return
-        }
-        _externalLyrics.value = _externalLyrics.value.copy(document = LyricsDocument.Empty, searching = true, message = null)
-        externalLyricsJob = viewModelScope.launch {
-            try {
-                val local = uiState.value.tracks.firstOrNull {
-                    it.hasLyrics && it.title.equals(playing.title, ignoreCase = true) &&
-                        (playing.artist.isBlank() || it.artist.contains(playing.artist.substringBefore('/').trim(), ignoreCase = true))
-                }
-                val document = if (local != null) {
-                    val text = library.lyricsText(local.id)
-                    text?.let {
-                        withContext(Dispatchers.Default) {
-                            LyricsParser.parseBundle(it.lines, it.words, it.translation, it.romanization)
-                                .copy(rawTtml = listOfNotNull(it.words, it.lines).firstOrNull { raw -> TTML_ROOT.containsMatchIn(raw) })
-                        }
-                    }
-                } else null
-                val resolved = document ?: run {
-                    val probe = externalProbeTrack(playing)
-                    val candidate = onlineLyricsRepository.quickMatch(probe) ?: return@run null
-                    val full = if (candidate.source == "amll-ttml" && candidate.wordLyrics.isBlank()) {
-                        onlineLyricsRepository.downloadAmllCandidate(candidate)
-                    } else candidate
-                    withContext(Dispatchers.Default) {
-                        LyricsParser.parseBundle(full.lyrics, full.wordLyrics, full.translationLyrics, full.romanLyrics)
-                            .copy(rawTtml = listOf(full.wordLyrics, full.lyrics).firstOrNull { raw -> TTML_ROOT.containsMatchIn(raw) })
-                    }
-                }
-                _externalLyrics.value = _externalLyrics.value.copy(
-                    document = resolved?.copy(trackId = playing.key) ?: LyricsDocument.Empty,
-                    searching = false,
-                    message = if (resolved == null || resolved.lines.isEmpty()) "没有找到这首歌的歌词" else null,
-                )
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                _externalLyrics.value = _externalLyrics.value.copy(searching = false, message = "歌词获取失败，请检查网络")
-            }
-        }
-    }
-
-    private fun externalProbeTrack(playing: ExternalNowPlaying) = Track(
-        id = "external:${playing.key.hashCode()}",
-        uri = "",
-        title = playing.title,
-        artist = playing.artist,
-        album = playing.album,
-        durationMs = playing.durationMs,
-        displayName = playing.title,
-        mimeType = null,
-        sizeBytes = 0L,
-        coverPath = null,
-        lyrics = null,
-        wordLyrics = null,
-        translationLyrics = null,
-        romanLyrics = null,
-        lyricsSource = null,
-        lyricsFormat = null,
-        lyricsConfidence = null,
-        lyricsInstrumental = false,
-        lyricsLookupAt = 0L,
-        lyricsLookupStatus = null,
-        favorite = false,
-        addedAt = 0L,
-    )
-
     private val metadataRepository = app.onlineMetadata
     private val _metadataMatch = MutableStateFlow(MetadataMatchUiState())
     val metadataMatch: StateFlow<MetadataMatchUiState> = _metadataMatch
@@ -3025,12 +2858,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!isCurrentManualLyricsRequest(request, trackId, current.selectedSource)) return@launch
                 if (library.tracks.value.any { it.id == trackId }) {
                     library.storeLyrics(trackId, resolved.toStoredLyrics())
-                } else if (_externalLyrics.value.nowPlaying?.key == trackId) {
-                    val document = withContext(Dispatchers.Default) {
-                        LyricsParser.parseBundle(resolved.lyrics, resolved.wordLyrics, resolved.translationLyrics, resolved.romanLyrics)
-                            .copy(rawTtml = listOf(resolved.wordLyrics, resolved.lyrics).firstOrNull { TTML_ROOT.containsMatchIn(it) }, trackId = trackId)
-                    }
-                    _externalLyrics.value = _externalLyrics.value.copy(document = document, searching = false, message = null)
                 } else {
                     app.lyricsHub.setOverride(trackId, resolved.toStoredLyrics())
                 }
@@ -4028,22 +3855,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun observeArtworkColors() {
         viewModelScope.launch {
-            combine(library.tracks, playback.state, _externalLyrics, onlineTracks) { tracks, player, external, online ->
-                val listening = external.visible && external.nowPlaying != null
-                if (listening) {
-                    external.nowPlaying?.let { ArtworkRequest(it.key, external.artworkPath) }
-                } else {
-                    val mediaId = player.currentMediaId ?: return@combine null
-                    val local = tracks.firstOrNull { it.id == mediaId }
-                    val onlineTrack = online[mediaId]
-                    val fullCover = player.currentArtwork?.takeIf { it.startsWith("file://") }?.let { Uri.parse(it).path }
-                    val embedded = local?.uri?.substringBefore("#cue=")?.let {
-                        if (it.startsWith("content://") || it.startsWith("file://")) "embedded:$it" else null
-                    }
-                    val path = local?.coverPath ?: onlineTrack?.coverPath?.takeIf(String::isNotBlank) ?: fullCover ?: embedded
-                    val url = path?.takeIf { it.startsWith("http", true) } ?: currentOnlineCoverUrl(mediaId)
-                    ArtworkRequest(mediaId, path ?: url)
+            combine(library.tracks, playback.state, onlineTracks) { tracks, player, online ->
+                val mediaId = player.currentMediaId ?: return@combine null
+                val local = tracks.firstOrNull { it.id == mediaId }
+                val onlineTrack = online[mediaId]
+                val fullCover = player.currentArtwork?.takeIf { it.startsWith("file://") }?.let { Uri.parse(it).path }
+                val embedded = local?.uri?.substringBefore("#cue=")?.let {
+                    if (it.startsWith("content://") || it.startsWith("file://")) "embedded:$it" else null
                 }
+                val path = local?.coverPath ?: onlineTrack?.coverPath?.takeIf(String::isNotBlank) ?: fullCover ?: embedded
+                val url = path?.takeIf { it.startsWith("http", true) } ?: currentOnlineCoverUrl(mediaId)
+                ArtworkRequest(mediaId, path ?: url)
             }.distinctUntilChanged().collectLatest { artwork ->
                 artworkColors.value = artworkPaletteRepository.colorsFor(
                     seed = artwork?.trackId,
