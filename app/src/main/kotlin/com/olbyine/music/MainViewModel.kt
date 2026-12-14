@@ -1041,7 +1041,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setFloatingLyricsLocked(value: Boolean) = settingsRepository.setFloatingLyricsLocked(value)
     fun setFloatingLyricsColor(value: Int) = settingsRepository.setFloatingLyricsColor(value)
     fun setLyricDoubleTapSeek(value: Boolean) = settingsRepository.setLyricDoubleTapSeek(value)
-    fun setLyricMvStyle(value: String) = settingsRepository.setLyricMvStyle(value)
     fun setShowSourceSwitch(value: Boolean) = settingsRepository.setShowSourceSwitch(value)
 
 

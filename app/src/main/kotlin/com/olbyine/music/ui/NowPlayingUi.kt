@@ -283,10 +283,6 @@ internal fun PlayerPage(
                 GlassMenuItem("歌手与专辑", { close(); onInfo() }, icon = Icons.Rounded.Person)
                 GlassMenuItem("前往专辑", { close(); onGoToAlbum() }, icon = Icons.Rounded.Album, enabled = !track.id.startsWith("sc:"))
                                                 GlassMenuItem("定时关闭", { close(); onSleepTimer() }, icon = Icons.Rounded.Bedtime)
-                val watchMv = LocalWatchMv.current
-                if (watchMv != null && track.id.startsWith("ncm:")) {
-                    GlassMenuItem("观看 MV", { close(); watchMv(track) }, icon = Icons.Rounded.OndemandVideo)
-                }
                 val downloadTrack = LocalDownloadTrack.current
                 if (downloadTrack != null && track.id.startsWith("ncm:")) {
                     GlassMenuItem("下载", { close(); downloadTrack(track) }, icon = Icons.Rounded.FileDownload)
@@ -1350,8 +1346,6 @@ private fun TrackTitleRow(track: Track, onFavorite: (() -> Unit)?, onComposer: (
         )
     }
 }
-
-internal val LocalWatchMv = androidx.compose.runtime.staticCompositionLocalOf<((Track) -> Unit)?> { null }
 
 internal val LocalStreamLikeCount = androidx.compose.runtime.staticCompositionLocalOf<(suspend (Track) -> Long?)?> { null }
 

@@ -83,7 +83,6 @@ class SettingsRepository(context: Context) {
     fun setFloatingLyricsLocked(value: Boolean) = update { it.copy(floatingLyricsLocked = value) }
     fun setFloatingLyricsColor(value: Int) = update { it.copy(floatingLyricsColor = value) }
     fun setLyricDoubleTapSeek(value: Boolean) = update { it.copy(lyricDoubleTapSeek = value) }
-    fun setLyricMvStyle(value: String) = update { it.copy(lyricMvStyle = value) }
 
     fun setShowSourceSwitch(value: Boolean) = update { it.copy(showSourceSwitch = value) }
 
@@ -193,7 +192,6 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_FLOATING_LYRICS_LOCKED, next.floatingLyricsLocked)
             .putInt(KEY_FLOATING_LYRICS_COLOR, next.floatingLyricsColor)
             .putBoolean(KEY_LYRIC_DOUBLE_TAP_SEEK, next.lyricDoubleTapSeek)
-            .putString(KEY_LYRIC_MV_STYLE, next.lyricMvStyle)
             .putBoolean(KEY_SOURCE_SWITCH, next.showSourceSwitch)
             .putString(KEY_BACKGROUND_STYLE, next.backgroundStyle)
             .putString(KEY_LAYOUT_MODE, next.layoutMode)
@@ -291,7 +289,6 @@ class SettingsRepository(context: Context) {
             floatingLyricsLocked = b(KEY_FLOATING_LYRICS_LOCKED, false),
             floatingLyricsColor = i(KEY_FLOATING_LYRICS_COLOR, 0),
             lyricDoubleTapSeek = b(KEY_LYRIC_DOUBLE_TAP_SEEK, true),
-            lyricMvStyle = s(KEY_LYRIC_MV_STYLE, null).orEmpty(),
             showSourceSwitch = b(KEY_SOURCE_SWITCH, true),
             backgroundStyle = s(KEY_BACKGROUND_STYLE, null) ?: "ios",
             usbDirectDriver = b(KEY_USB_DIRECT, false),
@@ -406,7 +403,6 @@ class SettingsRepository(context: Context) {
         const val KEY_FLOATING_LYRICS_LOCKED = "floating_lyrics_locked"
         const val KEY_FLOATING_LYRICS_COLOR = "floating_lyrics_color"
         const val KEY_LYRIC_DOUBLE_TAP_SEEK = "lyric_double_tap_seek"
-        const val KEY_LYRIC_MV_STYLE = "lyric_mv_style"
         const val KEY_SOURCE_SWITCH = "player_source_switch"
         const val KEY_PLAY_SHUFFLE = "play_shuffle"
         const val KEY_PLAY_REPEAT = "play_repeat"

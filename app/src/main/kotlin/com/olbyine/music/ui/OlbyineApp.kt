@@ -1296,12 +1296,6 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                     LocalNeteaseQuality provides ((if (streamCellular) state.settings.neteaseQualityMobile else state.settings.neteaseQualityWifi) to viewModel::switchNeteaseQuality),
                     LocalKuwoQuality provides ((if (streamCellular) state.settings.kuwoQualityMobile else state.settings.kuwoQualityWifi) to viewModel::switchKuwoQuality),
                     LocalStreamLikeCount provides viewModel::streamLikeCount,
-                    LocalWatchMv provides { target ->
-                        appScope.launch {
-                            val mv = viewModel.neteaseMvOf(target)
-                            if (mv > 0) pushNcm(NcmRoute.Mv(mv)) else viewModel.showMessage("这首歌没有 MV")
-                        }
-                    },
                 ) {
                 val playerPopupStyle = popupGlassStyle()
                 PlayerSheetHost(
@@ -1505,8 +1499,6 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                                 onShowRoman = viewModel::setLyricRomanization,
                                 subScale = state.settings.lyricSubScale,
                                 doubleTapSeek = state.settings.lyricDoubleTapSeek,
-                            mvStyle = MvStyle.of(state.settings.lyricMvStyle),
-                            onMvStyle = { viewModel.setLyricMvStyle(it?.name.orEmpty()) },
                                 fontSize = state.settings.lyricFontSize,
                                 lineGap = state.settings.lyricLineGap,
                                 fontWeight = state.settings.lyricFontWeight,
@@ -1674,13 +1666,6 @@ private fun OlbyineAppContent(state: MainUiState, lyrics: LyricsDocument, viewMo
                                     } else {
                                         viewModel.collapseNowPlaying()
                                         viewModel.openAlbumOf(target)
-                                    }
-                                },
-                                mv = { target ->
-                                    queueOpen = false
-                                    appScope.launch {
-                                        val mv = viewModel.neteaseMvOf(target)
-                                        if (mv > 0) pushNcm(NcmRoute.Mv(mv)) else viewModel.showMessage("这首歌没有 MV")
                                     }
                                 },
                             ),

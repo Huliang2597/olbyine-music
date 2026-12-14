@@ -1132,7 +1132,6 @@ private val Credits = listOf(
     Credit("Music Party", "tabidachinokaze/music-party", "tabidachinokaze", "AGPL-3.0", "网易云官方多人一起听的接入（邀请链接、心跳同步、推歌切歌）与一起听通知的编解码", R.drawable.avatar_tabidachinokaze),
     Credit("soundcloud.py", "7x11x13/soundcloud.py", "7x11x13", "MIT", "SoundCloud v2 接口参考", R.drawable.avatar_7x11x13),
     Credit("Navidrome", "navidrome/navidrome", "navidrome", "GPL-3.0", "Subsonic / OpenSubsonic 接口", R.drawable.avatar_navidrome),
-    Credit("Folia", "chthollyphile/folia-major", "chthollyphile", "AGPL-3.0", "MV 歌词动画的设计参考", R.drawable.avatar_chthollyphile),
     Credit("shadcn/ui", "shadcn-ui/ui", "shadcn", "MIT", "界面设计参考", R.drawable.avatar_shadcn),
     Credit("Gramophone", "FoedusProgramme/Gramophone", "nift4 / FoedusProgramme", "GPL-3.0", "ALAC 渲染器", R.drawable.avatar_foedusprogramme),
     Credit("Java Apple Lossless Decoder", "soiaf/Java-Apple-Lossless-decoder", "Peter McQuillan (soiaf)", "BSD", "ALAC 解码", R.drawable.avatar_soiaf),

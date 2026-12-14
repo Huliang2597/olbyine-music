@@ -418,7 +418,6 @@ internal class QueueItemActions(
     val comments: ((Track) -> Unit)?,
     val artist: ((Track) -> Unit)?,
     val album: ((Track) -> Unit)?,
-    val mv: ((Track) -> Unit)?,
 )
 
 @Composable
@@ -443,7 +442,6 @@ private fun QueueActionSheet(track: Track, current: Boolean, actions: QueueItemA
             GlassMenuItem("分享", { run { actions.share(track) } }, icon = Icons.Rounded.Share)
             actions.artist?.let { artist -> GlassMenuItem("歌手：${track.artist}", { run { artist(track) } }, icon = Icons.Rounded.Person) }
             if (!sc) actions.album?.let { album -> GlassMenuItem("专辑：${track.album}", { run { album(track) } }, icon = Icons.Rounded.Album) }
-            if (ncm) actions.mv?.let { mv -> GlassMenuItem("查看 MV", { run { mv(track) } }, icon = Icons.Rounded.OndemandVideo) }
             if (!current) GlassMenuItem("从播放列表删除", { run(onRemove) }, icon = Icons.Rounded.DeleteOutline, destructive = true)
         }
     }
@@ -626,7 +624,6 @@ private fun queueMenuActions(track: Track, current: Boolean, actions: QueueItemA
             add(QueueMenuAction("share", "分享", Icons.Rounded.Share) { actions.share(track) })
             actions.artist?.let { artist -> add(QueueMenuAction("artist", "打开歌手页", Icons.Rounded.Person) { artist(track) }) }
             if (!sc) actions.album?.let { album -> add(QueueMenuAction("album", "打开专辑页", Icons.Rounded.Album) { album(track) }) }
-            if (ncm) actions.mv?.let { mv -> add(QueueMenuAction("mv", "查看 MV", Icons.Rounded.OndemandVideo) { mv(track) }) }
             if (!current) add(QueueMenuAction("remove", "从播放列表删除", Icons.Rounded.DeleteOutline, destructive = true) { latestRemove() })
         }
     }

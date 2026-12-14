@@ -164,7 +164,6 @@ data class UserSettings(
     val lyricRomanization: Boolean = true,
     val lyricSubScale: Float = .5f,
     val lyricDoubleTapSeek: Boolean = true,
-    val lyricMvStyle: String = "",
     val showSourceSwitch: Boolean = true,
     val backgroundStyle: String = "ios",
     val layoutMode: String = "auto",
