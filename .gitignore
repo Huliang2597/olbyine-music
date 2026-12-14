@@ -1,0 +1,17 @@
+﻿.gradle/
+.kotlin/
+build/
+local.properties
+*.jks
+*.keystore
+*.apk
+*.aab
+dist/
+.idea/
+*.iml
+.DS_Store
+lyrics-engine/node_modules/
+captures/
+.cxx/
+keystore.properties
+keystore/

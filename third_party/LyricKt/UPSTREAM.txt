@@ -1,0 +1,4 @@
+Source: https://github.com/Zennmn/LyricKt
+Commit: eceedc95ea624fc711faba8351af033b3c48acc2
+License: AGPL-3.0-only
+Imported as Gradle module :lyrickt (third_party/LyricKt/lyrics), unmodified.

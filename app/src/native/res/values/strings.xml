@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Olbyine</string>
+    <string name="widget_description">正在播放的歌曲、逐字歌词与播放控制</string>
+    <string name="widget_now_playing_description">4×1 正在播放：封面、当前歌词、进度条和播放控制</string>
+    <string name="widget_queue_description">当前歌曲和接下来要播放的歌，点一首直接播放</string>
+    <string name="widget_playlists_description">你的歌单封面墙，点一个直接开始播放</string>
+    <string name="widget_idle_title">Olbyine</string>
+    <string name="widget_idle_subtitle">点按打开，挑一首歌</string>
+    <string name="widget_previous">上一首</string>
+    <string name="widget_toggle">播放或暂停</string>
+    <string name="widget_next">下一首</string>
+    <string name="notification_lyrics_channel">状态栏歌词</string>
+    <string name="notification_lyrics_channel_description">在状态栏和锁屏显示当前歌词</string>
+</resources>
