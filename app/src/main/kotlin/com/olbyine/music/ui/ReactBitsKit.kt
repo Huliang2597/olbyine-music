@@ -279,9 +279,8 @@ internal class TrackActions(
 
 internal val LocalTrackActions = androidx.compose.runtime.staticCompositionLocalOf<TrackActions?> { null }
 
-internal object SongSelectionHook {
-    var start: (() -> Unit)? = null
-}
+/** 当前页面的「多选」入口，由支持多选的歌单页提供；不支持的页面没有，爱心菜单里就不出现「多选」 */
+internal val LocalSongSelection = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
 
 @Composable
 internal fun SongCopyMenu(
@@ -344,9 +343,10 @@ internal fun HeartWithMenu(
     val itemRects = remember { mutableStateMapOf<String, Rect>() }
     val haptics = rememberHaptics()
     val heartCoords = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
-    val menuActions = remember(actions, showQueueActions, onDownload, onShare, onOpenArtist, onOpenAlbum, artistChoices, onOpenArtistId) {
+    val startSelection = LocalSongSelection.current
+    val menuActions = remember(actions, startSelection, showQueueActions, onDownload, onShare, onOpenArtist, onOpenAlbum, artistChoices, onOpenArtistId) {
         if (actions == null || !showQueueActions) emptyList() else buildList {
-            SongSelectionHook.start?.let { startSelect ->
+            startSelection?.let { startSelect ->
                 add(HeartMenuAction("select", "多选", Icons.Rounded.DoneAll) { startSelect() })
             }
             add(HeartMenuAction("playlist", "收藏到歌单", Icons.AutoMirrored.Rounded.PlaylistAdd) { track()?.let(actions.addToPlaylist) })

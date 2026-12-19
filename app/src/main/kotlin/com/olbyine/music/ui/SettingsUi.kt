@@ -1,5 +1,6 @@
 package com.olbyine.music.ui
 
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
@@ -41,6 +42,8 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -149,6 +152,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -262,11 +267,26 @@ internal fun SettingsScreen(
     val closePage = { route = stack.dropLast(1).joinToString(",") { it.name } }
     val homeScroll = rememberSaveable(saver = androidx.compose.foundation.ScrollState.Saver) { androidx.compose.foundation.ScrollState(0) }
     val haptics = rememberHaptics()
+    // 搜索词放在这一层，点进结果再返回时还在
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var highlight by remember { mutableStateOf<SettingsHighlight?>(null) }
+    LaunchedEffect(highlight) {
+        if (highlight != null) {
+            kotlinx.coroutines.delay(3_200)
+            highlight = null
+        }
+    }
+    val openResult: (List<SettingsPage>, SettingsSearchEntry?) -> Unit = { path, entry ->
+        haptics.light(HapticArea.MENUS)
+        highlight = entry?.let { SettingsHighlight(it.title, it.group, System.nanoTime()) }
+        route = path.joinToString(",") { it.name }
+    }
     androidx.compose.runtime.key(route) {
         BackHandler(enabled = stack.isNotEmpty() && state.destination == com.olbyine.music.AppDestination.SETTINGS) { closePage() }
     }
     val material = LocalStyleSpec.current.style == UiStyle.MATERIAL
     val axis = with(androidx.compose.ui.platform.LocalDensity.current) { 30.dp.roundToPx() }
+    androidx.compose.runtime.CompositionLocalProvider(LocalSettingsHighlight provides highlight) {
     AnimatedContent(
         targetState = stack,
         transitionSpec = {
@@ -288,7 +308,7 @@ internal fun SettingsScreen(
         }
         if (shown == null) {
             // 用这一层自己的栈去推，连点两下也只进一层
-            SettingsHome(state, bottomContentPadding, homeScroll, go)
+            SettingsHome(state, bottomContentPadding, homeScroll, go, searchQuery, { searchQuery = it }, openResult)
         } else {
             SettingsSubPage(shown.title, bottomContentPadding, onBack = closePage) {
                 when (shown) {
@@ -318,6 +338,74 @@ internal fun SettingsScreen(
             }
         }
     }
+    }
+}
+
+/** 搜索结果点进去时走的路径：首页大类 → 具体页面。旧的合并页（外观、播放页等）不单独列出。 */
+private fun pagePath(page: SettingsPage): List<SettingsPage>? = when (page) {
+    SettingsPage.DISPLAY, SettingsPage.PERSONAL, SettingsPage.PLAYBACK, SettingsPage.LYRIC_HUB,
+    SettingsPage.SOUND, SettingsPage.MUSIC, SettingsPage.SYSTEM -> listOf(page)
+    SettingsPage.LOCKSCREEN, SettingsPage.THEME_DESIGN, SettingsPage.PLAYER_DESIGN, SettingsPage.PLAYER_BUTTONS, SettingsPage.WORKSHOP ->
+        listOf(SettingsPage.PERSONAL, page)
+    SettingsPage.EQUALIZER -> listOf(SettingsPage.SOUND, page)
+    SettingsPage.ONLINE, SettingsPage.DOWNLOADS -> listOf(SettingsPage.MUSIC, page)
+    SettingsPage.HAPTICS, SettingsPage.BACKUP, SettingsPage.DIAGNOSTICS, SettingsPage.ABOUT -> listOf(SettingsPage.SYSTEM, page)
+    else -> null
+}
+
+private class SettingsResult(
+    val title: String,
+    val description: String,
+    val trail: String,
+    val icon: ImageVector,
+    val path: List<SettingsPage>,
+    val entry: SettingsSearchEntry?,
+    val score: Int,
+)
+
+private fun searchSettings(query: String): List<SettingsResult> {
+    if (query.isBlank()) return emptyList()
+    val pages = SettingsPage.entries.mapNotNull { page ->
+        val path = pagePath(page) ?: return@mapNotNull null
+        val trail = path.dropLast(1).joinToString(" › ") { it.title }.ifEmpty { "设置" }
+        val score = settingsMatchScore(query, page.title, page.subtitle, trail) ?: return@mapNotNull null
+        SettingsResult(page.title, page.subtitle, trail, page.icon, path, null, score)
+    }
+    val items = SettingsSearchIndex.mapNotNull { entry ->
+        val path = entry.path.mapNotNull { name -> SettingsPage.entries.firstOrNull { it.name == name } }
+        if (path.size != entry.path.size) return@mapNotNull null
+        val trail = (path.map { it.title } + listOfNotNull(entry.group?.takeIf(String::isNotBlank))).joinToString(" › ")
+        val score = settingsMatchScore(query, entry.title, entry.description, trail) ?: return@mapNotNull null
+        SettingsResult(entry.title, entry.description, trail, path.last().icon, path, entry, score)
+    }
+    // 页面排在同分的设置项前面
+    return (pages + items).sortedBy { it.score }
+}
+
+/**
+ * 搜索跳转过来时：滚动到这一项并闪两下底色。分组标题对不上时（同名设置在别的分组里）不处理。
+ */
+@Composable
+private fun Modifier.settingsSearchTarget(title: String): Modifier {
+    val target = LocalSettingsHighlight.current
+    val group = LocalSettingsGroupTitle.current
+    val hit = target != null && target.title == title && (target.group == null || target.group == group)
+    if (!hit) return this
+    val requester = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    val flash = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(target!!.token) {
+        // 等页面切换动画走完再滚，不然会滚到动画中途的位置
+        kotlinx.coroutines.delay(380)
+        requester.bringIntoView()
+        repeat(2) {
+            flash.animateTo(1f, tween(260))
+            flash.animateTo(0f, tween(520))
+        }
+    }
+    val tint = MaterialTheme.colorScheme.primary
+    return this
+        .bringIntoViewRequester(requester)
+        .drawBehind { drawRect(tint.copy(alpha = .16f * flash.value)) }
 }
 
 /**
@@ -375,7 +463,15 @@ private fun CategoryPage(
 }
 
 @Composable
-private fun SettingsHome(state: MainUiState, bottomContentPadding: Dp, scroll: androidx.compose.foundation.ScrollState, onOpen: (SettingsPage) -> Unit) {
+private fun SettingsHome(
+    state: MainUiState,
+    bottomContentPadding: Dp,
+    scroll: androidx.compose.foundation.ScrollState,
+    onOpen: (SettingsPage) -> Unit,
+    query: String,
+    onQuery: (String) -> Unit,
+    onResult: (List<SettingsPage>, SettingsSearchEntry?) -> Unit,
+) {
     val source = rememberBackdropSource()
     val density = LocalDensity.current
     val statusBarPx = WindowInsets.statusBars.getTop(density)
@@ -387,18 +483,84 @@ private fun SettingsHome(state: MainUiState, bottomContentPadding: Dp, scroll: a
                 .padding(bottom = bottomContentPadding + 28.dp),
         ) {
             ScreenHeader("设置", "Olbyine ${BuildConfig.VERSION_NAME}")
-            StyleCard(state) { onOpen(SettingsPage.DISPLAY) }
-            val compact = LocalStyleSpec.current.style == UiStyle.IOS
-            SettingsSections.forEach { (title, pages) ->
-                SettingsGroup(title) {
-                    pages.forEachIndexed { index, page ->
-                        if (index > 0) GroupDivider()
-                        NavRow(page.icon, page.title, page.subtitle, badge = badgeFor(page, state), compact = compact) { onOpen(page) }
+            val spec = LocalStyleSpec.current
+            val focus = androidx.compose.ui.platform.LocalFocusManager.current
+            Row(Modifier.fillMaxWidth().padding(horizontal = spec.cardMargin).padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                OlbyineSearchField(query, onQuery, "搜索设置", Modifier.weight(1f))
+                AnimatedVisibility(
+                    query.isNotEmpty(),
+                    enter = fadeIn() + androidx.compose.animation.expandHorizontally(),
+                    exit = fadeOut() + androidx.compose.animation.shrinkHorizontally(),
+                ) {
+                    Text(
+                        "取消",
+                        Modifier.padding(start = 12.dp).clip(RoundedCornerShape(8.dp)).clickable { onQuery(""); focus.clearFocus() }.padding(4.dp),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            val compact = spec.style == UiStyle.IOS
+            val results = remember(query) { searchSettings(query) }
+            androidx.compose.animation.AnimatedContent(
+                targetState = query.isBlank(),
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                label = "settings-search",
+            ) { browsing ->
+                Column {
+                    if (browsing) {
+                        StyleCard(state) { onOpen(SettingsPage.DISPLAY) }
+                        SettingsSections.forEach { (title, pages) ->
+                            SettingsGroup(title) {
+                                pages.forEachIndexed { index, page ->
+                                    if (index > 0) GroupDivider()
+                                    NavRow(page.icon, page.title, page.subtitle, badge = badgeFor(page, state), compact = compact) { onOpen(page) }
+                                }
+                            }
+                        }
+                    } else if (results.isEmpty()) {
+                        Text(
+                            "没有找到「${query.trim()}」相关的设置",
+                            Modifier.fillMaxWidth().padding(top = 48.dp, start = 24.dp, end = 24.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    } else {
+                        SettingsGroup("${results.size} 项结果") {
+                            results.forEachIndexed { index, result ->
+                                if (index > 0) GroupDivider()
+                                SearchResultRow(result) {
+                                    focus.clearFocus()
+                                    onResult(result.path, result.entry)
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
         CompactTitleBar("设置", source, scroll, statusBarPx)
+    }
+}
+
+@Composable
+private fun SearchResultRow(result: SettingsResult, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconTile(result.icon)
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(result.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(result.trail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (result.description.isNotBlank()) {
+                Text(result.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        StyledIcon(Icons.AutoMirrored.Rounded.ArrowForwardIos, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -995,6 +1157,24 @@ private fun AudioPage(state: MainUiState, viewModel: MainViewModel) {
     }
 }
 
+/** 播放页菜单里打开的均衡器：和设置里的均衡器页是同一套内容，只是放在面板里，不用离开播放页 */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun EqualizerSheet(state: MainUiState, viewModel: MainViewModel, onDismiss: () -> Unit) {
+    GlassBottomSheet(onDismissRequest = onDismiss, protectContentScroll = true) {
+        Text(
+            "均衡器",
+            Modifier.padding(start = 24.dp, end = 24.dp, bottom = 4.dp),
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
+            EqualizerPage(state, viewModel)
+        }
+        Spacer(Modifier.windowInsetsPadding(WindowInsets.navigationBars).height(12.dp))
+    }
+}
+
 @Composable
 private fun EqualizerPage(state: MainUiState, viewModel: MainViewModel) {
     val settings = state.settings
@@ -1204,6 +1384,30 @@ private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onE
             settings.neteaseDownloadCover,
             viewModel::setNeteaseDownloadCover,
         )
+        GroupDivider()
+        SettingSwitch(
+            Icons.Rounded.FileDownloadDone,
+            "跳过重复下载",
+            "下载过、文件还在的歌不再下载；删掉文件后可以重新下载",
+            settings.downloadSkipDuplicates,
+            viewModel::setDownloadSkipDuplicates,
+        )
+        AnimatedVisibility(
+            visible = !settings.downloadSkipDuplicates,
+            enter = fadeIn(tween(OlbyineTokens.Motion.standardMs)) + expandVertically(tween(240, easing = OlbyineTokens.Motion.easeOut)),
+            exit = fadeOut(tween(OlbyineTokens.Motion.quickMs)) + shrinkVertically(tween(200, easing = OlbyineTokens.Motion.easeOut)),
+        ) {
+            Column {
+                GroupDivider()
+                SettingSwitch(
+                    Icons.AutoMirrored.Rounded.HelpOutline,
+                    "重复下载前询问",
+                    "下载过的歌再次下载时弹窗询问是否跳过；关闭后直接重新下载",
+                    settings.downloadAskDuplicates,
+                    viewModel::setDownloadAskDuplicates,
+                )
+            }
+        }
         GroupDivider()
         val folderContext = LocalContext.current
         var pathDialog by remember { mutableStateOf(false) }
@@ -1626,7 +1830,7 @@ private fun CheckRow(title: String, checked: Boolean, onChange: (Boolean) -> Uni
 @Composable
 private fun <T> ChoiceRow(icon: ImageVector, title: String, description: String, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
     val haptics = rememberHaptics()
-    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+    Column(Modifier.fillMaxWidth().settingsSearchTarget(title).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconTile(icon)
             Spacer(Modifier.width(16.dp))
@@ -1883,14 +2087,16 @@ internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() ->
     LocalSettingsOnly.current?.let { only -> if (title !in only) return }
     Column(Modifier.fillMaxWidth().padding(top = if (title.isBlank()) 14.dp else 20.dp)) {
         if (title.isNotBlank()) Overline(title, Modifier.padding(start = spec.cardMargin + 18.dp, bottom = 8.dp))
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = spec.cardMargin)
-                .clip(RoundedCornerShape(spec.cardCorner))
-                .background(cardColor()),
-            content = content,
-        )
+        androidx.compose.runtime.CompositionLocalProvider(LocalSettingsGroupTitle provides title) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = spec.cardMargin)
+                    .clip(RoundedCornerShape(spec.cardCorner))
+                    .background(cardColor()),
+                content = content,
+            )
+        }
     }
 }
 
@@ -1973,6 +2179,7 @@ private fun lerpColor(a: Color, b: Color, t: Float) = androidx.compose.ui.graphi
 internal fun SettingSwitch(icon: ImageVector, title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth()
+            .settingsSearchTarget(title)
             .clickable(role = Role.Switch) { onChange(!checked) }
             .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1991,7 +2198,7 @@ internal fun SettingSwitch(icon: ImageVector, title: String, description: String
 @Composable
 internal fun LinkRow(icon: ImageVector, title: String, description: String, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(16.dp),
+        Modifier.fillMaxWidth().settingsSearchTarget(title).clickable(onClick = onClick).padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconTile(icon)
@@ -2013,7 +2220,7 @@ private fun SliderRow(
     onValue: (Float) -> Unit,
 ) {
     var sliderValue by remember(value) { mutableFloatStateOf(value) }
-    Column(Modifier.fillMaxWidth().padding(start = 66.dp, end = 18.dp, top = 12.dp)) {
+    Column(Modifier.fillMaxWidth().settingsSearchTarget(title).padding(start = 66.dp, end = 18.dp, top = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             ValuePill(valueText(sliderValue))

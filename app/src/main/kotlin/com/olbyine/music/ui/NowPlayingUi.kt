@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -232,6 +233,7 @@ internal fun PlayerPage(
     onGoToAlbum: () -> Unit = {},
     onShareLyric: () -> Unit = {},
     onSleepTimer: () -> Unit = {},
+    onEqualizer: () -> Unit = {},
     onRemoveFromLibrary: () -> Unit = {},
     onShareSong: () -> Unit = {},
     topExtra: (@Composable () -> Unit)? = null,
@@ -283,7 +285,8 @@ internal fun PlayerPage(
                 }
                 GlassMenuItem("歌手与专辑", { close(); onInfo() }, icon = Icons.Rounded.Person)
                 GlassMenuItem("前往专辑", { close(); onGoToAlbum() }, icon = Icons.Rounded.Album, enabled = !track.id.startsWith("sc:"))
-                                                GlassMenuItem("定时关闭", { close(); onSleepTimer() }, icon = Icons.Rounded.Bedtime)
+                GlassMenuItem("定时关闭", { close(); onSleepTimer() }, icon = Icons.Rounded.Bedtime)
+                GlassMenuItem("均衡器", { close(); onEqualizer() }, icon = Icons.Rounded.Equalizer)
                 val watchMv = LocalWatchMv.current
                 if (watchMv != null && track.id.startsWith("ncm:")) {
                     GlassMenuItem("观看 MV", { close(); watchMv(track) }, icon = Icons.Rounded.OndemandVideo)
@@ -554,7 +557,17 @@ private fun PlaybackBadges(state: MainUiState, track: Track, listening: Listenin
     if (listening != null) {
         Badge(listening.appName ?: "外部播放器", color = MaterialTheme.colorScheme.primary, filled = true)
     } else {
-        QualityBadge(track, shine)
+        QualityBadge(
+            track,
+            shine,
+            AudioInfoExtras(
+                isPlaying = state.playback.isPlaying,
+                speed = state.playback.playbackSpeed,
+                transition = state.settings.transitionMode,
+                crossfadeSeconds = state.settings.crossfadeSeconds,
+                usbStatus = state.usbBitPerfectState.status,
+            ),
+        )
         val driver by com.olbyine.music.playback.usb.UsbAudioDriver.state.collectAsState()
         if (driver.status == com.olbyine.music.playback.usb.UsbDriverStatus.STREAMING) {
             Spacer(Modifier.width(6.dp))

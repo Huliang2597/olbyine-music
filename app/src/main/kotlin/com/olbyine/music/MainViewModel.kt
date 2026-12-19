@@ -42,6 +42,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -90,6 +91,7 @@ enum class LibrarySortMode(val label: String, val defaultDescending: Boolean = f
     ARTIST("艺术家"),
     ALBUM("专辑"),
     RECENT("最近导入", true),
+    EDITED("修改时间", true),
     PLAYS("播放次数", true),
     TRACK_NUMBER("曲目编号"),
 }
@@ -207,6 +209,8 @@ data class MainUiState(
     val libraryViewMode: LibraryViewMode = LibraryViewMode.LIST,
     val librarySortMode: LibrarySortMode = LibrarySortMode.TITLE,
     val librarySortDescending: Boolean = false,
+    /** 全部歌曲 / 收藏按自定义顺序排列（长按菜单按钮拖动调整） */
+    val libraryCustomOrder: Boolean = false,
     val libraryFolderId: String? = null,
     val activePlaylistId: String? = null,
     val search: String = "",
@@ -320,6 +324,12 @@ data class NeteaseDownloadState(
     val totalBytes: Long = 0L,
 )
 
+/** 下载过的歌又要下载时，等用户决定跳过还是重新下载 */
+data class DuplicateDownloadPrompt(
+    val songs: List<com.olbyine.music.data.NeteaseSong>,
+    val level: String,
+)
+
 data class CollectionResumePoint(
     val songId: Long,
     val title: String,
@@ -367,6 +377,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val downloadRecords: StateFlow<List<com.olbyine.music.data.DownloadRecord>> = _downloadRecords
     private val _neteaseDownloads = MutableStateFlow<Map<Long, NeteaseDownloadState>>(emptyMap())
     val neteaseDownloads: StateFlow<Map<Long, NeteaseDownloadState>> = _neteaseDownloads
+    private val _duplicateDownloads = MutableStateFlow<List<DuplicateDownloadPrompt>>(emptyList())
+    val duplicateDownloads: StateFlow<List<DuplicateDownloadPrompt>> = _duplicateDownloads
     private val _netease = MutableStateFlow(NeteaseUiState(account = app.netease.account.value))
     val neteaseState: StateFlow<NeteaseUiState> = _netease
     private val _kuwo = MutableStateFlow(KuwoUiState())
@@ -399,6 +411,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val viewMode = MutableStateFlow(enumPreference(KEY_VIEW_MODE, LibraryViewMode.LIST))
     private val sortMode = MutableStateFlow(enumPreference(KEY_SORT_MODE, LibrarySortMode.TITLE))
     private val sortDescending = MutableStateFlow(libraryPreferences.getBoolean(KEY_SORT_DESC, false))
+    private val customOrder = MutableStateFlow(libraryPreferences.getBoolean(KEY_SORT_CUSTOM, false))
+    // 曲库可能有几千首，顺序单独存成文件，不塞进偏好设置
+    private val customOrderFile get() = java.io.File(app.filesDir, "library_custom_order.txt")
+    private val customTrackOrder = MutableStateFlow(
+        runCatching { customOrderFile.takeIf { it.exists() }?.readLines()?.filter(String::isNotBlank) }.getOrNull().orEmpty(),
+    )
     private val folderId = MutableStateFlow<String?>(null)
     private val playlistId = MutableStateFlow<String?>(null)
     private val lyricsVisible = MutableStateFlow(false)
@@ -450,7 +468,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         combine(sortMode, folderId, playlistId, sortDescending) { sort, folder, playlist, desc ->
             SortSelection(sort, folder, playlist, desc)
         },
-    ) { tracks, playlists, query, selection ->
+        combine(customOrder, customTrackOrder) { custom, order -> if (custom) order else null },
+    ) { tracks, playlists, query, selection, custom ->
         val (selectedFilter, normalizedQuery) = query
         val (sort, folder, playlist, desc) = selection
         val chosen = playlists.firstOrNull { it.id == playlist }
@@ -463,6 +482,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .any { it.contains(normalizedQuery, ignoreCase = true) })
         }.let { filtered ->
             if (chosen != null) filtered.sortedBy { positions[it.id] ?: Int.MAX_VALUE }
+            else if (custom != null && folder == null) customSorted(filtered, custom)
             else sortTracks(filtered, sort, desc)
         }
     }.flowOn(Dispatchers.Default)
@@ -484,7 +504,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         },
         combine(viewMode, sortMode, folderId, playlistId, sortDescending) { view, sort, folder, playlist, desc ->
             LibrarySelection(view, sort, folder, playlist, desc)
-        },
+        }.combine(customOrder) { selection, custom -> selection.copy(custom = custom) },
         combine(lyricsVisible, importing, onlineLyrics, message, artworkColors) { lyrics, importing, online, message, colors ->
             TransientState(lyrics, importing, online, message, colors)
         },
@@ -515,6 +535,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             libraryViewMode = selection.view,
             librarySortMode = selection.sort,
             librarySortDescending = selection.desc,
+            libraryCustomOrder = selection.custom,
             libraryFolderId = selection.folder,
             activePlaylistId = selection.playlist,
             search = query,
@@ -635,7 +656,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         libraryPreferences.edit().putString(KEY_VIEW_MODE, value.name).apply()
     }
 
+    /** 自定义顺序：没排过的歌（新导入的）按导入时间接在最后。 */
+    private fun customSorted(tracks: List<Track>, order: List<String>): List<Track> {
+        val position = HashMap<String, Int>(order.size * 2)
+        order.forEachIndexed { index, id -> position.putIfAbsent(id, index) }
+        return tracks.sortedWith(compareBy<Track> { position[it.id] ?: Int.MAX_VALUE }.thenBy { it.addedAt }.thenBy { it.id })
+    }
+
+    fun setLibraryCustomOrder() {
+        if (customOrder.value) return
+        // 第一次切到自定义顺序时，以当前看到的排序作为起点
+        if (customTrackOrder.value.isEmpty()) {
+            saveCustomTrackOrder(sortTracks(library.tracks.value, sortMode.value, sortDescending.value).map(Track::id))
+        }
+        customOrder.value = true
+        libraryPreferences.edit().putBoolean(KEY_SORT_CUSTOM, true).apply()
+    }
+
+    /**
+     * 拖动后保存。moved 可能只是收藏或搜索结果里的那几首：只在它们原来占的位置之间重排，其他歌曲不动。
+     */
+    fun reorderLibraryTracks(moved: List<String>) {
+        val full = customSorted(library.tracks.value, customTrackOrder.value).map(Track::id)
+        val subset = moved.toHashSet()
+        val next = moved.iterator()
+        val merged = full.map { id -> if (id in subset && next.hasNext()) next.next() else id }
+        saveCustomTrackOrder(merged)
+    }
+
+    private fun saveCustomTrackOrder(ids: List<String>) {
+        customTrackOrder.value = ids
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val tmp = java.io.File(app.filesDir, "library_custom_order.txt.tmp")
+                tmp.writeText(ids.joinToString("\n"))
+                tmp.renameTo(customOrderFile)
+            }
+        }
+    }
+
     fun setLibrarySortMode(value: LibrarySortMode) {
+        if (customOrder.value) {
+            customOrder.value = false
+            libraryPreferences.edit().putBoolean(KEY_SORT_CUSTOM, false).apply()
+            if (sortMode.value == value) return
+        }
         if (sortMode.value == value) {
             setLibrarySortDescending(!sortDescending.value)
             return
@@ -1079,6 +1144,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setBackgroundStyle(value: String) = settingsRepository.setBackgroundStyle(value)
     fun setLayoutMode(value: String) = settingsRepository.setLayoutMode(value)
     fun setAlbumStyle(value: String) = settingsRepository.setAlbumStyle(value)
+    fun setAlbumSort(value: String, descending: Boolean) = settingsRepository.setAlbumSort(value, descending)
+    fun setAlbumOrder(keys: List<String>) = settingsRepository.setAlbumOrder(keys)
     fun setUiStyle(value: UiStyle) = settingsRepository.setUiStyle(value)
 
     val usbDriverState: StateFlow<com.olbyine.music.playback.usb.UsbDriverState> =
@@ -1130,6 +1197,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setNeteaseDownloadLyrics(value: Boolean) = settingsRepository.setNeteaseDownloadLyrics(value)
 
     fun setNeteaseDownloadCover(value: Boolean) = settingsRepository.setNeteaseDownloadCover(value)
+
+    fun setDownloadSkipDuplicates(value: Boolean) = settingsRepository.setDownloadSkipDuplicates(value)
+
+    fun setDownloadAskDuplicates(value: Boolean) = settingsRepository.setDownloadAskDuplicates(value)
 
     fun backupJson(): String = app.backup.exportJson()
 
@@ -1359,9 +1430,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (paused.isNotEmpty()) message.value = "继续 ${paused.size} 个下载"
     }
 
-    fun downloadNeteaseSong(song: com.olbyine.music.data.NeteaseSong, level: String) {
-        if (_neteaseDownloads.value[song.id]?.let { !it.done && !it.failed && !it.paused } == true) return
-        startNeteaseDownload(song, level)
+    fun downloadNeteaseSong(song: com.olbyine.music.data.NeteaseSong, level: String) = downloadNeteaseSongs(listOf(song), level)
+
+    private fun isDownloading(songId: Long): Boolean =
+        _neteaseDownloads.value[songId]?.let { !it.done && !it.failed && !it.paused } == true
+
+    fun downloadNeteaseSongs(songs: List<com.olbyine.music.data.NeteaseSong>, level: String) {
+        val wanted = songs.distinctBy { it.id }.filterNot { isDownloading(it.id) }
+        if (wanted.isEmpty()) return
+        val settings = settingsRepository.settings.value
+        if (!settings.downloadSkipDuplicates && !settings.downloadAskDuplicates) {
+            wanted.forEach { startNeteaseDownload(it, level) }
+            return
+        }
+        viewModelScope.launch {
+            // 暂停着的是还没下完的，接着下就行，不算重复
+            val paused = _neteaseDownloads.value.filterValues { it.paused }.keys
+            val existing = app.neteaseDownloader.alreadyDownloaded(wanted.filter { it.id !in paused }, app.downloadRecords.all())
+            val (duplicates, fresh) = wanted.partition { it.id in existing }
+            fresh.filterNot { isDownloading(it.id) }.forEach { startNeteaseDownload(it, level) }
+            if (duplicates.isEmpty()) return@launch
+            if (settings.downloadSkipDuplicates) {
+                message.value = when {
+                    wanted.size == 1 -> "「${duplicates.first().title}」已经下载过，已跳过"
+                    fresh.isEmpty() -> "这 ${duplicates.size} 首都已经下载过，已跳过"
+                    else -> "已跳过 ${duplicates.size} 首下载过的歌曲，开始下载 ${fresh.size} 首"
+                }
+                return@launch
+            }
+            _duplicateDownloads.update { waiting ->
+                val asked = waiting.flatMap { it.songs }.mapTo(HashSet()) { it.id }
+                val asking = duplicates.filter { it.id !in asked }
+                if (asking.isEmpty()) waiting else waiting + DuplicateDownloadPrompt(asking, level)
+            }
+        }
+    }
+
+    fun resolveDuplicateDownload(prompt: DuplicateDownloadPrompt, downloadAgain: Boolean) {
+        if (prompt !in _duplicateDownloads.value) return
+        _duplicateDownloads.update { it - prompt }
+        if (downloadAgain) prompt.songs.filterNot { isDownloading(it.id) }.forEach { startNeteaseDownload(it, prompt.level) }
     }
 
     private fun startNeteaseDownload(song: com.olbyine.music.data.NeteaseSong, level: String) {
@@ -1731,6 +1839,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         message.value = if (removed != null) "已从歌单移除「${removed.title}」" else "移除失败"
     }
 
+    fun removeSongsFromLxPlaylistAt(id: String, indices: Collection<Int>) {
+        val removed = app.lxPlaylists.removeSongsAt(id, indices)
+        val playlist = app.lxPlaylists.find(id)
+        loadLxPlaylists()
+        if (playlist != null && _kuwo.value.collectionId == "lx:$id") {
+            _kuwo.value = _kuwo.value.copy(collection = playlist.toCollection())
+        }
+        message.value = if (removed > 0) "已从歌单移除 $removed 首" else "移除失败"
+    }
+
     fun removeSongFromLxPlaylist(id: String, songId: Long) {
         val title = app.lxPlaylists.find(id)?.songs?.firstOrNull { it.id == songId }?.title
         app.lxPlaylists.removeSong(id, songId)
@@ -2086,25 +2204,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun matchSongs(songs: List<RemoteSong>, tracks: List<Track>): Map<String, String> {
         fun key(value: String) = OnlineMetadataRepository.normalize(value)
-        fun bare(value: String) = key(value.replace(Regex("[(（\\[【].*?[)）\\]】]"), ""))
-        val byTitle = tracks.groupBy { bare(it.title) }
+        val version = com.olbyine.music.data.SongVersion
+        val byTitle = tracks.groupBy { version.bare(it.title) }
         val result = HashMap<String, String>()
         for (song in songs) {
-            val candidates = byTitle[bare(song.title)].orEmpty()
-            if (candidates.isEmpty()) continue
             val artists = song.artists.map(::key).filter(String::isNotBlank)
-            val best = candidates.maxByOrNull { track ->
+            fun artistMatches(track: Track): Boolean {
                 val local = key(track.artist)
-                var score = 0
-                if (key(track.title) == key(song.title)) score += 2
-                if (artists.any { it.isNotBlank() && (local.contains(it) || it.contains(local)) }) score += 4
-                if (song.durationMs > 0 && abs(track.durationMs - song.durationMs) < 4_000) score += 1
-                score
-            } ?: continue
-            val local = key(best.artist)
-            val artistOk = artists.isEmpty() || local.isBlank() || best.artist == "未知艺术家" ||
-                artists.any { local.contains(it) || it.contains(local) }
-            if (artistOk) result[song.id] = best.id
+                return local.isNotBlank() && artists.any { local.contains(it) || it.contains(local) }
+            }
+            // 先排除不是同一首的（版本不同、时长差太多、歌手不对），再从剩下的里挑最像的
+            val best = byTitle[version.bare(song.title)].orEmpty()
+                .filter { track ->
+                    version.sameRecording(song.title, song.durationMs, track.title, track.durationMs) &&
+                        (artists.isEmpty() || track.artist.isBlank() || track.artist == "未知艺术家" || artistMatches(track))
+                }
+                .maxByOrNull { track ->
+                    var score = 0
+                    if (key(track.title) == key(song.title)) score += 2
+                    if (artistMatches(track)) score += 4
+                    if (song.durationMs > 0 && abs(track.durationMs - song.durationMs) < 4_000) score += 1
+                    score
+                } ?: continue
+            result[song.id] = best.id
         }
         return result
     }
@@ -2179,6 +2301,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         if (externalJob != null) externalMonitor.stop()
+        // 倒计时跑在这个 ViewModel 里，它没了倒计时也就停了，通知不能留着
+        sleepNotifier.release()
         super.onCleared()
     }
 
@@ -2303,12 +2427,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         metadataJob = viewModelScope.launch {
             val errors = mutableListOf<String>()
             if (text) {
-                runCatching { library.updateMetadata(track.id, candidate.title, candidate.artist, candidate.album) }
+                runCatching { library.updateMetadata(track.id, candidate.title, candidate.artist, candidate.album, edited = true) }
                     .onFailure { errors += "信息" }
             }
             if (cover) {
                 try {
-                    library.setCover(track.id, metadataRepository.downloadCover(candidate))
+                    library.setCover(track.id, metadataRepository.downloadCover(candidate), edited = true)
                 } catch (error: Throwable) {
                     if (error is CancellationException) throw error
                     errors += "封面"
@@ -2650,6 +2774,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun removeScanFolder(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            library.removeFolder(uri)
+            _scanFolders.value = library.grantedFolders()
+        }
+    }
+
     suspend fun subfolders(treeUri: Uri, documentId: String?) = library.subfolders(treeUri, documentId)
 
     fun importFolders(targets: List<com.olbyine.music.data.MusicLibraryRepository.ScanTarget>) {
@@ -2909,7 +3040,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val albumRequest: StateFlow<String?> = _albumRequest
 
     fun openAlbumOf(track: Track) {
-        _albumRequest.value = OnlineMetadataRepository.normalize(track.album) + "\u0000" + OnlineMetadataRepository.normalize(track.albumOwner)
+        // 专辑会按专辑名合并，key 不一定等于这首歌自己的「专辑名 + 专辑艺术家」，直接找它所在的那张
+        _albumRequest.value = buildAlbums(library.tracks.value).firstOrNull { album -> album.tracks.any { it.id == track.id } }?.key
+            ?: (OnlineMetadataRepository.normalize(track.album) + "\u0000" + OnlineMetadataRepository.normalize(track.albumOwner))
         collapseNowPlaying()
         navigateTo(AppDestination.LIBRARY)
     }
@@ -3283,9 +3416,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _netease.value = _netease.value.copy(openPlaylist = playlist, songs = emptyList(), songsLoading = true, songsPartial = false, message = null, localMatches = emptyMap())
         neteaseJob?.cancel()
         neteaseJob = viewModelScope.launch {
+            neteasePlaylistPage(playlist, cached).collect { page ->
+                val now = _netease.value
+                if (now.openPlaylist?.id != playlist.id) return@collect
+                _netease.value = now.copy(
+                    openPlaylist = page.openPlaylist,
+                    songs = page.songs,
+                    songsLoading = page.songsLoading,
+                    songsPartial = page.songsPartial,
+                    localMatches = page.localMatches,
+                    message = page.message ?: now.message,
+                )
+            }
+        }
+    }
+
+    /** 歌单内容：先出缓存，再逐批读在线的，同时匹配本地已有的歌。流媒体主页和「歌单管理」打开的歌单共用这一份 */
+    fun neteasePlaylistPage(
+        playlist: com.olbyine.music.data.NeteasePlaylistSummary,
+        cached: Boolean = true,
+    ): kotlinx.coroutines.flow.Flow<NeteaseUiState> {
+        var page = NeteaseUiState(openPlaylist = playlist, songsLoading = true)
+        return kotlinx.coroutines.flow.flow {
+            page = NeteaseUiState(openPlaylist = playlist, songsLoading = true)
+            emit(page)
             val matched = HashMap<Long, String>()
-            suspend fun show(songs: List<com.olbyine.music.data.NeteaseSong>, loading: Boolean, partial: Boolean = false) {
-                if (_netease.value.openPlaylist?.id != playlist.id) return
+            suspend fun match(songs: List<com.olbyine.music.data.NeteaseSong>): Map<Long, String> {
                 val fresh = songs.filter { it.id !in matched }
                 if (fresh.isNotEmpty()) {
                     val more = withContext(Dispatchers.Default) {
@@ -3294,39 +3450,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     matched.putAll(more)
                 }
-                if (_netease.value.openPlaylist?.id != playlist.id) return
-                _netease.value = _netease.value.copy(
-                    songs = songs,
-                    songsLoading = loading,
-                    songsPartial = partial,
-                    localMatches = songs.mapNotNull { song -> matched[song.id]?.let { song.id to it } }.toMap(),
+                return songs.mapNotNull { song -> matched[song.id]?.let { song.id to it } }.toMap()
+            }
+            val saved = if (cached) netease.cachedSongs(playlist.id) else null
+            if (!saved.isNullOrEmpty()) {
+                page = page.copy(songs = saved, songsLoading = false, localMatches = match(saved))
+                emit(page)
+            }
+            var best = saved.orEmpty()
+            netease.collectionStream(playlist).collect { batch ->
+                if (!batch.complete && batch.songs.size < best.size) return@collect
+                best = batch.songs
+                val summary = batch.summary.copy(
+                    kind = playlist.kind,
+                    liked = playlist.liked || batch.summary.liked,
+                    own = playlist.own,
+                    name = batch.summary.name.ifBlank { playlist.name },
+                    coverUrl = batch.summary.coverUrl ?: playlist.coverUrl,
                 )
+                page = page.copy(
+                    openPlaylist = summary,
+                    songs = batch.songs,
+                    songsLoading = false,
+                    songsPartial = batch.songs.size < summary.trackCount,
+                    localMatches = match(batch.songs),
+                )
+                emit(page)
             }
-            try {
-                val saved = if (cached) netease.cachedSongs(playlist.id) else null
-                if (!saved.isNullOrEmpty()) show(saved, loading = false)
-                var best = saved.orEmpty()
-                netease.collectionStream(playlist).collect { batch ->
-                    if (!batch.complete && batch.songs.size < best.size) return@collect
-                    best = batch.songs
-                    val summary = batch.summary.copy(
-                        kind = playlist.kind,
-                        liked = playlist.liked || batch.summary.liked,
-                        own = playlist.own,
-                        name = batch.summary.name.ifBlank { playlist.name },
-                        coverUrl = batch.summary.coverUrl ?: playlist.coverUrl,
-                    )
-                    if (_netease.value.openPlaylist?.id == playlist.id) {
-                        _netease.value = _netease.value.copy(openPlaylist = summary)
-                    }
-                    show(batch.songs, loading = false, partial = batch.songs.size < summary.trackCount)
-                }
-                if (_netease.value.openPlaylist?.id == playlist.id) _netease.value = _netease.value.copy(songsPartial = false)
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                _netease.value = _netease.value.copy(songsLoading = false, message = error.message ?: "读取歌单失败")
-            }
+            page = page.copy(songsPartial = false)
+            emit(page)
+        }.catch { error ->
+            emit(page.copy(songsLoading = false, songsPartial = false, message = error.message ?: "读取歌单失败"))
         }
+    }
+
+    /** 从歌单移出后，当前打开的列表里也跟着去掉 */
+    fun dropNeteaseSongs(ids: List<Long>) {
+        val gone = ids.toHashSet()
+        _netease.value = _netease.value.let { now -> now.copy(songs = now.songs.filter { it.id !in gone }) }
     }
 
     fun pausePlayback() = playback.pause()
@@ -3409,6 +3570,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _sleepTimer = MutableStateFlow(SleepTimerUiState())
     val sleepTimer: StateFlow<SleepTimerUiState> = _sleepTimer
     private var sleepJob: Job? = null
+    private val sleepNotifier = com.olbyine.music.playback.SleepTimerNotifier(application.applicationContext).also {
+        it.onCancel { if (_sleepTimer.value.active) clearSleepTimer() }
+    }
 
     fun openSleepTimer() {
         _sleepTimer.value = _sleepTimer.value.copy(open = true)
@@ -3440,9 +3604,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 delay(1000L)
             }
             _sleepTimer.value = SleepTimerUiState()
+            sleepNotifier.hide()
             playback.pause()
             message.value = "定时关闭：已暂停播放"
         }
+        sleepNotifier.showCountdown(endsAt)
         message.value = "将在 ${sleepLabel(seconds)} 后暂停播放"
     }
 
@@ -3461,12 +3627,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sleepJob?.cancel()
         val startId = uiState.value.currentTrack?.id
         _sleepTimer.value = SleepTimerUiState(open = true, endOfTrack = true)
+        sleepNotifier.showEndOfTrack(uiState.value.currentTrack?.title)
         message.value = "本曲结束后暂停播放"
         sleepJob = viewModelScope.launch {
             playback.state.map { it.currentMediaId }.distinctUntilChanged().collect { mediaId ->
                 if (mediaId != null && mediaId != startId) {
                     playback.pause()
                     _sleepTimer.value = SleepTimerUiState()
+                    sleepNotifier.hide()
                     message.value = "定时关闭：本曲已结束，已暂停播放"
                     sleepJob?.cancel()
                 }
@@ -3478,6 +3646,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sleepJob?.cancel()
         sleepJob = null
         _sleepTimer.value = SleepTimerUiState()
+        sleepNotifier.hide()
         message.value = "已关闭定时关闭"
     }
 
@@ -3534,7 +3703,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         shuffle: Boolean = false,
         source: String? = null,
         startMs: Long = 0L,
-    ) = playNeteaseQueue(songs, index, shuffle, source, startMs, openPlayer = true, guardCurrent = true)
+        page: NeteaseUiState = _netease.value,
+    ) = playNeteaseQueue(songs, index, shuffle, source, startMs, openPlayer = true, guardCurrent = true, page = page)
 
 
     private fun playNeteaseQueue(
@@ -3545,9 +3715,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startMs: Long,
         openPlayer: Boolean,
         guardCurrent: Boolean,
+        page: NeteaseUiState = _netease.value,
     ) {
 
-        val state = _netease.value
+        val state = page
         val online = settingsRepository.settings.value.neteaseOnline
         val local = library.tracks.value.associateBy(Track::id)
         val chosen = songs.getOrNull(index) ?: return
@@ -3576,7 +3747,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 source?.let { key ->
                     val parts = key.split(":")
                     if (parts.size >= 3) {
-                        val open = _netease.value.openPlaylist
+                        val open = state.openPlaylist
                         PlayOrigin(
                             kind = parts[0] + ":" + parts[1],
                             id = parts[2],
@@ -3605,12 +3776,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         playResolved()
     }
 
-    fun resumeNeteaseCollection(key: String, songs: List<com.olbyine.music.data.NeteaseSong>) {
+    fun resumeNeteaseCollection(
+        key: String,
+        songs: List<com.olbyine.music.data.NeteaseSong>,
+        page: NeteaseUiState = _netease.value,
+    ) {
         val point = _collectionResume.value[key] ?: return
         if (songs.isEmpty()) return
         val index = songs.indexOfFirst { it.id == point.songId }
-        if (index < 0) playNeteaseSongs(songs, 0, source = key)
-        else playNeteaseSongs(songs, index, source = key, startMs = point.positionMs)
+        if (index < 0) playNeteaseSongs(songs, 0, source = key, page = page)
+        else playNeteaseSongs(songs, index, source = key, startMs = point.positionMs, page = page)
     }
 
     fun toggleNeteaseLike(id: Long) {
@@ -3704,6 +3879,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val songs = runCatching { netease.search(query, 1).songs }.getOrDefault(emptyList())
                 val match = songs.firstOrNull { song ->
                     if (bare(song.title) != bare(track.title) && n(song.title) != n(track.title)) return@firstOrNull false
+                    if (!com.olbyine.music.data.SongVersion.sameVersion(song.title, track.title)) return@firstOrNull false
                     val artistOk = unknownArtist || song.artists.any { a -> n(a).isNotBlank() && (n(track.artist).contains(n(a)) || n(a).contains(n(firstArtist))) }
                     val durationOk = track.durationMs > 0 && song.durationMs > 0 && kotlin.math.abs(song.durationMs - track.durationMs) <= 3_000
                     val albumOk = track.album.isNotBlank() && n(song.album) == n(track.album)
@@ -3720,8 +3896,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val neteaseIdCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
 
-    fun saveNeteasePlaylistLocally() {
-        val state = _netease.value
+    fun saveNeteasePlaylistLocally(state: NeteaseUiState = _netease.value) {
         val playlist = state.openPlaylist ?: return
         val ids = state.songs.mapNotNull { state.localMatches[it.id] }.distinct()
         if (ids.isEmpty()) {
@@ -3806,7 +3981,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateMetadata(track: Track, title: String, artist: String, album: String) {
-        viewModelScope.launch { library.updateMetadata(track.id, title, artist, album) }
+        viewModelScope.launch { library.updateMetadata(track.id, title, artist, album, edited = true) }
     }
 
     private var composerJob: Job? = null
@@ -4248,6 +4423,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             LibrarySortMode.ARTIST -> compareBy<Track> { SortKeys.of(it.artist) }.thenBy { SortKeys.of(it.title) }
             LibrarySortMode.ALBUM -> compareBy<Track> { SortKeys.of(it.album) }.then(AlbumOrder)
             LibrarySortMode.RECENT -> compareBy<Track> { it.addedAt }.thenBy { it.id }
+            // 改过信息的排前面（越近改的越靠前），没改过的按导入时间
+            LibrarySortMode.EDITED -> compareBy<Track> { it.editedAt }.thenBy { it.addedAt }.thenBy { it.id }
             LibrarySortMode.PLAYS -> compareBy<Track> { it.playCount }.thenBy { it.lastPlayedAt }.thenBy { SortKeys.of(it.title) }
             LibrarySortMode.TRACK_NUMBER -> compareBy<Track> { SortKeys.of(it.albumOwner) }.thenBy { SortKeys.of(it.album) }.then(AlbumOrder)
         }
@@ -4256,19 +4433,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun buildAlbums(tracks: List<Track>): List<com.olbyine.music.data.Album> =
         tracks.filterNot { it.isOnline }
-            .groupBy { OnlineMetadataRepository.normalize(it.album) + "\u0000" + OnlineMetadataRepository.normalize(it.albumOwner) }
-            .map { (key, songs) ->
+            .groupBy { OnlineMetadataRepository.normalize(it.album) }
+            .flatMap { (title, songs) ->
+                val unknown = title.isEmpty() || songs.first().album == "未知专辑"
+                // 没有专辑名的歌仍按歌手分开，免得所有「未知专辑」挤成一张
+                if (unknown) songs.groupBy { OnlineMetadataRepository.normalize(it.albumOwner) }.values.toList()
+                else splitSameTitle(songs)
+            }
+            .map { songs ->
                 val ordered = songs.sortedWith(AlbumOrder)
                 val head = ordered.first()
+                val owners = ordered.map { it.albumOwner }.filter(String::isNotBlank)
+                val explicit = ordered.mapNotNull { it.albumArtist?.takeIf(String::isNotBlank) }
+                val artist = when {
+                    owners.distinctBy(OnlineMetadataRepository::normalize).size <= 1 -> owners.firstOrNull() ?: head.albumOwner
+                    explicit.isNotEmpty() -> explicit.groupingBy { it }.eachCount().maxBy { it.value }.key
+                    else -> owners.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.let { counts ->
+                        if (counts.size > 1 && counts[0].value == counts[1].value) "群星" else counts[0].key
+                    }
+                }
                 com.olbyine.music.data.Album(
-                    key = key,
+                    key = OnlineMetadataRepository.normalize(head.album) + "\u0000" + OnlineMetadataRepository.normalize(artist),
                     title = head.album,
-                    artist = head.albumOwner,
+                    artist = artist,
                     year = ordered.firstNotNullOfOrNull { it.year.takeIf { year -> year > 0 } } ?: 0,
                     tracks = ordered,
                 )
             }
+            .groupBy { it.key }.map { (_, same) ->
+                if (same.size == 1) same[0] else same[0].copy(tracks = same.flatMap { it.tracks }.sortedWith(AlbumOrder))
+            }
             .sortedWith(compareBy<com.olbyine.music.data.Album> { it.title == "未知专辑" }.thenBy { SortKeys.of(it.title) })
+
+    /**
+     * 同名专辑的歌默认合并成一张；只有每首歌都明确写了专辑艺术家、且彼此既不同名又没有共同歌手时才分开
+     * （例如两张不同歌手的《Greatest Hits》）。合辑、feat. 歌曲、没填专辑艺术家的歌都会并到一起。
+     */
+    private fun splitSameTitle(songs: List<Track>): List<List<Track>> {
+        if (songs.size <= 1) return listOf(songs)
+        val norm = OnlineMetadataRepository::normalize
+        fun artists(track: Track) = track.artist.split(" / ", "/", "、", ";", " & ", ",", " feat. ", " ft. ").map { norm(it) }.filter(String::isNotEmpty).toSet()
+        val explicit = songs.map { it.albumArtist?.takeIf(String::isNotBlank)?.let(norm) }
+        if (explicit.any { it == null } || explicit.distinct().size <= 1) return listOf(songs)
+        val parent = IntArray(songs.size) { it }
+        fun find(i: Int): Int { var x = i; while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x] }; return x }
+        val names = songs.map(::artists)
+        for (i in songs.indices) for (j in i + 1 until songs.size) {
+            if (explicit[i] == explicit[j] || names[i].any(names[j]::contains)) parent[find(i)] = find(j)
+        }
+        return songs.indices.groupBy(::find).values.map { group -> group.map(songs::get) }
+    }
 
     private data class TransientState(
         val lyricsVisible: Boolean,
@@ -4304,6 +4518,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val folder: String?,
         val playlist: String?,
         val desc: Boolean,
+        val custom: Boolean = false,
     )
 
     private data class SortSelection(
@@ -4347,6 +4562,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val KEY_VIEW_MODE = "view_mode"
         const val KEY_SORT_MODE = "sort_mode"
         const val KEY_SORT_DESC = "sort_desc"
+        const val KEY_SORT_CUSTOM = "sort_custom"
         const val NOT_FOUND_RETRY_MS = 6 * 60 * 60_000L
         const val UPSTREAM_RETRY_MS = 30 * 60_000L
         const val AUTOMATIC_LYRICS_START_DELAY_MS = 2_000L

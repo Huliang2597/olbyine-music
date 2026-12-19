@@ -643,7 +643,6 @@ internal fun NeteaseSongRow(song: NeteaseSong, current: Boolean, number: Int? = 
         label = "row-title",
     )
     var copyMenu by remember { mutableStateOf(false) }
-    val shareContext = LocalContext.current
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
             .background(highlight)
@@ -712,15 +711,7 @@ internal fun NeteaseSongRow(song: NeteaseSong, current: Boolean, number: Int? = 
         }
         val like = LocalNeteaseLike.current
         if (like != null) {
-            val track = remember(song) { song.toTrack() }
-            HeartWithMenu(
-                track = { track },
-                liked = like.isLiked(song.id),
-                onToggle = { like.toggle(song.id) },
-                iconSize = 20.dp,
-                minSize = 40.dp,
-                onShare = { shareNeteaseSong(shareContext, song.title, song.artists.joinToString(" / "), song.id) },
-            )
+            NeteaseSongHeart(song, liked = like.isLiked(song.id), onToggle = { like.toggle(song.id) })
         }
     }
 }

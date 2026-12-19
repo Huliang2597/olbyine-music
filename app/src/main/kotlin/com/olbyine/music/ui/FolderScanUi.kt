@@ -4,7 +4,9 @@ import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -50,13 +52,14 @@ import androidx.compose.ui.unit.dp
 import com.olbyine.music.data.MusicLibraryRepository.ScanFolder
 import com.olbyine.music.data.MusicLibraryRepository.ScanTarget
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun FolderScanSheet(
     folders: List<ScanFolder>,
     importing: Boolean,
     loadSubfolders: suspend (Uri, String?) -> List<Pair<String, String>>,
     onAddFolder: () -> Unit,
+    onRemoveFolder: (Uri) -> Unit,
     onScan: (List<ScanTarget>) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -64,6 +67,7 @@ internal fun FolderScanSheet(
     val parts = remember { mutableStateMapOf<String, Map<String, String>>() }
     var expanded by remember { mutableStateOf<String?>(null) }
     var known by remember { mutableStateOf<Set<String>?>(null) }
+    var removing by remember { mutableStateOf<ScanFolder?>(null) }
     LaunchedEffect(folders) {
         val keys = folders.map { it.uri.toString() }.toSet()
         known?.let { before -> (keys - before).forEach { wholes[it] = true } }
@@ -83,7 +87,7 @@ internal fun FolderScanSheet(
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             Text("扫描文件夹", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             Text(
-                "可以勾选多个文件夹一起扫描；点文件夹右侧的箭头只选其中几个子文件夹。",
+                "可以勾选多个文件夹一起扫描；点文件夹右侧的箭头只选其中几个子文件夹；长按文件夹可以移除。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
@@ -103,9 +107,10 @@ internal fun FolderScanSheet(
                 val open = expanded == key
                 Column(itemMotion()) {
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
-                            if (chosen.isNotEmpty()) parts.remove(key) else wholes[key] = wholes[key] != true
-                        }.padding(horizontal = 8.dp, vertical = 8.dp),
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).combinedClickable(
+                            onClick = { if (chosen.isNotEmpty()) parts.remove(key) else wholes[key] = wholes[key] != true },
+                            onLongClick = { removing = folder },
+                        ).padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Tick(checked = wholes[key] == true || chosen.isNotEmpty(), partial = chosen.isNotEmpty())
@@ -144,6 +149,21 @@ internal fun FolderScanSheet(
             )
         }
         Spacer(Modifier.navigationBarsPadding().height(8.dp))
+    }
+    removing?.let { folder ->
+        ConfirmDialog(
+            title = "移除文件夹",
+            message = "从扫描列表里移除「${folder.name.substringAfterLast('/').ifBlank { folder.name }}」？手机里的文件和已导入的歌曲都不会删除。",
+            confirmLabel = "移除",
+            onConfirm = {
+                val key = folder.uri.toString()
+                wholes.remove(key)
+                parts.remove(key)
+                if (expanded == key) expanded = null
+                onRemoveFolder(folder.uri)
+            },
+            onDismiss = { removing = null },
+        )
     }
 }
 

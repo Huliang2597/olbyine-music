@@ -29,6 +29,14 @@
 - Media3 renderer and adapter from Gramophone (https://github.com/FoedusProgramme/Gramophone, module `misc/alacdecoder`), GPL-3.0-or-later; see `licenses/GPL-3.0.txt`.
 - Bitstream decoder from Java-Apple-Lossless-decoder (https://github.com/soiaf/Java-Apple-Lossless-decoder, Peter McQuillan), BSD-3-Clause. Original notices are kept in `alac-decoder/`.
 
+## APE / DST decoders (FFmpeg)
+
+`playback/ApeDecoder.kt` is a Kotlin port of FFmpeg's `libavcodec/apedec.c` and `libavformat/ape.c` (Monkey's Audio), and the `DstDecoder` class in `playback/DsdSupport.kt` is a port of `libavcodec/dstdec.c` (SACD Direct Stream Transfer). FFmpeg is licensed under the GNU Lesser General Public License, version 2.1 or later; the original copyright notices belong to their authors (Kostya Shishkov, Peter Ross and the FFmpeg developers). Source: https://ffmpeg.org/. SACD ISO layout follows the public Scarlet Book structures documented by sacd-ripper.
+
+## FFmpeg libraries
+
+`libavformat.so`, `libavcodec.so`, `libswresample.so` and `libavutil.so` are FFmpeg 6.1.2 (https://ffmpeg.org/), built as an LGPL-only configuration (no `--enable-gpl`, no non-free parts) with audio demuxers / decoders only, and dynamically linked by `libolbyineff.so` to play TTA, TAK, WavPack, Musepack, WMA, RealAudio, AC-3 / E-AC-3, DTS, MPEG-1/2 audio, Matroska audio and similar formats. FFmpeg is licensed under the GNU Lesser General Public License, version 2.1 or later (see `licenses/FFmpeg-LGPL-2.1.txt`). The exact build configuration is in `tools/build_ffmpeg.sh`; the unmodified source is available from https://ffmpeg.org/releases/ffmpeg-6.1.2.tar.xz. The shared libraries can be replaced with a compatible build of your own.
+
 ## Liquid glass
 
 - Kyant0/AndroidLiquidGlass (https://github.com/Kyant0/AndroidLiquidGlass), Apache-2.0 — lens, refraction and highlight shaders ported.

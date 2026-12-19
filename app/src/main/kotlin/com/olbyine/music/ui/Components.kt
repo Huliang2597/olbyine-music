@@ -605,7 +605,17 @@ internal fun Badge(text: String, modifier: Modifier = Modifier, color: Color = M
             )
             .padding(horizontal = 6.dp, vertical = 1.5.dp),
     ) {
-        Text(text, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.6.sp), color = color, maxLines = 1)
+        // 地方不够时不换行（换行会把后半截藏掉，只剩个空壳），而是把字号一点点缩到放得下
+        val base = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.6.sp)
+        var shrink by remember(text) { mutableStateOf(1f) }
+        Text(
+            text,
+            style = if (shrink < 1f) base.copy(fontSize = base.fontSize * shrink, letterSpacing = base.letterSpacing * shrink) else base,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+            onTextLayout = { if (it.didOverflowWidth && shrink > .62f) shrink = (shrink - .06f).coerceAtLeast(.62f) },
+        )
     }
 }
 
@@ -1466,6 +1476,7 @@ internal fun formatTotalDuration(value: Long): String {
 }
 
 internal fun Track.formatLabel(): String? {
+    com.olbyine.music.playback.FfmpegAudio.codecOfMime(mimeType)?.let { return com.olbyine.music.playback.FfmpegAudio.codecLabel(it) }
     val extension = displayName.substringAfterLast('.', "").lowercase()
     val mime = mimeType.orEmpty().lowercase()
     return when {
@@ -1474,7 +1485,15 @@ internal fun Track.formatLabel(): String? {
         extension == "mp3" || "mpeg" in mime -> "MP3"
         extension in setOf("wav", "wave") || "wav" in mime -> "WAV"
         extension in setOf("dsf", "dff") -> "DSD"
-        extension in setOf("ogg", "opus", "ape", "aac", "aiff", "aif", "wma") -> extension.uppercase()
+        extension in setOf("ogg", "opus", "ape", "aac", "aiff", "aif", "wma", "tta", "tak", "mpc", "mka", "ac3", "dts", "amr", "caf", "w64") -> extension.uppercase()
+        extension == "wv" -> "WavPack"
+        extension in setOf("eac3", "ec3") -> "E-AC3"
+        extension in setOf("dtshd", "dtsma") -> "DTS-HD"
+        extension in setOf("mp2", "m2a", "mpa") -> "MP2"
+        extension in setOf("mp1", "m1a") -> "MPEG 音频"
+        extension in setOf("ra", "rma", "rm") -> "RealAudio"
+        extension in setOf("thd", "truehd", "mlp") -> "TrueHD"
+        com.olbyine.music.playback.FfmpegAudio.isFfmpegName(displayName) -> extension.uppercase()
         else -> null
     }
 }

@@ -124,6 +124,12 @@ class SettingsRepository(context: Context) {
 
     fun setAlbumStyle(value: String) = update { it.copy(albumStyle = value.takeIf { v -> v in ALBUM_STYLES } ?: "grid") }
 
+    fun setAlbumSort(value: String, descending: Boolean) = update {
+        it.copy(albumSort = value.takeIf { v -> v in ALBUM_SORTS } ?: "title", albumSortDescending = descending)
+    }
+
+    fun setAlbumOrder(keys: List<String>) = update { it.copy(albumOrder = keys.distinct()) }
+
     fun setUsbDirectDriver(value: Boolean) = update { it.copy(usbDirectDriver = value) }
 
     fun setImportMinDuration(seconds: Int) = update { it.copy(importMinDurationSec = seconds.coerceIn(0, 600)) }
@@ -168,6 +174,10 @@ class SettingsRepository(context: Context) {
     fun setNeteaseDownloadLyrics(value: Boolean) = update { it.copy(neteaseDownloadLyrics = value) }
 
     fun setNeteaseDownloadCover(value: Boolean) = update { it.copy(neteaseDownloadCover = value) }
+
+    fun setDownloadSkipDuplicates(value: Boolean) = update { it.copy(downloadSkipDuplicates = value) }
+
+    fun setDownloadAskDuplicates(value: Boolean) = update { it.copy(downloadAskDuplicates = value) }
 
     fun setKuwoQualityWifi(value: String) = update { it.copy(kuwoQualityWifi = value) }
 
@@ -258,6 +268,9 @@ class SettingsRepository(context: Context) {
             .putString(KEY_UI_STYLE, next.uiStyle.name)
             .putString(KEY_LAYOUT_MODE, next.layoutMode)
             .putString(KEY_ALBUM_STYLE, next.albumStyle)
+            .putString(KEY_ALBUM_SORT, next.albumSort)
+            .putBoolean(KEY_ALBUM_SORT_DESC, next.albumSortDescending)
+            .putString(KEY_ALBUM_ORDER, next.albumOrder.joinToString("\n"))
             .putBoolean(KEY_USB_DIRECT, next.usbDirectDriver)
             .putInt(KEY_IMPORT_MIN, next.importMinDurationSec)
             .putBoolean(KEY_IMPORT_DUPLICATES, next.importSkipDuplicates)
@@ -287,6 +300,8 @@ class SettingsRepository(context: Context) {
             .putString(KEY_NETEASE_DOWNLOAD_QUALITY, next.neteaseDownloadQuality)
             .putBoolean(KEY_NETEASE_DOWNLOAD_LYRICS, next.neteaseDownloadLyrics)
             .putBoolean(KEY_NETEASE_DOWNLOAD_COVER, next.neteaseDownloadCover)
+            .putBoolean(KEY_DOWNLOAD_SKIP_DUPLICATES, next.downloadSkipDuplicates)
+            .putBoolean(KEY_DOWNLOAD_ASK_DUPLICATES, next.downloadAskDuplicates)
             .putString(KEY_KUWO_QUALITY_WIFI, next.kuwoQualityWifi)
             .putString(KEY_KUWO_QUALITY_MOBILE, next.kuwoQualityMobile)
             .putBoolean(KEY_OPEN_PLAYER_ON_PLAY, next.openPlayerOnPlay)
@@ -389,6 +404,9 @@ class SettingsRepository(context: Context) {
             uiStyle = runCatching { UiStyle.valueOf(s(KEY_UI_STYLE, null) ?: UiStyle.IOS.name) }.getOrDefault(UiStyle.IOS),
             layoutMode = s(KEY_LAYOUT_MODE, null)?.takeIf { it in LAYOUT_MODES } ?: "auto",
             albumStyle = s(KEY_ALBUM_STYLE, null)?.takeIf { it in ALBUM_STYLES } ?: "grid",
+            albumSort = s(KEY_ALBUM_SORT, null)?.takeIf { it in ALBUM_SORTS } ?: "title",
+            albumSortDescending = b(KEY_ALBUM_SORT_DESC, false),
+            albumOrder = s(KEY_ALBUM_ORDER, null)?.split('\n')?.filter(String::isNotEmpty).orEmpty(),
             importMinDurationSec = i(KEY_IMPORT_MIN, 30),
             importSkipDuplicates = b(KEY_IMPORT_DUPLICATES, true),
             autoCompleteMetadata = b(KEY_AUTO_METADATA, true),
@@ -419,6 +437,8 @@ class SettingsRepository(context: Context) {
             neteaseDownloadQuality = s(KEY_NETEASE_DOWNLOAD_QUALITY, null) ?: "exhigh",
             neteaseDownloadLyrics = b(KEY_NETEASE_DOWNLOAD_LYRICS, true),
             neteaseDownloadCover = b(KEY_NETEASE_DOWNLOAD_COVER, false),
+            downloadSkipDuplicates = b(KEY_DOWNLOAD_SKIP_DUPLICATES, false),
+            downloadAskDuplicates = b(KEY_DOWNLOAD_ASK_DUPLICATES, true),
             kuwoQualityWifi = s(KEY_KUWO_QUALITY_WIFI, null) ?: s(KEY_KUWO_QUALITY, "320k") ?: "320k",
             kuwoQualityMobile = s(KEY_KUWO_QUALITY_MOBILE, null) ?: s(KEY_KUWO_QUALITY_WIFI, null) ?: "320k",
             openPlayerOnPlay = b(KEY_OPEN_PLAYER_ON_PLAY, true),
@@ -466,6 +486,8 @@ class SettingsRepository(context: Context) {
         const val KEY_NETEASE_DOWNLOAD_QUALITY = "netease_download_quality"
         const val KEY_NETEASE_DOWNLOAD_LYRICS = "netease_download_lyrics"
         const val KEY_NETEASE_DOWNLOAD_COVER = "netease_download_cover"
+        const val KEY_DOWNLOAD_SKIP_DUPLICATES = "download_skip_duplicates"
+        const val KEY_DOWNLOAD_ASK_DUPLICATES = "download_ask_duplicates"
         const val KEY_KUWO_QUALITY = "kuwo_quality"
         const val KEY_KUWO_QUALITY_WIFI = "kuwo_quality_wifi"
         const val KEY_KUWO_QUALITY_MOBILE = "kuwo_quality_mobile"
@@ -537,6 +559,10 @@ class SettingsRepository(context: Context) {
         const val KEY_ALBUM_STYLE = "album_style"
         val LAYOUT_MODES = setOf("auto", "phone", "tablet")
         val ALBUM_STYLES = setOf("grid", "coverflow", "sphere")
+        const val KEY_ALBUM_SORT = "album_sort"
+        const val KEY_ALBUM_SORT_DESC = "album_sort_desc"
+        const val KEY_ALBUM_ORDER = "album_order"
+        val ALBUM_SORTS = setOf("custom", "title", "artist", "year", "recent", "plays", "tracks")
         const val KEY_USB_DIRECT = "usb_direct_driver"
     }
 }

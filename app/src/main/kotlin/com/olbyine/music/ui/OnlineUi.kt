@@ -162,6 +162,7 @@ internal fun NeteaseScreen(
     revealSongId: Long? = null,
     onRevealHandled: () -> Unit = {},
     pageStack: PageStackState<NeteasePlaylistSummary>? = null,
+    onRemoved: (List<Long>) -> Unit = {},
 ) {
     val open = state.openPlaylist
     // 页面栈由外层保管：切底栏、打开再关掉网易云艺人页等让这里重新组合时，原来开着的歌单（连同打开进度）原样还在，
@@ -203,6 +204,7 @@ internal fun NeteaseScreen(
                 revealSongId = revealSongId.takeIf { pages.top?.id == playlist.id },
                 onRevealed = onRevealHandled,
                 client = client,
+                onRemoved = onRemoved,
             )
         }
     }
@@ -925,9 +927,41 @@ private fun PlaylistTile(playlist: NeteasePlaylistSummary, onClick: () -> Unit, 
     }
 }
 
+/** 网易云歌曲行右侧的爱心：长按菜单在所有页面都是同一份（多选、收藏到歌单、下一首、播放列表、下载、分享、歌手页、专辑页） */
+@Composable
+internal fun NeteaseSongHeart(song: NeteaseSong, liked: Boolean, onToggle: () -> Unit) {
+    val download = LocalNeteaseDownload.current
+    val openArtist = LocalOpenArtist.current
+    val openArtistWith = LocalOpenArtistWith.current
+    val openLink = LocalNeteaseLinks.current
+    val context = LocalContext.current
+    val track = remember(song) { song.toTrack() }
+    val open: ((Long?, String) -> Unit)? = if (openArtist != null || openArtistWith != null) ({ id, name ->
+        if (openArtistWith != null) openArtistWith(id, name, song.artistIds.zip(song.artists).filter { it.first > 0L })
+        else openArtist?.invoke(id, name)
+    }) else null
+    HeartWithMenu(
+        track = { track },
+        liked = liked,
+        onToggle = onToggle,
+        likedColor = NeteaseRed,
+        idleColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        iconSize = 20.dp,
+        minSize = 40.dp,
+        onOpenArtist = open?.let { go -> ({ go(song.artistIds.firstOrNull(), song.artists.firstOrNull().orEmpty()) }) },
+        artistChoices = { song.artistIds.zip(song.artists) },
+        onOpenArtistId = open,
+        onOpenAlbum = if (openLink != null && song.albumId > 0) ({
+            openLink(com.olbyine.music.data.NeteaseTarget.Album(song.albumId))
+        }) else null,
+        onDownload = download?.let { trigger -> ({ trigger(song) }) },
+        onShare = { shareNeteaseSong(context, song.title, song.artists.joinToString(" / "), song.id) },
+    )
+}
+
 @Composable
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
-private fun NeteasePlaylistPage(
+internal fun NeteasePlaylistPage(
     playlist: NeteasePlaylistSummary,
     state: NeteaseUiState,
     onlinePlayback: Boolean,
@@ -941,6 +975,7 @@ private fun NeteasePlaylistPage(
     revealSongId: Long? = null,
     onRevealed: () -> Unit = {},
     client: com.olbyine.music.data.NeteaseClient? = null,
+    onRemoved: (List<Long>) -> Unit = {},
 ) {
     val allSongs = state.songs
     val summary = state.openPlaylist?.takeIf { it.id == playlist.id } ?: playlist
@@ -988,10 +1023,7 @@ private fun NeteasePlaylistPage(
         NcmSelection.active = selecting
         onDispose { if (selecting) NcmSelection.active = false }
     }
-    androidx.compose.runtime.DisposableEffect(playlist.id) {
-        SongSelectionHook.start = { selecting = true; chosen.clear() }
-        onDispose { if (SongSelectionHook.start != null) SongSelectionHook.start = null }
-    }
+    val startSelection: () -> Unit = remember(playlist.id) { { selecting = true; chosen.clear() } }
     val playNextTrack = LocalPlayNextTrack.current
     val neteaseDownload = LocalNeteaseDownload.current
     val downloadMany = LocalNeteaseDownloadMany.current
@@ -1019,7 +1051,10 @@ private fun NeteasePlaylistPage(
         listState.scrollBy(-revealOffset.toFloat())
         onRevealed()
     }
+    androidx.compose.runtime.CompositionLocalProvider(LocalSongSelection provides startSelection) {
     Box(Modifier.fillMaxSize()) {
+    val songKeys = remember(songs) { stableSongKeys(songs.map { it.id }) }
+    val slide = rememberSortSlide(listState, Triple(sortMode, sortDesc, songFilter), songKeys)
     androidx.compose.foundation.lazy.LazyColumn(
         Modifier.fillMaxSize(),
         state = listState,
@@ -1183,7 +1218,7 @@ private fun NeteasePlaylistPage(
         state.message?.let { message ->
             item(key = "message") { Text(message, itemMotion().padding(12.dp), color = MaterialTheme.colorScheme.error) }
         }
-        items(songs.size, key = { index -> "$index:${songs[index].id}" }) { index ->
+        items(songs.size, key = { index -> songKeys[index] }) { index ->
             albumSections.first[index]?.let { AlbumSectionHeader(it, itemMotion()) }
             val song = songs[index]
             val local = song.id in state.localMatches
@@ -1195,7 +1230,7 @@ private fun NeteasePlaylistPage(
             )
             val dim by androidx.compose.animation.core.animateFloatAsState(if (playable) 1f else .42f, tween(OlbyineTokens.Motion.standardMs), label = "row-playable")
             Row(
-                itemMotion().fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                itemMotion().sortSlide(slide, songKeys[index]).fillMaxWidth().clip(RoundedCornerShape(16.dp))
                     .semantics { isTraversalGroup = true }
                     .background(if (selecting && song.id in chosen) MaterialTheme.colorScheme.primary.copy(alpha = .18f) else highlight)
                     .combinedClickable(
@@ -1296,7 +1331,6 @@ private fun NeteasePlaylistPage(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                val download = LocalNeteaseDownload.current
                 val downloadState = LocalNeteaseDownloads.current[song.id]
                 when {
                     downloadState?.done == true -> StyledIcon(
@@ -1315,37 +1349,7 @@ private fun NeteasePlaylistPage(
                     else -> Unit
                 }
                 val liked = song.id in state.liked
-                val openArtist = LocalOpenArtist.current
-                val openArtistWith = LocalOpenArtistWith.current
-                val openLink = LocalNeteaseLinks.current
-                val artistName = song.artists.firstOrNull().orEmpty()
-                val shareContext = androidx.compose.ui.platform.LocalContext.current
-                HeartWithMenu(
-                    track = { song.toTrack() },
-                    liked = liked,
-                    onToggle = { onLike(song.id) },
-                    likedColor = NeteaseRed,
-                    idleColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    iconSize = 20.dp,
-                    minSize = 40.dp,
-                    onOpenArtist = if (openArtist != null || openArtistWith != null) ({
-                    val pairs = song.artistIds.zip(song.artists).filter { it.first > 0L }
-                    val id = song.artistIds.firstOrNull()
-                    if (openArtistWith != null) openArtistWith(id, artistName, pairs)
-                    else openArtist?.invoke(id, artistName)
-                }) else null,
-                    artistChoices = { song.artistIds.zip(song.artists) },
-                    onOpenArtistId = if (openArtist != null || openArtistWith != null) ({ id, name ->
-                        val pairs = song.artistIds.zip(song.artists).filter { it.first > 0L }
-                        if (openArtistWith != null) openArtistWith(id, name, pairs)
-                        else openArtist?.invoke(id, name)
-                    }) else null,
-                    onOpenAlbum = if (openLink != null && song.albumId > 0) ({
-                        openLink(com.olbyine.music.data.NeteaseTarget.Album(song.albumId))
-                    }) else null,
-                    onDownload = download?.let { trigger -> ({ trigger(song) }) },
-                    onShare = { shareNeteaseSong(shareContext, song.title, song.artists.joinToString(" / "), song.id) },
-                )
+                NeteaseSongHeart(song, liked, onToggle = { onLike(song.id) })
             }
         }
         if (state.songsPartial) item(key = "more") {
@@ -1404,6 +1408,7 @@ private fun NeteasePlaylistPage(
         )
     }
     }
+    }
     if (removeConfirm) {
         val source = client
         val ids = songs.filter { it.id in chosen }.map { it.id }
@@ -1414,6 +1419,7 @@ private fun NeteasePlaylistPage(
             onConfirm = {
                 if (source != null) scope2.launch {
                     runCatching { source.removeFromPlaylist(summary.id, ids) }
+                        .onSuccess { onRemoved(ids) }
                         .onFailure { android.widget.Toast.makeText(ctx2, it.message ?: "移除失败", android.widget.Toast.LENGTH_SHORT).show() }
                     selecting = false; chosen.clear()
                 }
@@ -1704,6 +1710,111 @@ internal fun sortNeteaseSongs(songs: List<NeteaseSong>, mode: OnlinePlaylistSort
     return if (descending) sorted.reversed() else sorted
 }
 
+/**
+ * 列表项 key 只跟歌曲走、不带位置：重新排序时行会滑到新位置（和音乐库一样），而不是原地淡出淡入。
+ * 同一首歌在歌单里出现多次时按出现次序加后缀，保证 key 不重复。
+ */
+internal fun stableSongKeys(ids: List<Long>): List<String> {
+    val seen = HashMap<Long, Int>()
+    return ids.map { id ->
+        val n = seen.getOrDefault(id, 0)
+        seen[id] = n + 1
+        if (n == 0) "s$id" else "s$id#$n"
+    }
+}
+
+/**
+ * 长歌单重新排序的动画。
+ * Compose 列表只记得当前位置前后约 130 行（30 行一档的窗口再各加 100 行）的 key → 位置；
+ * 排序后从更远处换到屏幕上的歌它不知道原来在哪，只会原地淡入，几百上千首的歌单看起来就像没动画。
+ * 这里把这些「远道而来」的行接过来：原来在下面的从屏幕下沿、原来在上面的从上沿成块滑进来，
+ * 与 Compose 对近处行的滑动用同一条弹簧；近处的行仍交给 Compose，不重复位移。
+ */
+@androidx.compose.runtime.Stable
+internal class SortSlide(private val listState: androidx.compose.foundation.lazy.LazyListState) {
+    internal var keys: List<String> = emptyList()
+    private var oldIndex: Map<String, Int> = emptyMap()
+    private var anchor = 0
+    private var shifts: Map<String, Float>? = null
+    internal var progress by androidx.compose.runtime.mutableFloatStateOf(1f)
+
+    internal fun begin(previous: List<String>) {
+        oldIndex = HashMap<String, Int>(previous.size * 2).apply { previous.forEachIndexed { i, k -> put(k, i) } }
+        anchor = listState.firstVisibleItemIndex
+        shifts = null
+        progress = 0f
+    }
+
+    /** 在 graphicsLayer 里读：那时这一帧的新布局已经量好了 */
+    fun offset(key: String): Float {
+        val p = progress
+        if (p >= 1f) return 0f
+        val map = shifts ?: compute().also { shifts = it }
+        return (map[key] ?: return 0f) * (1f - p)
+    }
+
+    private fun compute(): Map<String, Float> {
+        val info = listState.layoutInfo
+        val newIndex = HashMap<String, Int>(keys.size * 2).apply { keys.forEachIndexed { i, k -> put(k, i) } }
+        val window = 30 * (anchor / 30)
+        val known = maxOf(window - 100, 0) until window + 30 + 100
+        val fromEnd = ArrayList<androidx.compose.foundation.lazy.LazyListItemInfo>()
+        val fromStart = ArrayList<androidx.compose.foundation.lazy.LazyListItemInfo>()
+        info.visibleItemsInfo.forEach { item ->
+            val key = item.key as? String ?: return@forEach
+            val now = newIndex[key] ?: return@forEach
+            val before = oldIndex[key] ?: return@forEach
+            if (before == now) return@forEach
+            // 歌曲在列表里的位置 = 前面的头部项数 + 歌曲序号；Compose 记得的旧位置交给它自己动
+            if (item.index - now + before in known) return@forEach
+            if (before > now) fromEnd += item else fromStart += item
+        }
+        val out = HashMap<String, Float>()
+        if (fromEnd.isNotEmpty()) {
+            val shift = (info.viewportEndOffset - fromEnd.minOf { it.offset }).toFloat().coerceAtLeast(0f)
+            fromEnd.forEach { out[it.key as String] = shift }
+        }
+        if (fromStart.isNotEmpty()) {
+            val shift = (info.viewportStartOffset - fromStart.maxOf { it.offset + it.size }).toFloat().coerceAtMost(0f)
+            fromStart.forEach { out[it.key as String] = shift }
+        }
+        return out
+    }
+}
+
+/**
+ * 排序方式变了时：让列表按位置（而不是按第一行的歌）保持滚动位置，否则会跟着那首歌跳走；
+ * 同时启动 [SortSlide]，长歌单里远处换上来的行也有滑动动画。
+ */
+@Composable
+internal fun rememberSortSlide(listState: androidx.compose.foundation.lazy.LazyListState, sortKey: Any, keys: List<String>): SortSlide {
+    val slide = remember(listState) { SortSlide(listState) }
+    val reduce = LocalReduceMotion.current
+    var last by remember { mutableStateOf(sortKey) }
+    var token by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    if (last != sortKey) {
+        last = sortKey
+        listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+        if (!reduce && slide.keys.isNotEmpty()) {
+            slide.begin(slide.keys)
+            token++
+        }
+    }
+    slide.keys = keys
+    LaunchedEffect(token) {
+        if (token == 0) return@LaunchedEffect
+        androidx.compose.animation.core.animate(
+            slide.progress, 1f,
+            animationSpec = appleSpring(response = .36f, visibilityThreshold = .001f),
+        ) { value, _ -> slide.progress = value }
+        slide.progress = 1f
+    }
+    return slide
+}
+
+internal fun Modifier.sortSlide(slide: SortSlide, key: String): Modifier =
+    graphicsLayer { translationY = slide.offset(key) }
+
 @Composable
 internal fun OnlineSortPill(mode: OnlinePlaylistSort, descending: Boolean, onPick: (OnlinePlaylistSort) -> Unit) {
     var open by remember { mutableStateOf(false) }
@@ -1719,12 +1830,10 @@ internal fun OnlineSortPill(mode: OnlinePlaylistSort, descending: Boolean, onPic
             OnlinePlaylistSort.entries.forEach { entry ->
                 val active = mode == entry
                 val desc = if (active) descending else false
+                // 和音乐库一样：选了之后菜单不收起，可以接着换排序方式或切换升降序，看着列表重新排
                 GlassMenuItem(
                     entry.label,
-                    {
-                        open = false
-                        onPick(entry)
-                    },
+                    { onPick(entry) },
                     selected = active,
                     trailing = {
                         StyledIcon(

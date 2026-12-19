@@ -245,5 +245,37 @@ class LyricsParserTest {
         assertTrue(first.words.all { it.startMs >= 1_000L && it.endMs <= 2_500L })
     }
 
+    @Test
+    fun parsesSquareBracketWordTimestampsWithTranslationBlock() {
+        val document = LyricsParser.parse(
+            """
+            [ti:Something Comforting]
+            [00:13.860]If [00:14.370]I [00:14.550]send [00:15.510]this [00:16.260]void [00:17.670]away[00:18.960]
+            [00:20.100]Have [00:21.060]I [00:21.210]lost [00:22.290]a [00:22.920]part [00:24.390]of [00:24.660]me[00:25.980]?[00:26.790]
+            [00:26.790]When [00:27.630]you [00:27.960]wake [00:28.860]you[00:29.040]’[00:29.070]re [00:29.670]bargaining[00:32.070]
 
+            [00:13.860]假使将空虚赶跑
+            [00:20.100]我还会遗失自我吗？
+            [00:26.790]你醒悟过来 开始祈求
+            """.trimIndent(),
+        )
+
+        assertEquals(listOf(13_860L, 20_100L, 26_790L), document.lines.map { it.startMs })
+        assertEquals("If I send this void away", document.lines[0].text)
+        assertEquals("假使将空虚赶跑", document.lines[0].translation)
+        assertEquals("Have I lost a part of me?", document.lines[1].text)
+        assertEquals("When you wake you’re bargaining", document.lines[2].text)
+        assertEquals("你醒悟过来 开始祈求", document.lines[2].translation)
+        val words = document.lines[0].words
+        assertEquals(13_860L, words.first().startMs)
+        assertEquals(14_370L, words.first().endMs)
+        assertEquals(18_960L, words.last().endMs)
+    }
+
+    @Test
+    fun keepsRepeatedLeadingTimestamps() {
+        val document = LyricsParser.parse("[00:01.00] [00:40.00]副歌")
+        assertEquals(listOf(1_000L, 40_000L), document.lines.map { it.startMs })
+        assertTrue(document.lines.all { it.text == "副歌" && it.words.isEmpty() })
+    }
 }

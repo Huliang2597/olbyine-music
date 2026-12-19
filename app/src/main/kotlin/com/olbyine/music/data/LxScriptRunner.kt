@@ -8,7 +8,11 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -19,7 +23,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 
 /**
  * 在隐藏的 WebView 里运行洛雪音乐的自定义源脚本（window.lx 契约）。
@@ -46,7 +49,22 @@ class LxScriptRunner(private val context: Context) {
     fun cachedSources(scriptId: String): List<LxSourceInfo>? =
         if (currentScriptId == scriptId && sources.isNotEmpty()) sources else null
 
-    suspend fun prepare(script: LxScript): List<LxSourceInfo> = withContext(Dispatchers.Main) {
+    /** 各脚本最近一次取地址的结果，给设置页显示用 */
+    data class LastCall(val ok: Boolean, val detail: String)
+
+    private val _lastCalls = MutableStateFlow<Map<String, LastCall>>(emptyMap())
+    val lastCalls: StateFlow<Map<String, LastCall>> = _lastCalls
+
+    fun report(scriptId: String, ok: Boolean, detail: String) {
+        _lastCalls.update { it + (scriptId to LastCall(ok, detail)) }
+    }
+
+    // 预加载下一首和当前这首会同时来取，脚本只能初始化一次
+    suspend fun prepare(script: LxScript): List<LxSourceInfo> = prepareLock.withLock { boot(script) }
+
+    private val prepareLock = Mutex()
+
+    private suspend fun boot(script: LxScript): List<LxSourceInfo> = withContext(Dispatchers.Main) {
         if (currentScriptId == script.id && sources.isNotEmpty()) return@withContext sources
         val ready = CompletableDeferred<Result<List<LxSourceInfo>>>()
         loading = ready
@@ -157,30 +175,11 @@ class LxScriptRunner(private val context: Context) {
 
         @JavascriptInterface
         fun request(id: Int, url: String, optionsJson: String) {
-            val options = runCatching { JSONObject(optionsJson) }.getOrNull() ?: JSONObject()
-            val method = options.optString("method", "get").uppercase()
-            val builder = Request.Builder().url(url)
-            options.optJSONObject("headers")?.let { headers ->
-                headers.keys().forEach { key -> runCatching { builder.header(key, headers.optString(key)) } }
-            }
-            val body = when {
-                options.has("form") && options.optJSONObject("form") != null -> {
-                    val form = StringBuilder()
-                    val obj = options.optJSONObject("form")!!
-                    obj.keys().forEach { key ->
-                        if (form.isNotEmpty()) form.append('&')
-                        form.append(java.net.URLEncoder.encode(key, "UTF-8")).append('=')
-                            .append(java.net.URLEncoder.encode(obj.optString(key), "UTF-8"))
-                    }
-                    form.toString().toRequestBody(FORM)
+            val call = runCatching { buildCall(url, runCatching { JSONObject(optionsJson) }.getOrNull() ?: JSONObject()) }
+                .getOrElse { error ->
+                    evaluate("__lxOnHttpError($id, " + JSONObject.quote(error.message ?: "请求参数有误") + ")")
+                    return
                 }
-                options.has("body") -> options.optString("body").toRequestBody(JSON_MEDIA)
-                else -> null
-            }
-            builder.method(method, body ?: if (method == "GET") null else "".toRequestBody(JSON_MEDIA))
-            val call = client.newCall(builder.build())
-            val timeoutMs = options.optLong("timeout", 0L)
-            if (timeoutMs > 0L) runCatching { call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS) }
             httpCalls[id.toString()] = call
             call.enqueue(object : okhttp3.Callback {
                 override fun onFailure(call: okhttp3.Call, error: java.io.IOException) {
@@ -194,7 +193,7 @@ class LxScriptRunner(private val context: Context) {
                         val text = runCatching { it.body?.string().orEmpty() }.getOrDefault("")
                         val headers = JSONObject()
                         it.headers.names().forEach { name ->
-                            runCatching { headers.put(name, it.headers.get(name).orEmpty()) }
+                            runCatching { headers.put(name.lowercase(), it.headers.get(name).orEmpty()) }
                         }
                         val script = "__lxOnHttp($id, ${it.code}, " + JSONObject.quote(text) + ", " +
                             JSONObject.quote(headers.toString()) + ")"
@@ -220,6 +219,37 @@ class LxScriptRunner(private val context: Context) {
         }
     }
 
+    private fun buildCall(url: String, options: JSONObject): okhttp3.Call {
+        val method = options.optString("method", "get").ifBlank { "get" }.uppercase()
+        val builder = Request.Builder().url(url).header("User-Agent", DEFAULT_UA)
+        var typed = false
+        options.optJSONObject("headers")?.let { headers ->
+            headers.keys().forEach { key ->
+                runCatching { builder.header(key, headers.optString(key)) }
+                if (key.equals("Content-Type", ignoreCase = true)) typed = true
+            }
+        }
+        // 脚本自己写了 Content-Type 就原样发出去；请求体带类型的话 OkHttp 会把它盖掉
+        fun body(text: String, type: okhttp3.MediaType) = text.toByteArray().toRequestBody(type.takeUnless { typed })
+        val form = options.optJSONObject("form")
+        val body = when {
+            // GET / HEAD 不能带请求体，带了 OkHttp 会直接抛异常
+            method == "GET" || method == "HEAD" -> null
+            form != null -> body(
+                form.keys().asSequence().joinToString("&") { key ->
+                    java.net.URLEncoder.encode(key, "UTF-8") + "=" + java.net.URLEncoder.encode(form.optString(key), "UTF-8")
+                },
+                FORM,
+            )
+            options.has("body") && !options.isNull("body") -> body(options.optString("body"), JSON_MEDIA)
+            else -> body("", JSON_MEDIA)
+        }
+        val call = client.newCall(builder.method(method, body).build())
+        val timeoutMs = options.optLong("timeout", 0L)
+        if (timeoutMs > 0L) call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
+        return call
+    }
+
     private fun evaluate(script: String) {
         main.post { runCatching { webView?.evaluateJavascript(script, null) } }
     }
@@ -239,6 +269,7 @@ class LxScriptRunner(private val context: Context) {
 
     companion object {
         private const val INIT_TIMEOUT_MS = 20_000L
+        private const val DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val FORM = "application/x-www-form-urlencoded; charset=utf-8".toMediaType()
     }

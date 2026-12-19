@@ -279,6 +279,8 @@ internal class BitPerfectOutputProvider(
                     config.encoding,
                     direct = true,
                     deviceName = com.olbyine.music.playback.usb.UsbAudioDriver.state.value.deviceName,
+                    bufferBytes = config.bufferSize,
+                    sessionId = config.audioSessionId,
                 )
                 return EnergyTapOutput(EffectsOutput(direct, config, eqAllowed = false), config)
             }
@@ -303,6 +305,10 @@ internal class BitPerfectOutputProvider(
                 config.encoding,
                 direct = false,
                 deviceName = target?.productName?.toString(),
+                bufferBytes = config.bufferSize,
+                sessionId = config.audioSessionId,
+                offload = config.isOffload,
+                tunneling = config.isTunneling,
             )
             EnergyTapOutput(EffectsOutput(wrapped, config), config)
         } catch (error: AudioOutputProvider.InitializationException) {

@@ -318,6 +318,55 @@ class NeteaseDownloader(private val context: Context) {
         Unit
     }
 
+    /**
+     * 这些歌里哪些已经下载过：下载记录里有、文件也还在的；
+     * 记录清掉了但文件留着的，按下载目录里的文件名加时长认出来。
+     */
+    suspend fun alreadyDownloaded(songs: List<NeteaseSong>, records: List<DownloadRecord>): Set<Long> = withContext(Dispatchers.IO) {
+        val byId = records.associateBy(DownloadRecord::songId)
+        val found = HashSet<Long>()
+        val rest = ArrayList<NeteaseSong>()
+        songs.forEach { song ->
+            val uri = byId[song.id]?.audioUri?.takeIf(String::isNotBlank)
+            if (uri != null && fileExists(uri)) found += song.id else rest += song
+        }
+        if (rest.isNotEmpty()) {
+            val files = downloadedFiles()
+            rest.forEach { song ->
+                val same = files[baseName(song)].orEmpty().any { duration ->
+                    duration <= 0L || song.durationMs <= 0L || kotlin.math.abs(duration - song.durationMs) <= 3_000L
+                }
+                if (same) found += song.id
+            }
+        }
+        found
+    }
+
+    private fun fileExists(uri: String): Boolean = runCatching {
+        context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.use { true } ?: false
+    }.getOrDefault(false)
+
+    /** 下载目录里的音频：去掉扩展名和「 (2)」后缀的文件名 → 时长 */
+    private fun downloadedFiles(): Map<String, List<Long>> = runCatching {
+        val files = HashMap<String, MutableList<Long>>()
+        context.contentResolver.query(
+            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DURATION),
+            "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+            arrayOf("$FOLDER/%"),
+            null,
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(0) ?: continue
+                if (name.substringAfterLast('.', "").lowercase() !in AUDIO_EXTENSIONS) continue
+                val duration = if (cursor.isNull(1)) 0L else cursor.getLong(1)
+                val stem = name.substringBeforeLast('.')
+                setOf(stem, stem.replace(COPY_SUFFIX, "")).forEach { files.getOrPut(it) { ArrayList() } += duration }
+            }
+        }
+        files
+    }.getOrDefault(emptyMap())
+
     private fun uniqueName(base: String, extension: String, relative: String): String {
         val existing = existingNames(relative)
         var candidate = "$base.$extension"
@@ -420,6 +469,8 @@ class NeteaseDownloader(private val context: Context) {
         const val FOLDER = "Download/Olbyine"
         // text/plain 会让 MediaStore 把 .lrc 补成 .lrc.txt，octet-stream 不做扩展名推断
         const val MIME_LRC = "application/octet-stream"
+        private val AUDIO_EXTENSIONS = setOf("flac", "mp3", "m4a", "wav", "ogg", "aac")
+        private val COPY_SUFFIX = Regex(" \\(\\d+\\)$")
         private val ILLEGAL = setOf('\\', '/', ':', '*', '?', '"', '<', '>', '|', '\u0000')
     }
 }

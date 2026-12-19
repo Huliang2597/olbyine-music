@@ -67,6 +67,8 @@ class MusicLibraryRepository(private val context: Context) {
             }
             runCatching { rescanTags(onlyMissing = true) }
             runCatching { repairMisreadTags() }
+            runCatching { repairFfmpegTracks() }
+            runCatching { repairMissingDurations() }
             runCatching { backfillComposers() }
             _composerScanDone.value = true
         }
@@ -113,7 +115,14 @@ class MusicLibraryRepository(private val context: Context) {
             }
         }
         audioUris.filter { it.toString() !in consumed }.forEach { uri ->
-            candidates += ImportCandidate(uri, displayName(uri), querySize(uri), context.contentResolver.getType(uri), null, null, null, persist = true)
+            val name = displayName(uri)
+            val size = querySize(uri)
+            val mime = context.contentResolver.getType(uri)
+            if (isIsoName(name)) {
+                candidates += sacdCandidates(uri, name, size, mime, null, null, persist = true)
+            } else {
+                candidates += ImportCandidate(uri, name, size, mime, null, null, null, persist = true)
+            }
         }
         runImport(candidates, options)
     }
@@ -167,13 +176,34 @@ class MusicLibraryRepository(private val context: Context) {
         runImport(candidates, options, errors)
     }
 
+    private val folderPrefs by lazy { context.getSharedPreferences("scan_folders", Context.MODE_PRIVATE) }
+
+    private fun hiddenFolders(): Set<String> = folderPrefs.getStringSet("hidden", emptySet()).orEmpty()
+
+    /**
+     * 从扫描列表里去掉一个文件夹。曲库里还有从它导入的歌时，系统授权要留着（不然那些歌就放不了），只是不再显示；
+     * 没有歌在用就把授权一起还给系统。
+     */
+    fun removeFolder(uri: Uri) {
+        val key = uri.toString()
+        val inUse = tracks.value.any { it.uri.startsWith("$key/document/") }
+        if (inUse) {
+            folderPrefs.edit().putStringSet("hidden", hiddenFolders() + key).apply()
+        } else {
+            runCatching { context.contentResolver.releasePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            folderPrefs.edit().putStringSet("hidden", hiddenFolders() - key).apply()
+        }
+    }
+
     fun grantedFolders(): List<ScanFolder> = context.contentResolver.persistedUriPermissions
         .filter { it.isReadPermission && runCatching { DocumentsContract.isTreeUri(it.uri) }.getOrDefault(false) }
+        .filter { it.uri.toString() !in hiddenFolders() }
         .sortedByDescending { it.persistedTime }
         .map { ScanFolder(it.uri, folderLabel(it.uri)) }
         .distinctBy { it.uri.toString() }
 
     fun grantFolder(uri: Uri) {
+        folderPrefs.edit().putStringSet("hidden", hiddenFolders() - uri.toString()).apply()
         runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
     }
 
@@ -297,6 +327,11 @@ class MusicLibraryRepository(private val context: Context) {
             for (child in children) {
                 if (child.mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                     if (!child.name.startsWith(".")) queue.add(child.id to "$path/${child.name}")
+                } else if (isIsoName(child.name)) {
+                    result += sacdCandidates(
+                        DocumentsContract.buildDocumentUriUsingTree(treeUri, child.id), child.name, child.size,
+                        child.mime.takeIf(String::isNotBlank), folderId, path, persist = false,
+                    )
                 } else if (isSupportedAudio(child.name, child.mime) && child.name.lowercase(Locale.ROOT) !in cueAudio) {
                     result += ImportCandidate(
                         uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, child.id),
@@ -325,15 +360,125 @@ class MusicLibraryRepository(private val context: Context) {
             ?.use { stream -> CueSheet.decode(stream.readBytes()) }
     }.getOrNull()
 
-    private fun audioDurationMs(uri: Uri): Long = runCatching {
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(context, uri)
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-        } finally {
-            retriever.release()
+    private fun audioDurationMs(uri: Uri): Long {
+        val system = runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            } finally {
+                retriever.release()
+            }
+        }.getOrDefault(0L)
+        if (system > 0L) return system
+        wavFormat(uri)?.durationMs?.takeIf { it > 0L }?.let { return it }
+        com.olbyine.music.playback.FfmpegAudio.probe(context, uri)?.durationMs?.takeIf { it > 0L }?.let { return it }
+        // APE / DSF / DFF 系统读不出时长，否则 CUE 的最后一轨会被丢掉
+        return withRandomReader(uri) { com.olbyine.music.playback.HiResProbe.read(it)?.durationMs } ?: 0L
+    }
+
+    /** TTA / TAK / WavPack / WMA / DTS 等系统读不了的格式，用 FFmpeg 读标签、时长和封面 */
+    private fun readFfmpegMetadata(uri: Uri, fallbackName: String): Metadata? {
+        val probe = com.olbyine.music.playback.FfmpegAudio.probe(context, uri, fallbackName) ?: return null
+        val fromName = parseFileName(fallbackName)
+        val (rawTitle, rawArtist, rawAlbum, rawAlbumArtist) = TagCharset.repair(listOf(
+            probe.tag("title"),
+            probe.tag("artist", "author", "performer"),
+            probe.tag("album"),
+            probe.tag("album_artist", "album artist", "albumartist"),
+        ))
+        val lyrics = probe.tags.entries.firstOrNull { it.key.startsWith("lyrics") || it.key == "unsyncedlyrics" }?.value?.takeIf(String::isNotBlank)
+        return Metadata(
+            title = rawTitle ?: fromName.title.ifBlank { fallbackName.substringBeforeLast('.').ifBlank { "未知歌曲" } },
+            artist = rawArtist ?: fromName.artist ?: "未知艺术家",
+            album = rawAlbum ?: "未知专辑",
+            durationMs = probe.durationMs.coerceAtLeast(0L),
+            picture = probe.cover,
+            trackNumber = (leadingNumber(probe.tag("track", "tracknumber")) ?: fromName.track ?: 0).coerceIn(0, 9_999),
+            discNumber = (leadingNumber(probe.tag("disc", "discnumber")) ?: fromName.disc ?: 0).coerceIn(0, 999),
+            year = probe.tag("date", "year", "originaldate")?.let { Regex("\\d{4}").find(it)?.value?.toIntOrNull() } ?: 0,
+            albumArtist = rawAlbumArtist,
+            composer = probe.tag("composer"),
+            sampleRate = probe.sampleRate,
+            bitsPerSample = probe.bits,
+            bitrate = probe.bitrate,
+            hasVideo = false,
+            embeddedLyrics = lyrics ?: runCatching { readEmbeddedLyrics(uri, fallbackName) }.getOrNull(),
+            codecMime = probe.codec.takeIf(String::isNotBlank)?.let { com.olbyine.music.playback.FfmpegAudio.mimeOf(it, probe.format) },
+        )
+    }
+
+    private fun wavFormat(uri: Uri): WavFormat? =
+        withRandomReader(uri) { reader -> WavFormat.read(reader.length) { at, n -> reader.read(at, n) } }
+
+    private fun isWavName(name: String?): Boolean =
+        name?.substringAfterLast('.', "")?.lowercase(Locale.ROOT) in setOf("wav", "wave", "bwf", "rf64")
+
+    private fun <T> withRandomReader(uri: Uri, block: (com.olbyine.music.playback.RandomReader) -> T?): T? {
+        if (uri.scheme != "content" && uri.scheme != "file") return null
+        return runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                java.io.FileInputStream(pfd.fileDescriptor).use { stream -> block(com.olbyine.music.playback.RandomReader(stream.channel)) }
+            }
+        }.getOrNull()
+    }
+
+    private fun isIsoName(name: String?): Boolean = name?.substringAfterLast('.', "")?.lowercase(Locale.ROOT) == "iso"
+
+    /** SACD ISO 按曲目拆成多首，和 CUE 分轨一样用 #cue=N 裁剪播放 */
+    private fun sacdCandidates(
+        uri: Uri,
+        name: String,
+        size: Long,
+        mime: String?,
+        folderId: String?,
+        folderPath: String?,
+        persist: Boolean,
+    ): List<ImportCandidate> {
+        val disc = withRandomReader(uri) { com.olbyine.music.playback.HiResProbe.sacd(it) } ?: return emptyList()
+        return disc.tracks.map { track ->
+            val startMs = track.startUs / 1000
+            ImportCandidate(
+                uri = uri,
+                name = name,
+                size = size,
+                mime = mime,
+                folderId = folderId,
+                folderPath = folderPath,
+                lyricUri = null,
+                persist = persist,
+                cueIndex = track.number,
+                cueTitle = track.title ?: "Track %02d".format(track.number),
+                cueArtist = track.performer ?: disc.albumArtist,
+                cueAlbum = disc.albumTitle ?: name.substringBeforeLast('.'),
+                cueTrackNumber = track.number,
+                cueStartMs = startMs,
+                cueEndMs = startMs + (track.durationUs / 1000).coerceAtLeast(1L),
+            )
         }
-    }.getOrDefault(0L)
+    }
+
+    private fun readHiResMetadata(uri: Uri, fallbackName: String): Metadata? {
+        val tags = withRandomReader(uri) { com.olbyine.music.playback.HiResProbe.read(it) } ?: return null
+        val fromName = parseFileName(fallbackName)
+        return Metadata(
+            title = tags.title?.takeIf(String::isNotBlank) ?: fromName.title.ifBlank { fallbackName.substringBeforeLast('.') },
+            artist = tags.artist?.takeIf(String::isNotBlank) ?: fromName.artist ?: "未知艺术家",
+            album = tags.album?.takeIf(String::isNotBlank) ?: "未知专辑",
+            durationMs = tags.durationMs,
+            picture = tags.picture,
+            trackNumber = (tags.track.takeIf { it > 0 } ?: fromName.track ?: 0).coerceIn(0, 9_999),
+            discNumber = (tags.disc.takeIf { it > 0 } ?: fromName.disc ?: 0).coerceIn(0, 999),
+            year = tags.year,
+            albumArtist = tags.albumArtist,
+            composer = tags.composer,
+            sampleRate = tags.sampleRate,
+            bitsPerSample = tags.bits,
+            bitrate = 0,
+            hasVideo = false,
+            embeddedLyrics = runCatching { readEmbeddedLyrics(uri, fallbackName) }.getOrNull(),
+        )
+    }
 
     private suspend fun runImport(
         candidates: List<ImportCandidate>,
@@ -465,7 +610,7 @@ class MusicLibraryRepository(private val context: Context) {
             put(COL_ALBUM, metadata.album)
             put(COL_DURATION, metadata.durationMs)
             put(COL_DISPLAY_NAME, candidate.name)
-            put(COL_MIME, candidate.mime)
+            put(COL_MIME, metadata.codecMime ?: candidate.mime)
             put(COL_SIZE, candidate.size.takeIf { it > 0 } ?: querySize(candidate.uri))
             putNull(COL_COVER)
             put(COL_LYRICS_INSTRUMENTAL, 0)
@@ -493,6 +638,17 @@ class MusicLibraryRepository(private val context: Context) {
         put(COL_TAGS_SCANNED, 1)
     }
 
+    /** 只补还空着的：歌手、专辑是「未知」，歌名还是文件名的。用户改过的一律不动 */
+    private fun SQLiteDatabase.fillUnknownTags(id: String, fileName: String, metadata: Metadata) {
+        fun fill(column: String, placeholder: String, value: String) {
+            if (value.isBlank() || value == placeholder || placeholder.isBlank()) return
+            update(TABLE_TRACKS, ContentValues().apply { put(column, value) }, "$COL_ID = ? AND $column = ?", arrayOf(id, placeholder))
+        }
+        fill(COL_ARTIST, "未知艺术家", metadata.artist)
+        fill(COL_ALBUM, "未知专辑", metadata.album)
+        if (metadata.title != "未知歌曲") fill(COL_TITLE, fileName.substringBeforeLast('.'), metadata.title)
+    }
+
     suspend fun rescanTags(onlyMissing: Boolean = true): Int = withContext(Dispatchers.IO) {
         val targets = mutex.withLock {
             helper.readableDatabase.rawQuery(
@@ -502,6 +658,7 @@ class MusicLibraryRepository(private val context: Context) {
             ).use { cursor -> buildList { while (cursor.moveToNext()) add(Triple(cursor.getString(0), cursor.getString(1), cursor.getString(2))) } }
         }.filterNot { it.second.startsWith("ncm://") }
         if (targets.isEmpty()) return@withContext 0
+        val names = targets.associate { it.first to it.third }
         val gate = Semaphore(IMPORT_PARALLELISM)
         val done = java.util.concurrent.atomic.AtomicInteger(0)
         _importProgress.value = ImportProgress(0, targets.size, "正在扫描曲目信息…")
@@ -526,6 +683,7 @@ class MusicLibraryRepository(private val context: Context) {
                             val values = ContentValues()
                             if (metadata != null) values.putTags(metadata) else values.put(COL_TAGS_SCANNED, 1)
                             db.update(TABLE_TRACKS, values, "$COL_ID = ?", arrayOf(id))
+                            if (metadata != null) db.fillUnknownTags(id, names[id].orEmpty(), metadata)
                         }
                         db.setTransactionSuccessful()
                     } finally {
@@ -753,7 +911,7 @@ class MusicLibraryRepository(private val context: Context) {
         }
     }
 
-    suspend fun updateMetadata(id: String, title: String, artist: String, album: String) =
+    suspend fun updateMetadata(id: String, title: String, artist: String, album: String, edited: Boolean = false) =
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 helper.writableDatabase.update(
@@ -762,6 +920,7 @@ class MusicLibraryRepository(private val context: Context) {
                         put(COL_TITLE, title.trim().ifEmpty { "未知歌曲" })
                         put(COL_ARTIST, artist.trim().ifEmpty { "未知艺术家" })
                         put(COL_ALBUM, album.trim().ifEmpty { "未知专辑" })
+                        if (edited) put(COL_EDITED_AT, System.currentTimeMillis())
                         put(COL_LYRICS_LOOKUP_AT, 0L)
                         putNull(COL_LYRICS_LOOKUP_STATUS)
                     },
@@ -772,14 +931,17 @@ class MusicLibraryRepository(private val context: Context) {
             }
         }
 
-    suspend fun setCover(id: String, bytes: ByteArray) = withContext(Dispatchers.IO) {
+    suspend fun setCover(id: String, bytes: ByteArray, edited: Boolean = false) = withContext(Dispatchers.IO) {
         require(bytes.size in 1..MAX_COVER_BYTES) { "封面图片无效" }
         mutex.withLock {
             val previous = queryAll().firstOrNull { it.id == id }?.coverPath
             val file = File(storeUserCover(bytes) ?: throw IllegalArgumentException("封面图片无效"))
             helper.writableDatabase.update(
                 TABLE_TRACKS,
-                ContentValues().apply { put(COL_COVER, file.absolutePath) },
+                ContentValues().apply {
+                    put(COL_COVER, file.absolutePath)
+                    if (edited) put(COL_EDITED_AT, System.currentTimeMillis())
+                },
                 "$COL_ID = ?",
                 arrayOf(id),
             )
@@ -1108,7 +1270,7 @@ class MusicLibraryRepository(private val context: Context) {
             put(COL_ALBUM, metadata.album)
             put(COL_DURATION, metadata.durationMs)
             put(COL_DISPLAY_NAME, name)
-            put(COL_MIME, mime)
+            put(COL_MIME, metadata.codecMime ?: mime)
             put(COL_SIZE, querySize(uri))
             putNull(COL_COVER)
             putNull(COL_LYRICS)
@@ -1142,6 +1304,65 @@ class MusicLibraryRepository(private val context: Context) {
     }
 
     private fun readMetadata(uri: Uri, fallbackName: String): Metadata {
+        if (com.olbyine.music.playback.FfmpegAudio.isFfmpegName(fallbackName)) {
+            readFfmpegMetadata(uri, fallbackName)?.let { return it }
+        }
+        val meta = readSystemMetadata(uri, fallbackName)
+        // WebM、RF64 这类文件里明明有标签，系统却读不出来：专辑都没有就再让 FFmpeg 读一遍
+        if (meta.album != "未知专辑" || meta.hasVideo || uri.scheme !in setOf("content", "file")) return meta
+        val probe = com.olbyine.music.playback.FfmpegAudio.probe(context, uri, fallbackName) ?: return meta
+        val (title, artist, album, albumArtist) = TagCharset.repair(listOf(
+            probe.tag("title"),
+            probe.tag("artist", "author", "performer"),
+            probe.tag("album"),
+            probe.tag("album_artist", "album artist", "albumartist"),
+        ))
+        return meta.copy(
+            title = title ?: meta.title,
+            artist = artist ?: meta.artist,
+            album = album ?: meta.album,
+            albumArtist = meta.albumArtist ?: albumArtist,
+            picture = meta.picture ?: probe.cover,
+            trackNumber = meta.trackNumber.takeIf { it > 0 } ?: (leadingNumber(probe.tag("track", "tracknumber")) ?: 0).coerceIn(0, 9_999),
+            discNumber = meta.discNumber.takeIf { it > 0 } ?: (leadingNumber(probe.tag("disc", "discnumber")) ?: 0).coerceIn(0, 999),
+            year = meta.year.takeIf { it > 0 } ?: probe.tag("date", "year")?.let { Regex("\\d{4}").find(it)?.value?.toIntOrNull() } ?: 0,
+            composer = meta.composer ?: probe.tag("composer"),
+        )
+    }
+
+    private fun readSystemMetadata(uri: Uri, fallbackName: String): Metadata {
+        val base = runCatching { readMetadataGeneral(uri, fallbackName) }
+        if (!isWavName(fallbackName)) return base.getOrThrow()
+        // 32 位浮点之类的 WAV 系统常读不出（时长 0，甚至直接报错），自己从文件头补上
+        val format = wavFormat(uri) ?: return base.getOrThrow()
+        val meta = base.getOrNull() ?: run {
+            val tags = readWavTags(uri, fallbackName)
+            val fromName = parseFileName(fallbackName)
+            Metadata(
+                title = tags?.title ?: fromName.title.ifBlank { fallbackName.substringBeforeLast('.').ifBlank { "未知歌曲" } },
+                artist = tags?.artist ?: fromName.artist ?: "未知艺术家",
+                album = tags?.album ?: "未知专辑",
+                durationMs = 0L,
+                picture = null,
+                trackNumber = (tags?.track?.takeIf { it > 0 } ?: fromName.track ?: 0).coerceIn(0, 9_999),
+                discNumber = (fromName.disc ?: 0).coerceIn(0, 999),
+                year = tags?.year ?: 0,
+                albumArtist = tags?.albumArtist,
+                embeddedLyrics = runCatching { readEmbeddedLyrics(uri, fallbackName) }.getOrNull(),
+            )
+        }
+        return meta.copy(
+            durationMs = meta.durationMs.takeIf { it > 0L } ?: format.durationMs,
+            sampleRate = meta.sampleRate.takeIf { it > 0 } ?: format.sampleRate,
+            bitsPerSample = meta.bitsPerSample.takeIf { it > 0 } ?: format.bitsPerSample,
+            bitrate = meta.bitrate.takeIf { it > 0 } ?: format.bitrate,
+        )
+    }
+
+    private fun readMetadataGeneral(uri: Uri, fallbackName: String): Metadata {
+        if (fallbackName.substringAfterLast('.', "").lowercase(Locale.ROOT) in com.olbyine.music.playback.HiResProbe.EXTENSIONS) {
+            runCatching { readHiResMetadata(uri, fallbackName) }.getOrNull()?.let { return it }
+        }
         val direct = runCatching { readMetadataDirect(uri, fallbackName) }.getOrNull()
         if (direct != null && direct.durationMs > 0L && direct.picture != null) return direct
         val flac = runCatching { readFlacMetadata(uri) }.getOrNull()
@@ -1240,6 +1461,79 @@ class MusicLibraryRepository(private val context: Context) {
         if (uri.scheme != "content" && uri.scheme != "file") return null
         if (fallbackName.substringAfterLast('.', "").lowercase(Locale.ROOT) !in setOf("wav", "wave")) return null
         return runCatching { context.contentResolver.openInputStream(uri)?.use { WavTags.read(it) } }.getOrNull()
+    }
+
+    /** 走 FFmpeg 的歌还没记下真实编码的（老版本导入的），补上编码，顺带补时长 / 采样率 / 位深 / 码率 */
+    private suspend fun repairFfmpegTracks() {
+        if (!com.olbyine.music.playback.FfmpegNative.available) return
+        data class Row(val id: String, val uri: String, val name: String, val duration: Long, val rate: Int, val bits: Int, val bitrate: Int)
+        val rows = mutex.withLock {
+            helper.readableDatabase.rawQuery(
+                "SELECT $COL_ID, $COL_URI, $COL_DISPLAY_NAME, $COL_DURATION, $COL_SAMPLE_RATE, $COL_BITS_PER_SAMPLE, $COL_BITRATE FROM $TABLE_TRACKS " +
+                    "WHERE $COL_MIME IS NULL OR $COL_MIME NOT LIKE '${com.olbyine.music.playback.FfmpegAudio.MIME_PREFIX}%'",
+                null,
+            ).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        val name = cursor.getString(2).orEmpty()
+                        if (!com.olbyine.music.playback.FfmpegAudio.isFfmpegName(name)) continue
+                        add(Row(cursor.getString(0), cursor.getString(1), name, cursor.getLong(3), cursor.getInt(4), cursor.getInt(5), cursor.getInt(6)))
+                    }
+                }
+            }
+        }.filter { it.uri.startsWith("content://") || it.uri.startsWith("file://") }
+        if (rows.isEmpty()) return
+        val updates = rows.mapNotNull { row ->
+            val probe = com.olbyine.music.playback.FfmpegAudio.probe(context, Uri.parse(row.uri), row.name) ?: return@mapNotNull null
+            if (probe.codec.isBlank()) return@mapNotNull null
+            row.id to ContentValues().apply {
+                put(COL_MIME, com.olbyine.music.playback.FfmpegAudio.mimeOf(probe.codec, probe.format))
+                if (row.duration <= 0 && probe.durationMs > 0 && '#' !in row.uri) put(COL_DURATION, probe.durationMs)
+                if (row.rate <= 0 && probe.sampleRate > 0) put(COL_SAMPLE_RATE, probe.sampleRate)
+                if (row.bits <= 0 && probe.bits > 0) put(COL_BITS_PER_SAMPLE, probe.bits)
+                if (row.bitrate <= 0 && probe.bitrate > 0) put(COL_BITRATE, probe.bitrate)
+            }
+        }
+        if (updates.isEmpty()) return
+        mutex.withLock {
+            val db = helper.writableDatabase
+            db.beginTransaction()
+            try {
+                updates.forEach { (id, values) -> db.update(TABLE_TRACKS, values, "$COL_ID = ?", arrayOf(id)) }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            refreshLocked()
+        }
+    }
+
+    /** 以前导入时没读出时长的本地曲目（多是浮点 WAV），重新算一次补上 */
+    private suspend fun repairMissingDurations() {
+        val rows = mutex.withLock {
+            helper.readableDatabase.rawQuery(
+                "SELECT $COL_ID, $COL_URI FROM $TABLE_TRACKS WHERE $COL_DURATION <= 0",
+                null,
+            ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0) to cursor.getString(1)) } }
+        }.filter { (_, uri) -> (uri.startsWith("content://") || uri.startsWith("file://")) && '#' !in uri }
+        if (rows.isEmpty()) return
+        val fixed = rows.mapNotNull { (id, uri) ->
+            runCatching { audioDurationMs(Uri.parse(uri)) }.getOrNull()?.takeIf { it > 0L }?.let { id to it }
+        }
+        if (fixed.isEmpty()) return
+        mutex.withLock {
+            val db = helper.writableDatabase
+            db.beginTransaction()
+            try {
+                fixed.forEach { (id, duration) ->
+                    db.update(TABLE_TRACKS, ContentValues().apply { put(COL_DURATION, duration) }, "$COL_ID = ?", arrayOf(id))
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            refreshLocked()
+        }
     }
 
     suspend fun repairMisreadTags(): Int = withContext(Dispatchers.IO) {
@@ -1670,7 +1964,7 @@ class MusicLibraryRepository(private val context: Context) {
             "$COL_LYRICS_INSTRUMENTAL, $COL_LYRICS_LOOKUP_AT, $COL_LYRICS_LOOKUP_STATUS, $COL_FAVORITE, " +
             "$COL_ADDED_AT, $COL_FOLDER_ID, $COL_FOLDER_PATH, $COL_TRACK_NUMBER, $COL_DISC_NUMBER, $COL_YEAR, " +
             "$COL_ALBUM_ARTIST, $COL_COMPOSER, $COL_COMPOSER_CREDIT, $COL_PLAY_COUNT, $COL_LAST_PLAYED, $COL_SAMPLE_RATE, $COL_BITS_PER_SAMPLE, $COL_BITRATE, " +
-            "$COL_ARTWORK_URL, $COL_CUE_START, $COL_CUE_END, " +
+            "$COL_ARTWORK_URL, $COL_CUE_START, $COL_CUE_END, $COL_EDITED_AT, " +
             "(COALESCE(length($COL_LYRICS), 0) > 0 OR COALESCE(length($COL_WORD_LYRICS), 0) > 0) AS $COL_HAS_LYRICS " +
             "FROM $TABLE_TRACKS WHERE $where ORDER BY $COL_ADDED_AT DESC",
         null,
@@ -1728,6 +2022,7 @@ class MusicLibraryRepository(private val context: Context) {
         artworkUrl = optionalString(COL_ARTWORK_URL),
         cueStartMs = optionalLong(COL_CUE_START),
         cueEndMs = optionalLong(COL_CUE_END),
+        editedAt = optionalLong(COL_EDITED_AT),
     )
 
     private fun migrateRecoveredAudioIfNeeded() {
@@ -1756,6 +2051,8 @@ class MusicLibraryRepository(private val context: Context) {
         val bitrate: Int = 0,
         val hasVideo: Boolean = false,
     val embeddedLyrics: String? = null,
+        /** FFmpeg 读出的真实编码，存进 mime 列（文件扩展名常常和内容对不上） */
+        val codecMime: String? = null,
     )
 
     private class MusicDatabase(context: Context) :
@@ -1796,7 +2093,8 @@ class MusicLibraryRepository(private val context: Context) {
                     $COL_STREAMED INTEGER NOT NULL DEFAULT 0,
                     $COL_ARTWORK_URL TEXT,
                     $COL_CUE_START INTEGER NOT NULL DEFAULT 0,
-                    $COL_CUE_END INTEGER NOT NULL DEFAULT 0
+                    $COL_CUE_END INTEGER NOT NULL DEFAULT 0,
+                    $COL_EDITED_AT INTEGER NOT NULL DEFAULT 0
                 )
                 """.trimIndent(),
             )
@@ -1837,6 +2135,9 @@ class MusicLibraryRepository(private val context: Context) {
             if (oldVersion < 10) {
                 db.execSQL("ALTER TABLE $TABLE_TRACKS ADD COLUMN $COL_CUE_START INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE $TABLE_TRACKS ADD COLUMN $COL_CUE_END INTEGER NOT NULL DEFAULT 0")
+            }
+            if (oldVersion < 11) {
+                db.execSQL("ALTER TABLE $TABLE_TRACKS ADD COLUMN $COL_EDITED_AT INTEGER NOT NULL DEFAULT 0")
             }
         }
 
@@ -1885,7 +2186,7 @@ class MusicLibraryRepository(private val context: Context) {
 
     internal companion object {
         const val DATABASE_NAME = "olbyine_native.db"
-        const val DATABASE_VERSION = 10
+        const val DATABASE_VERSION = 11
         const val TABLE_TRACKS = "tracks"
         const val TABLE_PLAYLISTS = "playlists"
         const val TABLE_PLAYLIST_TRACKS = "playlist_tracks"
@@ -1930,6 +2231,8 @@ class MusicLibraryRepository(private val context: Context) {
         const val COL_ARTWORK_URL = "artwork_url"
         const val COL_CUE_START = "cue_start_ms"
         const val COL_CUE_END = "cue_end_ms"
+        /** 用户手动改过歌曲信息 / 封面的时间，0 = 没改过 */
+        const val COL_EDITED_AT = "edited_at"
         const val IMPORT_PARALLELISM = 4
         const val IMPORT_BATCH = 64
         const val COL_PLAYLIST_ID = "playlist_id"
@@ -1949,16 +2252,26 @@ class MusicLibraryRepository(private val context: Context) {
 
         val AUDIO_EXTENSIONS = setOf(
             "mp3", "m4a", "mp4", "aac", "flac", "ogg", "oga", "opus", "wav", "wave", "aif", "aiff",
-            "amr", "3gp", "ac3", "ec3", "mka", "webm", "alac", "ape", "wv", "dsf", "dff",
-        )
+            "amr", "3gp", "ac3", "ec3", "mka", "webm", "alac", "ape", "wv", "dsf", "dff", "iso",
+            // 下面这些由 FFmpeg 解码
+            "tta", "tak", "mpc", "mp+", "mpp", "wma", "asf", "ra", "rma", "eac3", "dts", "dtshd", "dtsma",
+            "thd", "mlp", "truehd", "mp2", "m1a", "m2a", "mpa", "mp1", "adts", "awb", "caf", "w64", "au", "snd",
+            "m4b", "3g2", "bwf", "rf64",
+        ) + com.olbyine.music.playback.FfmpegAudio.EXTENSIONS
+
+        /** 这些封装可能只有音轨；系统常一律报成视频类型，导入时再按有没有画面过滤 */
+        private val AUDIO_ONLY_CAPABLE = setOf("mp4", "3gp", "3g2", "webm", "m4b")
 
         private val VIDEO_CONTAINERS = setOf("mp4", "3gp", "webm", "mkv", "mov", "avi", "flv", "ts", "m4v")
 
         fun isSupportedAudio(name: String?, mime: String?): Boolean {
             val type = mime.orEmpty().lowercase(Locale.ROOT)
-            if (type.startsWith("video/")) return false
-            if (type.startsWith("audio/")) return true
             val extension = name?.substringAfterLast('.', "")?.lowercase(Locale.ROOT).orEmpty()
+            // .ogg / .wma / .asf / .rm 这类也常被系统标成视频类型
+            if (type.startsWith("video/")) return extension in AUDIO_ONLY_CAPABLE || extension in com.olbyine.music.playback.FfmpegAudio.EXTENSIONS
+            if (type.startsWith("audio/")) return true
+            // .raw / .dsp / .bank 这类扩展名也可能是照片、文档，类型明确不是音频的不要
+            if (type.startsWith("image/") || type.startsWith("text/")) return false
             return extension in AUDIO_EXTENSIONS && (extension !in VIDEO_CONTAINERS || type.isEmpty() || type == "application/octet-stream")
         }
 

@@ -137,7 +137,12 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.zIndex
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
@@ -243,6 +248,7 @@ private fun sortedForCollection(source: List<Track>, mode: LibrarySortMode, keys
         LibrarySortMode.ARTIST -> compareBy<Track> { artist(it) }.thenBy { title(it) }
         LibrarySortMode.ALBUM -> compareBy<Track> { album(it) }.then(AlbumOrder)
         LibrarySortMode.RECENT -> compareBy<Track> { it.addedAt }.thenBy { it.id }
+        LibrarySortMode.EDITED -> compareBy<Track> { it.editedAt }.thenBy { it.addedAt }.thenBy { it.id }
         LibrarySortMode.PLAYS -> compareBy<Track> { it.playCount }.thenBy { it.lastPlayedAt }.thenBy { title(it) }
         LibrarySortMode.TRACK_NUMBER -> AlbumOrder
     }
@@ -362,6 +368,10 @@ internal fun LibraryScreen(
     onPlayOrigin: (com.olbyine.music.PlayOrigin) -> Unit = {},
     nav: LibraryNav = rememberLibraryNav(state.libraryFilter == LibraryFilter.FAVORITES),
     onAlbumStyle: (String) -> Unit = {},
+    onAlbumSort: (String, Boolean) -> Unit = { _, _ -> },
+    onAlbumOrder: (List<String>) -> Unit = {},
+    onLibraryCustomOrder: () -> Unit = {},
+    onReorderLibrary: (List<String>) -> Unit = {},
 ) {
     var section by nav::section
     var albumKey by nav::albumKey
@@ -441,6 +451,7 @@ internal fun LibraryScreen(
     val selectedPlaylist = state.playlists.firstOrNull { it.id == state.activePlaylistId }
     val query = state.search.trim()
     val openAlbum = remember(albums, albumKey) { albums.firstOrNull { it.key == albumKey } }
+    val albumSortMode = AlbumSortMode.of(state.settings.albumSort)
     val composers = remember(state.tracks) { buildComposers(state.tracks) }
     val openComposer = remember(composers, composerKey) {
         val requested = composerKey
@@ -460,12 +471,22 @@ internal fun LibraryScreen(
     }
     val albumGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     var coverFlowIndex by rememberSaveable { mutableIntStateOf(0) }
+    val albumGroups = rememberAlbumGroups()
+    var albumGroupId by rememberSaveable { mutableStateOf(AlbumGroupStore.DEFAULT) }
+    if (albumGroupId != AlbumGroupStore.DEFAULT && albumGroups.groups.none { it.id == albumGroupId }) albumGroupId = AlbumGroupStore.DEFAULT
+    val groupDrag = remember { AlbumGroupDrag() }
+    var creatingGroup by remember { mutableStateOf(false) }
+    var managingGroup by remember { mutableStateOf<AlbumGroup?>(null) }
+    var renamingGroup by remember { mutableStateOf<AlbumGroup?>(null) }
     val favoriteCount = remember(state.tracks) { state.tracks.count(Track::favorite) }
 
     val folderOpen = section == LibrarySection.FOLDERS && state.libraryFolderId != null
     val playlistOpen = section == LibrarySection.PLAYLISTS && selectedPlaylist != null
     val albumOpen = section == LibrarySection.ALBUMS && openAlbum != null
     val composerOpen = section == LibrarySection.COMPOSERS && openComposer != null
+    // 全部歌曲 / 收藏可以切到自定义顺序（长按每行右边的菜单按钮拖动）
+    val libraryCustomSection = section == LibrarySection.ALL || section == LibrarySection.FAVORITES
+    val libraryCustom = libraryCustomSection && state.libraryCustomOrder
     val underPlayer = state.destination == AppDestination.NOW_PLAYING
     val currentOrigin: () -> com.olbyine.music.PlayOrigin = {
         when {
@@ -643,8 +664,16 @@ internal fun LibraryScreen(
                 when {
                     !state.libraryLoaded && state.tracks.isEmpty() -> LibraryLoading(Modifier.fillMaxSize().padding(top = topPadding))
                     section == LibrarySection.ALBUMS && openAlbum == null -> {
-                        val visibleAlbums = remember(albums, query) {
-                            if (query.isBlank()) albums else albums.filter { it.title.contains(query, true) || it.artist.contains(query, true) }
+                        val allSorted = remember(albums, albumSortMode, state.settings.albumSortDescending, state.settings.albumOrder) {
+                            sortAlbums(albums, albumSortMode, state.settings.albumSortDescending, state.settings.albumOrder)
+                        }
+                        // 只显示当前分组里的专辑；没分过组的都在默认分组
+                        val groupAssign = albumGroups.assignment
+                        val sortedAlbums = remember(allSorted, groupAssign, albumGroupId) {
+                            allSorted.filter { (groupAssign[it.key] ?: AlbumGroupStore.DEFAULT) == albumGroupId }
+                        }
+                        val visibleAlbums = remember(sortedAlbums, query) {
+                            if (query.isBlank()) sortedAlbums else sortedAlbums.filter { it.title.contains(query, true) || it.artist.contains(query, true) }
                         }
                         when (state.settings.albumStyle) {
                             "sphere" -> AlbumSphere(
@@ -667,8 +696,22 @@ internal fun LibraryScreen(
                                 bottomContentPadding = bottomContentPadding,
                             )
                             else -> AlbumGrid(
-                                albums = albums,
+                                albums = sortedAlbums,
                                 query = query,
+                                reorderable = albumSortMode == AlbumSortMode.CUSTOM && query.isBlank(),
+                                sortKey = albumSortMode to state.settings.albumSortDescending,
+                                onReorder = { keys ->
+                                    // 分组里只排了一部分专辑：按新顺序依次填回它们在全部专辑里原来占的位置，其他分组的顺序不动
+                                    val moved = keys.toSet()
+                                    val next = keys.iterator()
+                                    val merged = allSorted.map { if (it.key in moved && next.hasNext()) next.next() else it.key }
+                                    onAlbumOrder(merged + keys.filterNot(merged.toSet()::contains))
+                                },
+                                groupDrag = groupDrag,
+                                currentGroup = albumGroupId,
+                                groupsEnabled = albumGroups.groups.isNotEmpty(),
+                                onMoveToGroup = { key, group -> AlbumGroupStore.move(key, group) },
+                                emptyInGroup = albumGroupId != AlbumGroupStore.DEFAULT,
                                 currentTrackId = state.currentTrack?.id?.takeIf { state.playback.isPlaying },
                                 gridState = albumGridState,
                                 userScrollEnabled = !nav.scrollLocked,
@@ -864,7 +907,10 @@ internal fun LibraryScreen(
                             tracks = displayedTracks,
                             keys = state.trackKeys,
                             viewMode = if (albumOpen || composerOpen || state.libraryViewMode == LibraryViewMode.TILES) LibraryViewMode.LIST else state.libraryViewMode,
-                            sortMode = if (playlistOpen) playlistSort else state.librarySortMode,
+                            sortMode = if (playlistOpen) playlistSort
+                                else if (state.libraryCustomOrder && (section == LibrarySection.ALL || section == LibrarySection.FAVORITES)) null
+                                else state.librarySortMode,
+                            libraryReorder = if (state.libraryCustomOrder && (section == LibrarySection.ALL || section == LibrarySection.FAVORITES)) onReorderLibrary else null,
                             indexEnabled = section == LibrarySection.ALL || section == LibrarySection.FAVORITES,
                             albumStyle = albumOpen,
                             currentTrackId = state.currentTrack?.id,
@@ -948,7 +994,7 @@ internal fun LibraryScreen(
                             HeaderMode.TITLE -> TitleHeader(
                                 section = section,
                                 count = when {
-                                    section == LibrarySection.ALBUMS && !albumOpen -> albums.size
+                                    section == LibrarySection.ALBUMS && !albumOpen -> albums.count { (albumGroups.assignment[it.key] ?: AlbumGroupStore.DEFAULT) == albumGroupId }
                                     section == LibrarySection.COMPOSERS && !composerOpen -> composers.size
                                     section == LibrarySection.PLAYLISTS && !playlistOpen -> state.playlists.size
                                     else -> displayedTracks.size
@@ -956,7 +1002,7 @@ internal fun LibraryScreen(
                                 favoriteCount = favoriteCount,
                                 showsTracks = showsTracks,
                                 viewMode = state.libraryViewMode,
-                                sortMode = if (playlistOpen) playlistSort else state.librarySortMode,
+                                sortMode = if (playlistOpen) playlistSort else if (libraryCustom) null else state.librarySortMode,
                                 sortDescending = if (playlistOpen) playlistDesc else state.librarySortDescending,
                                 canSelect = showsTracks && displayedTracks.isNotEmpty(),
                                 onSection = selectSection,
@@ -967,17 +1013,30 @@ internal fun LibraryScreen(
                                         else { playlistSort = mode; playlistDesc = mode.defaultDescending }
                                     } else onSortMode(mode)
                                 },
-                                customDescending = if (playlistOpen) playlistCustomDesc else false,
+                                customDescending = if (playlistOpen) playlistCustomDesc else null,
                                 onCustomOrder = if (playlistOpen) {
                                     {
                                         haptics.tick(HapticArea.MENUS)
                                         if (playlistSort == null) playlistCustomDesc = !playlistCustomDesc
                                         else { playlistSort = null; playlistCustomDesc = false }
                                     }
+                                } else if (libraryCustomSection) {
+                                    { haptics.tick(HapticArea.MENUS); onLibraryCustomOrder() }
                                 } else null,
                                 onViewMode = onViewMode,
                                 albumStyle = if (section == LibrarySection.ALBUMS && !albumOpen) state.settings.albumStyle else null,
                                 onAlbumStyle = { style -> haptics.tick(HapticArea.MENUS); onAlbumStyle(style) },
+                                albumSort = if (section == LibrarySection.ALBUMS && !albumOpen) albumSortMode else null,
+                                albumSortDescending = state.settings.albumSortDescending,
+                                onAlbumSort = { mode ->
+                                    haptics.tick(HapticArea.MENUS)
+                                    val desc = when {
+                                        mode == AlbumSortMode.CUSTOM -> false
+                                        mode == albumSortMode -> !state.settings.albumSortDescending
+                                        else -> mode.defaultDescending
+                                    }
+                                    onAlbumSort(mode.key, desc)
+                                },
                                 onSearch = { searchOpen = true },
                                 onStartSelection = { displayedTracks.firstOrNull()?.let { selection.ids = setOf(it.id) } },
                                 onImportAudio = onImportAudio,
@@ -991,6 +1050,21 @@ internal fun LibraryScreen(
                     }
                 }
                 AnimatedVisibility(
+                    section == LibrarySection.ALBUMS && !albumOpen && !selection.active,
+                    enter = expandVertically(tween(260, easing = OlbyineTokens.Motion.easeOut)) + fadeIn(tween(200)),
+                    exit = shrinkVertically(tween(220, easing = OlbyineTokens.Motion.easeOut)) + fadeOut(tween(140)),
+                ) {
+                    AlbumGroupTabs(
+                        groups = albumGroups.groups,
+                        selected = albumGroupId,
+                        drag = groupDrag,
+                        onSelect = { id -> albumGroupId = id },
+                        onAdd = { creatingGroup = true },
+                        onManage = { managingGroup = it },
+                        modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+                    )
+                }
+                AnimatedVisibility(
                     importProgress != null || state.importing,
                     enter = expandVertically() + fadeIn(),
                     exit = shrinkVertically() + fadeOut(),
@@ -1000,6 +1074,39 @@ internal fun LibraryScreen(
                 Spacer(Modifier.height(6.dp + BarEdge))
             }
         }
+        }
+        // 拖动中的专辑画在顶栏之上，才能拖到分组按钮那里
+        AlbumDragGhost(groupDrag)
+    }
+    // 开始拖专辑时把收起的顶栏放出来，分组按钮才看得见
+    LaunchedEffect(groupDrag.album?.key) {
+        if (groupDrag.album == null || headerOffset.floatValue >= 0f) return@LaunchedEffect
+        androidx.compose.animation.core.animate(headerOffset.floatValue, 0f, animationSpec = tween(260, easing = OlbyineTokens.Motion.easeOut)) { value, _ ->
+            headerOffset.floatValue = value
+        }
+    }
+
+    if (creatingGroup) AlbumGroupNameDialog("新建分组", "", { creatingGroup = false }) { name ->
+        AlbumGroupStore.create(name)
+        creatingGroup = false
+    }
+    managingGroup?.let { group ->
+        AlbumGroupManageDialog(
+            group = group,
+            albumCount = albumGroups.assignment.count { it.value == group.id },
+            onDismiss = { managingGroup = null },
+            onRename = { managingGroup = null; renamingGroup = group },
+            onDelete = {
+                managingGroup = null
+                if (albumGroupId == group.id) albumGroupId = AlbumGroupStore.DEFAULT
+                AlbumGroupStore.delete(group.id)
+            },
+        )
+    }
+    renamingGroup?.let { group ->
+        AlbumGroupNameDialog("重命名分组", group.name, { renamingGroup = null }) { name ->
+            AlbumGroupStore.rename(group.id, name)
+            renamingGroup = null
         }
     }
 
@@ -1085,6 +1192,42 @@ internal fun LibraryScreen(
 
 private enum class HeaderMode { TITLE, SEARCHING, SELECTING }
 
+/** 排序菜单里的一项；descending 为 null 时不显示升降序箭头（专辑的自定义顺序）。 */
+private class SortChoice(val label: String, val active: Boolean, val descending: Boolean?, val onClick: () -> Unit)
+
+internal enum class AlbumSortMode(val key: String, val label: String, val defaultDescending: Boolean = false) {
+    CUSTOM("custom", "自定义顺序"),
+    TITLE("title", "专辑名"),
+    ARTIST("artist", "艺术家"),
+    YEAR("year", "发行年份", true),
+    RECENT("recent", "最近导入", true),
+    PLAYS("plays", "播放次数", true),
+    TRACKS("tracks", "歌曲数", true),
+    ;
+
+    companion object {
+        fun of(key: String): AlbumSortMode = entries.firstOrNull { it.key == key } ?: TITLE
+    }
+}
+
+/** 专辑排序；未知专辑始终排在最后，自定义顺序里没排过的新专辑接在后面（按专辑名）。 */
+internal fun sortAlbums(albums: List<Album>, mode: AlbumSortMode, descending: Boolean, order: List<String>): List<Album> {
+    if (mode == AlbumSortMode.CUSTOM) {
+        val position = order.withIndex().associate { (index, key) -> key to index }
+        return albums.sortedWith(compareBy<Album> { position[it.key] ?: Int.MAX_VALUE }.thenBy { it.title == "未知专辑" }.thenBy { SortKeys.of(it.title) })
+    }
+    val comparator: Comparator<Album> = when (mode) {
+        AlbumSortMode.ARTIST -> compareBy<Album> { SortKeys.of(it.artist) }.thenBy { SortKeys.of(it.title) }
+        AlbumSortMode.YEAR -> compareBy<Album> { it.year }.thenBy { SortKeys.of(it.title) }
+        AlbumSortMode.RECENT -> compareBy<Album> { album -> album.tracks.maxOf { it.addedAt } }.thenBy { SortKeys.of(it.title) }
+        AlbumSortMode.PLAYS -> compareBy<Album> { album -> album.tracks.sumOf { it.playCount } }.thenBy { SortKeys.of(it.title) }
+        AlbumSortMode.TRACKS -> compareBy<Album> { it.tracks.size }.thenBy { SortKeys.of(it.title) }
+        else -> compareBy<Album> { SortKeys.of(it.title) }.thenBy { SortKeys.of(it.artist) }
+    }
+    val unknownLast = compareBy<Album> { it.title == "未知专辑" }
+    return albums.sortedWith(unknownLast.then(if (descending) comparator.reversed() else comparator))
+}
+
 @Composable
 private fun TitleHeader(
     section: LibrarySection,
@@ -1094,7 +1237,8 @@ private fun TitleHeader(
     viewMode: LibraryViewMode,
     sortMode: LibrarySortMode?,
     sortDescending: Boolean,
-    customDescending: Boolean,
+    /** null：自定义顺序不分升降序（全部歌曲） */
+    customDescending: Boolean?,
     canSelect: Boolean,
     onSection: (LibrarySection) -> Unit,
     onSortMode: (LibrarySortMode) -> Unit,
@@ -1102,6 +1246,9 @@ private fun TitleHeader(
     onViewMode: (LibraryViewMode) -> Unit,
     albumStyle: String?,
     onAlbumStyle: (String) -> Unit,
+    albumSort: AlbumSortMode? = null,
+    albumSortDescending: Boolean = false,
+    onAlbumSort: (AlbumSortMode) -> Unit = {},
     onSearch: () -> Unit,
     onStartSelection: () -> Unit,
     onImportAudio: () -> Unit,
@@ -1158,18 +1305,30 @@ private fun TitleHeader(
                             selected = item == section,
                         )
                     }
-                    if (albumStyle != null) {
-                        MenuDivider()
-                        MenuLabel("专辑样式")
-                        listOf(
-                            Triple("grid", "网格", Icons.Rounded.GridView),
-                            Triple("coverflow", "Cover Flow（iPod）", Icons.Rounded.ViewCarousel),
-                            Triple("sphere", "球形（可旋转）", Icons.Rounded.Public),
-                        ).forEach { (key, label, icon) ->
-                            GlassMenuItem(label, { menu = false; onAlbumStyle(key) }, icon = icon, selected = key == albumStyle)
+                    // 歌曲列表用曲目排序；专辑网格用专辑排序。两者共用同一块可展开的「排序」
+                    val sortChoices: List<SortChoice>? = when {
+                        albumSort != null -> AlbumSortMode.entries.map { mode ->
+                            val active = mode == albumSort
+                            SortChoice(
+                                mode.label,
+                                active,
+                                if (mode == AlbumSortMode.CUSTOM) null else if (active) albumSortDescending else mode.defaultDescending,
+                            ) { onAlbumSort(mode) }
                         }
+                        showsTracks -> buildList {
+                            if (onCustomOrder != null) {
+                                val active = sortMode == null
+                                add(SortChoice("自定义顺序", active, customDescending?.let { if (active) it else false }) { onCustomOrder() })
+                            }
+                            LibrarySortMode.entries.forEach { mode ->
+                                val active = mode == sortMode
+                                add(SortChoice(mode.label, active, if (active) sortDescending else mode.defaultDescending) { onSortMode(mode) })
+                            }
+                        }
+                        else -> null
                     }
-                    if (showsTracks) {
+                    if (sortChoices != null) {
+                        val current = sortChoices.firstOrNull { it.active }?.takeIf { albumSort != null || sortMode != null }
                         MenuDivider()
                         Row(
                             Modifier
@@ -1192,20 +1351,22 @@ private fun TitleHeader(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            if (sortMode != null) {
+                            if (current != null) {
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    sortMode.label,
+                                    current.label,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
-                                Spacer(Modifier.width(2.dp))
-                                StyledIcon(
-                                    if (sortDescending) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
-                                    if (sortDescending) "降序" else "升序",
-                                    Modifier.size(14.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                current.descending?.let { desc ->
+                                    Spacer(Modifier.width(2.dp))
+                                    StyledIcon(
+                                        if (desc) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
+                                        if (desc) "降序" else "升序",
+                                        Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                             Spacer(Modifier.width(4.dp))
                             StyledIcon(
@@ -1222,42 +1383,39 @@ private fun TitleHeader(
                             exit = shrinkVertically(spring(dampingRatio = 1f, stiffness = 700f)),
                         ) {
                             Column {
-                                if (onCustomOrder != null) {
-                                    val active = sortMode == null
-                                    val desc = if (active) customDescending else false
+                                sortChoices.forEach { choice ->
                                     GlassMenuItem(
-                                        "自定义顺序",
-                                        { onCustomOrder() },
-                                        selected = active,
-                                        trailing = {
-                                            StyledIcon(
-                                                if (desc) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
-                                                if (desc) "降序" else "升序",
-                                                Modifier.size(18.dp),
-                                                tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .38f),
-                                            )
-                                        },
-                                    )
-                                }
-                                LibrarySortMode.entries.forEach { mode ->
-                                    val active = mode == sortMode
-                                    val desc = if (active) sortDescending else mode.defaultDescending
-                                    GlassMenuItem(
-                                        mode.label,
-                                        { onSortMode(mode) },
-                                        selected = active,
-                                        trailing = {
-                                            StyledIcon(
-                                                if (desc) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
-                                                if (desc) "降序" else "升序",
-                                                Modifier.size(18.dp),
-                                                tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .38f),
-                                            )
+                                        choice.label,
+                                        choice.onClick,
+                                        selected = choice.active,
+                                        trailing = choice.descending?.let { desc ->
+                                            {
+                                                StyledIcon(
+                                                    if (desc) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
+                                                    if (desc) "降序" else "升序",
+                                                    Modifier.size(18.dp),
+                                                    tint = if (choice.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .38f),
+                                                )
+                                            }
                                         },
                                     )
                                 }
                             }
                         }
+                    }
+                    // 和全部歌曲一样：分类 → 排序 → 显示方式（专辑样式 / 视图）
+                    if (albumStyle != null) {
+                        MenuDivider()
+                        MenuLabel("专辑样式")
+                        listOf(
+                            Triple("grid", "网格", Icons.Rounded.GridView),
+                            Triple("coverflow", "Cover Flow（iPod）", Icons.Rounded.ViewCarousel),
+                            Triple("sphere", "球形（可旋转）", Icons.Rounded.Public),
+                        ).forEach { (key, label, icon) ->
+                            GlassMenuItem(label, { menu = false; onAlbumStyle(key) }, icon = icon, selected = key == albumStyle)
+                        }
+                    }
+                    if (showsTracks) {
                         MenuDivider()
                         MenuLabel("视图")
                         listOf(
@@ -1410,18 +1568,50 @@ private fun AddMenu(
 
 internal data class ComposerGroup(val name: String, val tracks: List<Track>, val credit: String? = null)
 
+/**
+ * 作曲人别名：网易云把「主名字」和「作曲署名」分开给（如 Nhato / Tatsuya Fukumuro），
+ * 只有一个主名字配一个署名时，就把署名当成这个主名字的别名。
+ * 这样文件标签里直接写本名的歌也会归到主名字下，不再单独成一个作曲人。
+ */
+internal object ComposerAliases {
+    @Volatile private var source: List<Track>? = null
+    @Volatile var map: Map<String, String> = emptyMap()
+        private set
+
+    fun update(tracks: List<Track>) {
+        if (source === tracks) return
+        val votes = HashMap<String, MutableMap<String, Int>>()
+        tracks.forEach { track ->
+            val primary = track.composer?.trim()?.takeIf { it.isNotEmpty() && it != "?" } ?: return@forEach
+            val credit = track.composerCredit?.trim()?.takeIf(String::isNotEmpty) ?: return@forEach
+            val names = com.olbyine.music.data.ComposerTags.split(primary)
+            val credits = com.olbyine.music.data.ComposerTags.split(credit)
+            if (names.size != 1 || credits.size != 1) return@forEach
+            val alias = com.olbyine.music.data.ComposerTags.normalize(credits[0])
+            if (alias.isEmpty() || alias == com.olbyine.music.data.ComposerTags.normalize(names[0])) return@forEach
+            val counts = votes.getOrPut(alias) { HashMap() }
+            counts[names[0]] = (counts[names[0]] ?: 0) + 1
+        }
+        map = votes.mapValues { (_, counts) -> counts.maxBy { it.value }.key }
+        source = tracks
+    }
+}
+
 internal fun Track.composerNames(): List<String> {
-    val sources = listOfNotNull(
-        composer?.trim()?.takeIf(String::isNotEmpty),
-        composerCredit?.trim()?.takeIf(String::isNotEmpty),
-    )
-    return sources.flatMap { com.olbyine.music.data.ComposerTags.split(it) }
+    // 只用艺人主名字（如 Nhato）；网易云补来的作曲署名（如本名 Tatsuya Fukumuro）只在没有主名字时兜底，
+    // 署名本身仍会显示在作曲人详情页的副标题里；已知是某个主名字的本名时换成主名字
+    val primary = composer?.trim()?.takeIf { it.isNotEmpty() && it != "?" }
+    val source = primary ?: composerCredit?.trim()?.takeIf(String::isNotEmpty) ?: return emptyList()
+    val aliases = ComposerAliases.map
+    return com.olbyine.music.data.ComposerTags.split(source)
         .map { it.trim() }
         .filter { it.isNotEmpty() }
+        .map { aliases[com.olbyine.music.data.ComposerTags.normalize(it)] ?: it }
         .distinctBy { com.olbyine.music.data.ComposerTags.normalize(it) }
 }
 
 internal fun buildComposers(tracks: List<Track>): List<ComposerGroup> {
+    ComposerAliases.update(tracks)
     val spellings = LinkedHashMap<String, MutableMap<String, Int>>()
     val members = LinkedHashMap<String, MutableList<Track>>()
     tracks.forEach { track ->
@@ -1512,16 +1702,101 @@ private fun AlbumGrid(
     onAlbum: (Album) -> Unit,
     topContentPadding: Dp,
     bottomContentPadding: Dp,
+    reorderable: Boolean = false,
+    onReorder: (List<String>) -> Unit = {},
+    sortKey: Any? = null,
+    groupDrag: AlbumGroupDrag? = null,
+    currentGroup: String = AlbumGroupStore.DEFAULT,
+    groupsEnabled: Boolean = false,
+    onMoveToGroup: (String, String) -> Unit = { _, _ -> },
+    emptyInGroup: Boolean = false,
 ) {
-    val visible = remember(albums, query) {
+    // 换排序后停在顶部：网格默认盯住原来排第一的那张专辑，换了排序它跑到后面，整页会被带着往下移。
+    // 在这次测量前把位置定在第 0 项（不再跟随旧 key），专辑随后从旧格子滑到新格子
+    val lastSort = remember { arrayOf(sortKey) }
+    if (lastSort[0] != sortKey) {
+        lastSort[0] = sortKey
+        gridState.requestScrollToItem(0)
+    }
+    val filtered = remember(albums, query) {
         if (query.isBlank()) albums else albums.filter { it.title.contains(query, true) || it.artist.contains(query, true) }
+    }
+    val drag = rememberGridDragReorder(gridState)
+    // 保存后排好序的数据回来，再丢掉拖动时的临时顺序，避免松手瞬间跳回旧位置
+    LaunchedEffect(filtered) { drag.settle() }
+    val visible = drag.arrange(filtered, Album::key)
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val dragging = drag.draggingKey
+    val canReorder by androidx.compose.runtime.rememberUpdatedState(reorderable)
+    LaunchedEffect(dragging) {
+        if (dragging == null) return@LaunchedEffect
+        val edge = with(density) { 72.dp.toPx() }
+        val step = with(density) { 6.dp.toPx() }
+        while (drag.draggingKey != null) {
+            androidx.compose.runtime.withFrameNanos { }
+            // 只拖进分组时格子不换位，滚动会把原来的格子滚出屏幕、打断拖动，所以不自动滚
+            if (canReorder) drag.autoScroll(edge, step)
+        }
+    }
+    val currentReorder by androidx.compose.runtime.rememberUpdatedState(onReorder)
+    val currentVisible by androidx.compose.runtime.rememberUpdatedState(visible)
+    // 切到别的分组时，刚丢过去的专辑要能正常显示
+    LaunchedEffect(currentGroup) { groupDrag?.gone?.clear() }
+    // 丢走的专辑从网格里消失（连同移除动画）之后再忘掉它
+    LaunchedEffect(visible, groupDrag?.gone?.size) {
+        val g = groupDrag ?: return@LaunchedEffect
+        if (g.gone.isEmpty()) return@LaunchedEffect
+        kotlinx.coroutines.delay(800)
+        val present = visible.mapTo(HashSet()) { it.key }
+        g.gone.removeAll { it !in present }
+    }
+    val currentGroupId by androidx.compose.runtime.rememberUpdatedState(currentGroup)
+    val moveToGroup by androidx.compose.runtime.rememberUpdatedState(onMoveToGroup)
+    val dragScope = androidx.compose.runtime.rememberCoroutineScope()
+    val hoverSlop = with(density) { 6.dp.toPx() }
+    val draggable = reorderable || (groupsEnabled && groupDrag != null)
+    fun releaseCard(album: Album) {
+        val g = groupDrag
+        val target = g?.hover
+        val button = target?.let { g.buttons[it] }
+        if (g != null && target != null && button != null && drag.draggingKey == album.key) {
+            // 松手在分组按钮上：专辑划一道弧线、边转边缩，落进按钮
+            g.dropDelta = button.center - g.finger()
+            dragScope.launch {
+                g.drop.snapTo(0f)
+                g.drop.animateTo(1f, tween(460, easing = androidx.compose.animation.core.LinearEasing))
+                g.landedGroup = target
+                g.landedCount++
+                // 先记成「已丢走」再结束拖动：网格要到下一帧才把它去掉，这期间格子里那份不能露出来
+                g.gone += album.key
+                drag.abandon()
+                moveToGroup(album.key, target)
+                g.album = null
+                g.hover = null
+                g.drop.snapTo(0f)
+            }
+            return
+        }
+        if (g != null) {
+            g.album = null
+            g.hover = null
+        }
+        drag.end()?.let(currentReorder)
     }
     if (visible.isEmpty()) {
         EmptyState(
             Icons.Rounded.Album,
-            if (query.isBlank()) "还没有专辑" else "没有匹配的专辑",
+            when {
+                query.isNotBlank() -> "没有匹配的专辑"
+                emptyInGroup -> "这个分组还没有专辑"
+                else -> "还没有专辑"
+            },
             modifier = Modifier.fillMaxSize().padding(top = topContentPadding, bottom = bottomContentPadding),
-            message = if (query.isBlank()) "导入歌曲后会按专辑自动归类" else null,
+            message = when {
+                query.isNotBlank() -> null
+                emptyInGroup -> "在其他分组里长按专辑，拖到上面的分组按钮就能放进来"
+                else -> "导入歌曲后会按专辑自动归类"
+            },
         )
         return
     }
@@ -1536,8 +1811,71 @@ private fun AlbumGrid(
     ) {
         gridItems(visible, key = Album::key) { album ->
             val playing = currentTrackId != null && album.tracks.any { it.id == currentTrackId }
+            val held = drag.draggingKey == album.key
+            val floating = held || drag.settlingKey == album.key
+            // 长按后微微抬起：放大一点、投出阴影；松手后落回
+            val lift by animateFloatAsState(
+                if (held) 1f else 0f,
+                spring(dampingRatio = .78f, stiffness = if (held) 520f else 380f),
+                label = "album-lift",
+            )
+            // 格子在屏幕上的位置：拖动开始时以它为起点换算浮层的位置，不依赖网格内部坐标（那套坐标不含顶部留白）
+            val slotRoot = remember { floatArrayOf(0f, 0f) }
             Column(
-                itemMotion(placement = false).fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable { onAlbum(album) }.padding(6.dp),
+                // 和歌曲列表一样：换排序时每张专辑滑到新位置；被拖着的那张自己跟手，不参与位移动画
+                Modifier.onGloballyPositioned {
+                    if (drag.draggingKey != album.key) {
+                        val p = it.positionInRoot()
+                        slotRoot[0] = p.x
+                        slotRoot[1] = p.y
+                    }
+                }.then(itemMotion(placement = !floating))
+                    .zIndex(if (floating || lift > .01f) 1f else 0f)
+                    .graphicsLayer {
+                        val t = drag.translation(album.key)
+                        translationX = t.x
+                        translationY = t.y
+                        val scale = 1f + .06f * lift
+                        scaleX = scale
+                        scaleY = scale
+                        // 拖动时由最上层的浮层来画这张卡片（盖得住顶栏），格子里这份先藏起来
+                        if (groupDrag != null && (groupDrag.album?.key == album.key || album.key in groupDrag.gone)) alpha = 0f
+                    }
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable { onAlbum(album) }
+                    .then(
+                        if (!draggable) Modifier else Modifier.pointerInput(album.key) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { grab ->
+                                    if (groupDrag?.album != null) return@detectDragGesturesAfterLongPress
+                                    if (drag.start(album.key, currentVisible.map(Album::key), reorder = canReorder) && groupDrag != null) {
+                                        groupDrag.cardSize = drag.gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == album.key }?.size
+                                            ?.let { androidx.compose.ui.unit.IntSize(it.width, it.height) } ?: androidx.compose.ui.unit.IntSize.Zero
+                                        groupDrag.grab = grab
+                                        val startRoot = Offset(slotRoot[0], slotRoot[1])
+                                        val startDrag = drag.dragPosition
+                                        groupDrag.topLeft = { startRoot + (drag.dragPosition - startDrag) }
+                                        groupDrag.hover = null
+                                        groupDrag.currentGroup = currentGroupId
+                                        groupDrag.slop = hoverSlop
+                                        groupDrag.onOverTabs = { drag.paused = it }
+                                        groupDrag.album = album
+                                    }
+                                },
+                                onDrag = { change, amount ->
+                                    if (drag.draggingKey == album.key) {
+                                        change.consume()
+                                        drag.drag(amount)
+                                        groupDrag?.refreshHover()
+                                    }
+                                },
+                                onDragEnd = { releaseCard(album) },
+                                onDragCancel = { releaseCard(album) },
+                            )
+                        },
+                    )
+                    .padding(6.dp),
             ) {
                 Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
                     TrackArtwork(album.cover, Modifier.fillMaxSize().sharedAlbumCover(album.key), 16.dp, decodeEdge = 512)
@@ -1582,6 +1920,7 @@ private fun TrackCollection(
     bottomContentPadding: Dp,
     revealId: com.olbyine.music.LibraryReveal? = null,
     onRevealed: () -> Unit = {},
+    libraryReorder: ((List<String>) -> Unit)? = null,
 ) {
     val bottom = bottomContentPadding + 20.dp
     val haptics = rememberHaptics()
@@ -1645,8 +1984,9 @@ private fun TrackCollection(
     // 歌单里：长按歌曲打开菜单，长按行尾三条杠拖动排序
     val playlist = callbacks.activePlaylist
     val reorder = rememberDragReorder(listState)
-    val canDrag = playlist != null && callbacks.reorderable && !albumStyle && empty == null && !selection.active &&
-        tracks.size == playlist.trackIds.size
+    val canDrag = !albumStyle && empty == null && !selection.active && (
+        (playlist != null && callbacks.reorderable && tracks.size == playlist.trackIds.size) || libraryReorder != null
+        )
     LaunchedEffect(tracks) { reorder.settle() }
     val shownTracks = if (canDrag) reorder.arrange(tracks, Track::id) else tracks
     val menuFor = remember { mutableStateOf<String?>(null) }
@@ -1656,9 +1996,17 @@ private fun TrackCollection(
             if (playlist != null && !selection.active) menuFor.value = track.id else onLongClick(track)
         }
     }
-    val drag: DragReorderHooks? = if (canDrag && playlist != null) DragReorderHooks(reorder, { reorder.arrange(tracks, Track::id).map(Track::id) }) { ids ->
-        callbacks.onReorderPlaylistTracks(playlist.id, ids)
-    } else null
+    val drag: DragReorderHooks? = when {
+        !canDrag -> null
+        playlist != null -> DragReorderHooks(reorder, { reorder.arrange(tracks, Track::id).map(Track::id) }) { ids ->
+            callbacks.onReorderPlaylistTracks(playlist.id, ids)
+        }
+        // 全部歌曲的自定义顺序：没有三条杠，长按行尾的菜单按钮拖动
+        libraryReorder != null -> DragReorderHooks(reorder, { reorder.arrange(tracks, Track::id).map(Track::id) }, onMenuButton = true) { ids ->
+            libraryReorder(ids)
+        }
+        else -> null
+    }
     LaunchedEffect(callbacks.activePlaylist?.id, tracks.firstOrNull()?.id, sortMode) {
         if (revealId == null) listState.scrollToItem(0)
     }
@@ -1759,11 +2107,20 @@ private fun LazyListScope.trackItems(
             openMenu = menuFor?.value == track.id,
             onMenuOpened = { menuFor?.value = null },
             dragHandle = drag?.let { Modifier.dragReorderHandle(it.state, track.id, it.keys, it.onMoved) },
+            dragOnMenuButton = drag?.onMenuButton == true,
+            swallowMenuClick = drag?.state?.let { state -> { state.swallowClick() } } ?: { false },
+            dragging = drag?.state?.draggingKey == track.id,
         )
     }
 }
 
-internal class DragReorderHooks(val state: DragReorderState, val keys: () -> List<String>, val onMoved: (List<String>) -> Unit)
+internal class DragReorderHooks(
+    val state: DragReorderState,
+    val keys: () -> List<String>,
+    /** true：拖动挂在菜单按钮上（点一下仍打开菜单），不显示三条杠 */
+    val onMenuButton: Boolean = false,
+    val onMoved: (List<String>) -> Unit,
+)
 
 private fun LazyListScope.albumItems(
     tracks: List<Track>,
@@ -2107,13 +2464,43 @@ private fun TrackRow(
     openMenu: Boolean = false,
     onMenuOpened: () -> Unit = {},
     dragHandle: Modifier? = null,
+    dragOnMenuButton: Boolean = false,
+    swallowMenuClick: () -> Boolean = { false },
+    dragging: Boolean = false,
 ) {
+    val rowInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    var rowSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    if (dragHandle != null && dragOnMenuButton) {
+        // 歌单里按住的三条杠是整行的一部分，整行会从把手处亮起按压高亮、一直亮到松手；
+        // 菜单按钮会自己吃掉按压，这里在拖动开始时替整行补上同样的高亮
+        val density = LocalDensity.current
+        LaunchedEffect(dragging) {
+            if (!dragging) return@LaunchedEffect
+            val origin = androidx.compose.ui.geometry.Offset(
+                rowSize.width - with(density) { 34.dp.toPx() },
+                rowSize.height / 2f,
+            )
+            val press = androidx.compose.foundation.interaction.PressInteraction.Press(origin)
+            rowInteraction.emit(press)
+            try {
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                rowInteraction.tryEmit(androidx.compose.foundation.interaction.PressInteraction.Release(press))
+            }
+        }
+    }
     Row(
         modifier
             .fillMaxWidth()
+            .onSizeChanged { rowSize = it }
             .clip(RoundedCornerShape(16.dp))
             .background(rowFill(selected, current))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(
+                interactionSource = rowInteraction,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .padding(start = 8.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2141,9 +2528,10 @@ private fun TrackRow(
         Column(Modifier.weight(1f)) {
             val source = if (callbacks.showSourceBadges) streamSourceLabel(track) else null
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // 歌名占满整行，来源标识固定贴在这一行最右边，不随歌名长短左右跳
                 Text(
                     track.title,
-                    Modifier.weight(1f, fill = false)
+                    Modifier.weight(1f)
                         .then(if (current && !LocalReduceMotion.current) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1_800) else Modifier),
                     maxLines = 1,
                     overflow = if (current && !LocalReduceMotion.current) TextOverflow.Clip else TextOverflow.Ellipsis,
@@ -2187,8 +2575,15 @@ private fun TrackRow(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        SelectingSwap(selecting, if (dragHandle != null) 0.dp else 14.dp) { TrackActions(track, callbacks, openMenu, onMenuOpened) }
-        if (dragHandle != null && !selecting) {
+        val menuDrag = dragHandle != null && dragOnMenuButton
+        SelectingSwap(selecting, if (dragHandle != null && !menuDrag) 0.dp else 14.dp) {
+            TrackActions(
+                track, callbacks, openMenu, onMenuOpened,
+                menuButtonModifier = if (menuDrag) dragHandle!! else Modifier,
+                swallowClick = swallowMenuClick,
+            )
+        }
+        if (dragHandle != null && !menuDrag && !selecting) {
             // 长按三条杠后上下拖动调整歌单顺序
             Box(dragHandle.size(width = 36.dp, height = 44.dp).padding(end = 4.dp), contentAlignment = Alignment.Center) {
                 Icon(
@@ -2264,7 +2659,14 @@ private fun TrackCard(
 }
 
 @Composable
-private fun TrackActions(track: Track, callbacks: TrackCallbacks, openRequest: Boolean = false, onOpenHandled: () -> Unit = {}) {
+private fun TrackActions(
+    track: Track,
+    callbacks: TrackCallbacks,
+    openRequest: Boolean = false,
+    onOpenHandled: () -> Unit = {},
+    menuButtonModifier: Modifier = Modifier,
+    swallowClick: () -> Boolean = { false },
+) {
     var menu by remember { mutableStateOf(false) }
     LaunchedEffect(openRequest) {
         if (openRequest) {
@@ -2279,7 +2681,8 @@ private fun TrackActions(track: Track, callbacks: TrackCallbacks, openRequest: B
     var playlistDialog by remember { mutableStateOf(false) }
     val activePlaylist = callbacks.activePlaylist
     Box {
-        GhostIconButton(Icons.Rounded.MoreVert, "更多操作", { menu = true }, size = 40.dp, iconSize = 20.dp,
+        // 长按拖动排序后松手不要顺带把菜单打开
+        GhostIconButton(Icons.Rounded.MoreVert, "更多操作", { if (!swallowClick()) menu = true }, modifier = menuButtonModifier, size = 40.dp, iconSize = 20.dp,
             tint = MaterialTheme.colorScheme.onSurfaceVariant)
         OlbyineDropdownMenu(
             expanded = menu,

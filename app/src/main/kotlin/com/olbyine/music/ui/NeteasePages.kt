@@ -134,6 +134,8 @@ internal sealed interface NcmRoute {
     data class Sheet(val sheetId: Long, val songTitle: String, val songId: Long = 0L) : NcmRoute
     data class Sheets(val songId: Long, val songTitle: String) : NcmRoute
     data object ManagePlaylists : NcmRoute
+    /** 从「歌单管理」打开的歌单，和流媒体主页打开的是同一个页面 */
+    data class ManagedPlaylist(val summary: NeteasePlaylistSummary) : NcmRoute
     data class AlbumShowcase(val albumId: Long, val title: String = "", val coverUrl: String? = null) : NcmRoute
 }
 
@@ -150,8 +152,10 @@ internal fun NeteaseOverlayHost(
     onPauseMusic: () -> Unit = {},
     onPlayNext: (List<NeteaseSong>) -> Unit = {},
     onDownloadSong: (NeteaseSong) -> Unit = {},
+    playlistPage: @Composable (NeteasePlaylistSummary, onBack: () -> Unit) -> Unit = { _, _ -> },
 ) {
     val onPop: () -> Unit = { stack.pop() }
+    val downloadMany = LocalNeteaseDownloadMany.current
     PageStack(stack, backEnabled = backEnabled && stack.top !is NcmRoute.Web) { route ->
         val top = route == stack.top
         Box(
@@ -181,7 +185,7 @@ internal fun NeteaseOverlayHost(
                 )
                 is NcmRoute.People -> NeteasePeopleScreen(client, route.userId, route.name, route.followers, onBack = onPop, onPush = onPush)
                 is NcmRoute.Ranking -> NeteaseRankingScreen(client, route.userId, currentTrackId, onBack = onPop, onPlay = { songs, index -> onPlay(songs, index, false) })
-                NcmRoute.SavedAlbums -> NeteaseSavedAlbumsScreen(client, onBack = onPop, onOpen = { onPush(NcmRoute.Collection(it)) }, onOpenArtist = { id, name -> onPush(NcmRoute.Artist(id, name)) }, onDownloadSongs = { songs -> songs.forEach(onDownloadSong) })
+                NcmRoute.SavedAlbums -> NeteaseSavedAlbumsScreen(client, onBack = onPop, onOpen = { onPush(NcmRoute.Collection(it)) }, onOpenArtist = { id, name -> onPush(NcmRoute.Artist(id, name)) }, onDownloadSongs = { songs -> downloadMany?.invoke(songs) ?: songs.forEach(onDownloadSong) })
                 NcmRoute.Podcasts -> NeteasePodcastsScreen(client, onBack = onPop, onOpen = { onPush(NcmRoute.Podcast(it)) })
                 is NcmRoute.Podcast -> NeteasePodcastScreen(client, route.podcast, currentTrackId, onBack = onPop, onPlay = { songs, index -> onPlay(songs, index, false) })
                 is NcmRoute.Mv -> NeteaseMvScreen(client, route.id, active = top, onBack = onPop, onStart = onPauseMusic)
@@ -193,7 +197,8 @@ internal fun NeteaseOverlayHost(
                     onBack = onPop,
                     onOpen = { sheet -> onPush(NcmRoute.Sheet(sheet.id, route.songTitle, route.songId)) },
                 )
-                NcmRoute.ManagePlaylists -> NeteasePlaylistManager(client, onBack = onPop, onOpen = { onPush(NcmRoute.Collection(it)) })
+                NcmRoute.ManagePlaylists -> NeteasePlaylistManager(client, onBack = onPop, onOpen = { onPush(NcmRoute.ManagedPlaylist(it)) })
+                is NcmRoute.ManagedPlaylist -> playlistPage(route.summary, onPop)
                 is NcmRoute.AlbumShowcase -> NeteaseAlbumShowcaseScreen(
                     client, route.albumId, route.title, route.coverUrl, currentTrackId,
                     onBack = onPop, onPlay = onPlay,
@@ -547,10 +552,7 @@ internal fun NeteaseCollectionScreen(
         NcmSelection.active = selecting
         onDispose { if (selecting) NcmSelection.active = false }
     }
-    androidx.compose.runtime.DisposableEffect(target.id) {
-        SongSelectionHook.start = { selecting = true; chosen.clear() }
-        onDispose { if (SongSelectionHook.start != null) SongSelectionHook.start = null }
-    }
+    val startSelection: () -> Unit = remember(target.id) { { selecting = true; chosen.clear() } }
     LaunchedEffect(target.id, target.kind, client.signedIn) {
         if (target.kind == NeteaseCollectionKind.ALBUM && client.signedIn && saved == null) {
             client.albumSaved(target.id)?.let { if (saved == null) saved = it }
@@ -578,7 +580,10 @@ internal fun NeteaseCollectionScreen(
             }
         }
     }
+    androidx.compose.runtime.CompositionLocalProvider(LocalSongSelection provides startSelection) {
     Box(Modifier.fillMaxSize()) {
+    val songKeys = remember(songs) { stableSongKeys(songs.map { it.id }) }
+    val slide = rememberSortSlide(listState, Triple(sortMode, sortDesc, songFilter), songKeys)
     LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 32.dp + LocalOverlayMiniInset.current)) {
         item(key = "head") {
             Box(Modifier.fillMaxWidth().clipToBounds()) {
@@ -802,7 +807,7 @@ internal fun NeteaseCollectionScreen(
                 }
             }
         } else {
-            itemsIndexed(songs, key = { index, it -> "$index:${it.id}" }) { index, song -> songRow(itemMotion(), index, song, null) }
+            itemsIndexed(songs, key = { index, _ -> songKeys[index] }) { index, song -> songRow(itemMotion().sortSlide(slide, songKeys[index]), index, song, null) }
         }
         if (data != null && !data.complete) item(key = "more") {
             Box(itemMotion().fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) { OlbyineSpinner() }
@@ -839,6 +844,7 @@ internal fun NeteaseCollectionScreen(
             },
             modifier = Modifier.navigationBarsPadding().padding(bottom = 14.dp),
         )
+    }
     }
     }
     if (unsaveConfirm) {
@@ -959,6 +965,7 @@ internal fun SongSelectionBar(
     onDownload: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
+    downloadable: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
     // 六个按钮已经占满一行，计数单独放一行，避免被挤成零宽后逐字换行把整条栏撑高
@@ -983,7 +990,7 @@ internal fun SongSelectionBar(
             BarAction(Icons.Rounded.SelectAll, if (count == total && total > 0) "取消全选" else "全选", onSelectAll)
             BarAction(Icons.AutoMirrored.Rounded.PlaylistPlay, "下一首", onPlayNext, enabled = count > 0)
             BarAction(Icons.AutoMirrored.Rounded.PlaylistAdd, "收藏歌单", onSave, enabled = count > 0)
-            BarAction(Icons.Rounded.FileDownload, "下载", onDownload, enabled = count > 0)
+            if (downloadable) BarAction(Icons.Rounded.FileDownload, "下载", onDownload, enabled = count > 0)
             if (removable) BarAction(Icons.Rounded.Delete, "移除", onRemove, enabled = count > 0)
         }
     }

@@ -178,6 +178,15 @@ class LxPlaylistStore(private val context: Context) {
         return song
     }
 
+    /** 多选删除：按位置一次删掉多首，重复曲目也只删被选中的那几行。 */
+    fun removeSongsAt(id: String, indices: Collection<Int>): Int {
+        val target = find(id) ?: return 0
+        val drop = indices.toSet()
+        val kept = target.songs.filterIndexed { index, _ -> index !in drop }
+        add(target.copy(songs = kept))
+        return target.songs.size - kept.size
+    }
+
     fun removeSong(id: String, songId: Long) {
         val target = find(id) ?: return
         add(target.copy(songs = target.songs.filterNot { it.id == songId }))

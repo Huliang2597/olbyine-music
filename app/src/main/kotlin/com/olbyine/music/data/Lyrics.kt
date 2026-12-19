@@ -312,10 +312,22 @@ object LyricsParser {
                 return@forEach
             }
 
-            val stamps = lrcTimestamp.findAll(line).toList()
+            // 只有行首连着的时间标签才是行时间（[00:01][00:05]歌词 这种一行多用）；
+            // 夹在歌词中间的 [mm:ss.xx] 是逐字时间（[00:13.86]If [00:14.37]I …），按 <mm:ss.xx> 一样处理
+            val stamps = mutableListOf<MatchResult>()
+            var cursor = 0
+            while (true) {
+                while (cursor < line.length && line[cursor].isWhitespace()) cursor++
+                val stamp = lrcTimestamp.matchAt(line, cursor) ?: break
+                stamps += stamp
+                cursor = stamp.range.last + 1
+            }
             if (stamps.isEmpty()) return@forEach
-            val bodyStart = stamps.last().range.last + 1
-            val body = line.substring(bodyStart).trim()
+            var body = line.substring(cursor).trim()
+            if (stamps.size == 1 && lrcTimestamp.containsMatchIn(body)) {
+                val lead = stamps.first().value.removeSurrounding("[", "]")
+                body = "<$lead>" + body.replace(lrcTimestamp) { "<" + it.value.removeSurrounding("[", "]") + ">" }
+            }
             val inlineMatches = inlineTimestamp.findAll(body).toList()
             stamps.forEach { stamp ->
                 val start = timestamp(stamp.groupValues[1], stamp.groupValues[2], stamp.groupValues[3]) + globalOffset
@@ -364,7 +376,8 @@ object LyricsParser {
         if (lines.size < 2) return lines
         val out = lines.toMutableList()
         for (index in out.indices) {
-            val next = out.getOrNull(index + 1)?.startMs ?: break
+            // 同一时刻的下一行通常是翻译（原文、翻译分两段写的 LRC），要跳过去找真正的下一行
+            val next = (index + 1 until out.size).firstOrNull { out[it].startMs > out[index].startMs }?.let { out[it].startMs } ?: continue
             out[index] = out[index].copy(endMs = next)
         }
         for (index in out.indices) {

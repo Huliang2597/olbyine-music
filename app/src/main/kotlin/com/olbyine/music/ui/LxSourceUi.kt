@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +46,7 @@ internal fun LxCustomSourceSection(onMessage: (String) -> Unit) {
     var pendingDelete by remember { mutableStateOf<LxScript?>(null) }
     var showUrlImport by remember { mutableStateOf(false) }
     var initializing by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val lastCalls by app.lxRunner.lastCalls.collectAsState()
     val haptics = rememberHaptics()
 
     fun refresh() {
@@ -163,7 +165,7 @@ internal fun LxCustomSourceSection(onMessage: (String) -> Unit) {
                     Text(
                         listOfNotNull(
                             script.description.takeIf { it.isNotBlank() },
-                            script.version.takeIf { it.isNotBlank() }?.let { "v$it" },
+                            script.version.takeIf { it.isNotBlank() }?.let { "v" + it.removePrefix("v").removePrefix("V") },
                             script.author.takeIf { it.isNotBlank() }?.let { "by $it" },
                         ).joinToString(" · ").ifBlank { "没有描述" },
                         style = MaterialTheme.typography.bodySmall,
@@ -219,6 +221,16 @@ internal fun LxCustomSourceSection(onMessage: (String) -> Unit) {
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
+            lastCalls[script.id]?.takeIf { script.enabled && !busy }?.let { call ->
+                Text(
+                    if (call.ok) "最近取到：${call.detail}" else "最近一次没取到地址，已改用内置源 · ${call.detail}",
+                    Modifier.padding(start = 34.dp, top = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (call.ok) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 

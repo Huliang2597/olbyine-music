@@ -421,9 +421,9 @@
         var raw = String(code || '');
         var meta = { name: '', description: '', version: '', author: '', homepage: '', rawScript: raw };
         var head = null;
-        if (raw.indexOf('/*!') === 0) {
-          var close = raw.indexOf('*/', 3);
-          if (close > 0) head = raw.substring(3, close);
+        if (raw.replace(/^\s+/, '').indexOf('/*') === 0) {
+          var close = raw.indexOf('*/', 2);
+          if (close > 0) head = raw.substring(raw.indexOf('/*') + 2, close);
         }
         var pick = function (key) {
           var rows = String(head || '').split(String.fromCharCode(10));

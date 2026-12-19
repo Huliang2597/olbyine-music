@@ -267,6 +267,10 @@ class PlaybackService : MediaSessionService() {
             focusResume.onPlayWhenReadyChanged(playWhenReady, reason)
         }
 
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            focusResume.onSuppressionChanged(playbackSuppressionReason)
+        }
+
         override fun onEvents(player: Player, events: Player.Events) {
             if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED)) {
                 app.lyricsHub.setCurrent(player.currentMediaItem?.mediaId)
@@ -357,13 +361,20 @@ class PlaybackService : MediaSessionService() {
     private val focusResume = FocusResume()
 
     /**
-     * 被其他应用长期占用音频焦点（比如切去看视频）而暂停后，等那边停下来自动继续播放。
-     * 系统不会把焦点“还回来”，所以每秒看一次是否还有别的应用在出声：
-     * 先确认对方开始出声，再等它安静 2.5 秒就继续。对方 60 秒内一直没出声、
-     * 或者已经过了 90 分钟、或者用户自己点了播放 / 暂停 / 切歌，就不再等。
+     * 其他应用（看视频、听音频）抢走音频焦点后，等那边停下来自动继续播放。只在关闭「与其他应用同时播放」时生效。
+     *
+     * 两种被打断的方式都要管：
+     * - 永久失去焦点：ExoPlayer 直接暂停（playWhenReady=false，原因是焦点丢失），系统不会把焦点“还回来”；
+     * - 临时失去焦点：ExoPlayer 保持 playWhenReady=true 但静音挂起，正常情况下对方释放焦点会自动恢复，
+     *   可有的视频应用关掉时不释放焦点，就会一直挂着不出声。
+     * 所以每秒看一次是否还有别的应用在出声：先确认对方开始出声，再等它安静 2.5 秒就继续。
+     * 对方 60 秒内一直没出声、已经过了 90 分钟、或者用户自己点了播放 / 暂停 / 切歌，就不再等。
+     * 用户自己暂停的歌永远不会被这里拉起来：暂停会取消等待，而等待只在「正在播放时被打断」才开始。
      */
     private inner class FocusResume {
         private var watching = false
+        /** true：临时失焦被静音挂起；false：永久失焦被暂停 */
+        private var suppressed = false
         private var startedAt = 0L
         private var sawOther = false
         private var quietSince = 0L
@@ -372,31 +383,73 @@ class PlaybackService : MediaSessionService() {
         /** 正在等待的这首，用户换歌了就不再自动续播。 */
         private var itemId: String? = null
 
+        /** 是否由我们自己发起的暂停→播放（用来重新申请焦点），这期间的状态变化不当作用户操作 */
+        private var resuming = false
+
+        /** 上一次的 playWhenReady：区分“播放中被打断”和“本来就暂停着、又收到一次失焦” */
+        private var lastPlayWhenReady = false
+
+        fun sync(playWhenReady: Boolean) {
+            lastPlayWhenReady = playWhenReady
+        }
+
         fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            // 只有“正在播放时被别的应用抢走焦点”才进入等待；用户自己暂停、点播放、切歌都会取消等待，
-            // 所以用户暂停后别的应用放完，这边也绝不会自己开始播放
-            if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) start() else cancel()
+            val wasPlaying = lastPlayWhenReady
+            lastPlayWhenReady = playWhenReady
+            if (resuming) return
+            // 只有“正在播放时被别的应用抢走焦点”才进入等待；用户自己暂停、点播放、切歌都会取消等待。
+            // 注意：暂停后播放器仍握着音频焦点，别的应用抢走焦点时 ExoPlayer 会再报一次
+            // (false, AUDIO_FOCUS_LOSS)——那是用户自己暂停的歌，不能当成被打断，否则对方放完会被自动拉起来
+            if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS && wasPlaying) {
+                start(suppressed = false)
+            } else {
+                cancel()
+            }
+        }
+
+        fun onSuppressionChanged(reason: Int) {
+            if (resuming) return
+            val player = exoPlayer ?: return
+            if (reason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS && player.playWhenReady) {
+                if (!watching) start(suppressed = true)
+            } else if (watching && suppressed) {
+                // 焦点正常还回来了，ExoPlayer 已经自己恢复
+                cancel()
+            }
         }
 
         fun onMediaItemChanged() {
             if (watching && exoPlayer?.currentMediaItem?.mediaId != itemId) cancel()
         }
 
-        /** 除本应用外是否还有媒体 / 游戏声音在播放。比单看 isMusicActive 可靠，视频应用也能识别。 */
+        /**
+         * 除本应用外是否还有媒体声音在播放。
+         * 不能只看 activePlaybackConfigurations 里有没有媒体用途的播放器：那个列表连已暂停的播放器
+         * （包括我们自己暂停着的这个）都会列出来，会一直以为“对方还在放”而永远不续播。
+         * 我们暂停或静音挂起时自己的音轨不在出声，isMusicActive 为真就说明是别人在放；
+         * 系统允许时再用播放器的 isActive 补充识别用游戏 / 未知用途出声的应用。
+         */
         private fun othersPlaying(audio: AudioManager?): Boolean {
             audio ?: return false
+            if (audio.isMusicActive) return true
+            val isActive = activeMethod ?: return false
             val configs = runCatching { audio.activePlaybackConfigurations }.getOrDefault(emptyList())
-            val media = configs.any {
+            return configs.any {
                 val usage = it.audioAttributes.usage
-                usage == android.media.AudioAttributes.USAGE_MEDIA || usage == android.media.AudioAttributes.USAGE_GAME ||
-                    usage == android.media.AudioAttributes.USAGE_UNKNOWN
+                (usage == android.media.AudioAttributes.USAGE_MEDIA || usage == android.media.AudioAttributes.USAGE_GAME ||
+                    usage == android.media.AudioAttributes.USAGE_UNKNOWN) &&
+                    runCatching { isActive.invoke(it) as? Boolean }.getOrNull() == true
             }
-            return media || audio.isMusicActive
         }
 
-        private fun start() {
+        private val activeMethod: java.lang.reflect.Method? by lazy {
+            runCatching { android.media.AudioPlaybackConfiguration::class.java.getMethod("isActive") }.getOrNull()
+        }
+
+        private fun start(suppressed: Boolean) {
             if (!handlesAudioFocus() || !app.settings.settings.value.resumeAfterOtherApp) return
             itemId = exoPlayer?.currentMediaItem?.mediaId
+            this.suppressed = suppressed
             watching = true
             startedAt = android.os.SystemClock.elapsedRealtime()
             sawOther = false
@@ -410,12 +463,32 @@ class PlaybackService : MediaSessionService() {
             handler.removeCallbacks(tick)
         }
 
+        private fun stillWaiting(player: ExoPlayer): Boolean {
+            if (player.currentMediaItem == null || player.currentMediaItem?.mediaId != itemId) return false
+            if (!handlesAudioFocus() || !app.settings.settings.value.resumeAfterOtherApp) return false
+            return if (suppressed) {
+                player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+            } else {
+                !player.playWhenReady
+            }
+        }
+
+        private fun resume(player: ExoPlayer) {
+            cancel()
+            resuming = true
+            try {
+                // 挂起状态下 playWhenReady 本来就是 true，先暂停再播放才会重新申请焦点
+                if (suppressed) player.pause()
+                player.play()
+            } finally {
+                resuming = false
+            }
+        }
+
         private fun step() {
             if (!watching) return
             val player = exoPlayer
-            if (player == null || player.playWhenReady || player.currentMediaItem == null || player.currentMediaItem?.mediaId != itemId ||
-                !handlesAudioFocus() || !app.settings.settings.value.resumeAfterOtherApp
-            ) {
+            if (player == null || !stillWaiting(player)) {
                 cancel()
                 return
             }
@@ -429,12 +502,12 @@ class PlaybackService : MediaSessionService() {
                 sawOther -> {
                     if (quietSince == 0L) quietSince = now
                     if (now - quietSince >= 2_500L) {
-                        cancel()
-                        player.play()
+                        resume(player)
                         return
                     }
                 }
-                // 抢焦点的应用 60 秒内都没出声（比如只是打开了一下），就不再等
+                // 抢焦点的应用 60 秒内都没出声（比如只是打开了一下）：永久失焦就不再等；
+                // 临时失焦交还给 ExoPlayer 自己处理（对方释放焦点时它会恢复）
                 now - startedAt > 60_000L -> {
                     cancel()
                     return
@@ -575,7 +648,7 @@ class PlaybackService : MediaSessionService() {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(12_000)
             .setReadTimeoutMs(15_000)
-        return ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { spec ->
+        val resolving = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { spec ->
             if (spec.uri.scheme == "http" || spec.uri.scheme == "https") {
                 val headers = app.webDav.headersFor(spec.uri.toString())
                 return@Factory if (headers.isEmpty()) spec else spec.withAdditionalHeaders(headers)
@@ -616,6 +689,8 @@ class PlaybackService : MediaSessionService() {
             }
             spec.withUri(Uri.parse(url))
         }
+        // TTA / TAK / WavPack / WMA / DTS 等安卓解不了的格式改由 FFmpeg 解码
+        return FfmpegRoutingDataSource.Factory(this, resolving)
     }
 
     /**
@@ -629,26 +704,31 @@ class PlaybackService : MediaSessionService() {
             .build()
     }
 
-    private fun lxUrlPlayable(url: String): Boolean {
-        if (!url.startsWith("http")) return false
+    /** 自定义源给的地址能不能放；能放返回 null，不能放返回原因 */
+    private fun lxUrlProblem(url: String): String? {
+        val host = runCatching { Uri.parse(url).host }.getOrNull().orEmpty()
+        if (!url.startsWith("http")) return "返回的不是播放地址"
         val path = url.substringBefore('#').substringBefore('?').lowercase()
-        if (ENCRYPTED_SUFFIXES.any { path.endsWith(it) }) return false
-        return runCatching {
+        if (ENCRYPTED_SUFFIXES.any { path.endsWith(it) }) return "返回的是加密文件"
+        return try {
             val request = okhttp3.Request.Builder()
                 .url(url)
                 .header("Range", "bytes=0-2047")
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36")
                 .build()
             probeClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use false
+                if (!response.isSuccessful) return@use "$host 返回 HTTP ${response.code}"
                 val type = response.header("Content-Type").orEmpty().lowercase()
-                if (type.startsWith("text/") || type.contains("json") || type.contains("html") || type.contains("xml")) return@use false
-                if (type.startsWith("audio/") || type.contains("octet-stream") || type.contains("flac")) return@use true
+                if (type.startsWith("text/") || type.contains("json") || type.contains("html") || type.contains("xml")) return@use "$host 返回的不是音频"
+                if (type.startsWith("audio/") || type.contains("octet-stream") || type.contains("flac")) return@use null
                 val bytes = response.body?.let { body -> runCatching { body.source().readByteArray(2048) }.getOrNull() }
-                    ?: return@use false
-                audioMagic(bytes)
+                if (bytes != null && audioMagic(bytes)) null else "$host 返回的不是音频"
             }
-        }.getOrDefault(false)
+        } catch (_: java.net.UnknownHostException) {
+            "找不到服务器 $host，可能已经停用"
+        } catch (_: Exception) {
+            "连不上服务器 $host"
+        }
     }
 
     private fun audioMagic(bytes: ByteArray): Boolean {
@@ -670,41 +750,32 @@ class PlaybackService : MediaSessionService() {
         if (com.olbyine.music.data.NetworkState.onCellular()) it.kuwoQualityMobile else it.kuwoQualityWifi
     }
 
+    private fun queuedMetadata(mediaId: String): androidx.media3.common.MediaMetadata? = kotlinx.coroutines.runBlocking {
+        kotlinx.coroutines.withTimeoutOrNull(500L) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                val player = exoPlayer ?: return@withContext null
+                player.currentMediaItem?.takeIf { it.mediaId == mediaId }?.mediaMetadata
+                    ?: (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == mediaId }
+                        ?.let { player.getMediaItemAt(it).mediaMetadata }
+            }
+        }
+    }
+
     private fun resolveKuwoUrl(id: Long, requested: String? = null): String {
         val quality = requested?.takeIf { it.isNotBlank() } ?: kuwoStreamQuality()
         val song = app.kuwo.song(id)
+        // 重启后续播时酷我那边没有缓存，用播放队列里带的歌曲信息
+        val queued = if (song != null) null else queuedMetadata("kw:$id")
         val musicInfo = org.json.JSONObject()
             .put("songmid", id.toString())
             .put("songId", id)
             .put("id", id.toString())
-            .put("name", song?.title.orEmpty())
-            .put("singer", song?.artist.orEmpty())
-            .put("albumName", song?.album.orEmpty())
-            .put("interval", if ((song?.durationMs ?: 0L) > 0L) "${song!!.durationMs / 1000}s" else "")
+            .put("name", song?.title ?: queued?.title?.toString().orEmpty())
+            .put("singer", song?.artist ?: queued?.artist?.toString().orEmpty())
+            .put("albumName", song?.album ?: queued?.albumTitle?.toString().orEmpty())
+            .put("interval", lxInterval(song?.durationMs ?: queued?.durationMs ?: 0L))
             .put("source", "kw")
-        val scripts = runCatching { app.lxScripts.enabled() }.getOrDefault(emptyList())
-        val tried = HashSet<String>()
-        scripts.forEach { script ->
-            val info = runCatching {
-                kotlinx.coroutines.runBlocking {
-                    kotlinx.coroutines.withTimeoutOrNull(SCRIPT_PREPARE_BUDGET_MS) { app.lxRunner.prepare(script) }
-                }
-            }.onFailure { error ->
-                app.lxScripts.markFailed(script.id, error.message ?: "初始化失败")
-            }.getOrNull() ?: return@forEach
-            if (!script.initialized) app.lxScripts.markInitialized(script.id, info)
-            val kw = info.firstOrNull { it.key == "kw" } ?: return@forEach
-            val level = com.olbyine.music.data.KuwoClient.resolveQuality(quality, kw.qualitys) ?: return@forEach
-            val levels = if (level == "flac24bit" || level == "hires") listOf(level, "flac") else listOf(level)
-            levels.forEach { tryLevel ->
-                val url = runCatching {
-                    kotlinx.coroutines.runBlocking {
-                        kotlinx.coroutines.withTimeoutOrNull(SCRIPT_URL_BUDGET_MS) { app.lxRunner.musicUrl(script, "kw", tryLevel, musicInfo) }
-                    }
-                }.getOrNull()
-                if (!url.isNullOrBlank() && tried.add(url) && lxUrlPlayable(url)) return url
-            }
-        }
+        resolveLxScriptUrl("kw", quality, musicInfo)?.let { return it }
         return app.kuwo.playUrlBlocking(id, quality)
     }
 
@@ -720,20 +791,29 @@ class PlaybackService : MediaSessionService() {
         }
         val entry = app.lxPlaylists.all().asSequence().flatMap { it.songs.asSequence() }
             .firstOrNull { it.source == "wy" && it.id == id }?.original
+        // 不是从洛雪歌单来的就查一下歌曲信息：脚本按歌名歌手换源时要用
+        val song = if (entry != null) null else runCatching {
+            kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(SONG_INFO_BUDGET_MS) { app.netease.song(id) } }
+        }.getOrNull()
+        val album = entry?.albumName ?: song?.album.orEmpty()
         val musicInfo = org.json.JSONObject()
             .put("source", "wy")
             .put("songmid", id.toString())
             .put("songId", id.toString())
             .put("id", "wy_$id")
-            .put("name", entry?.name.orEmpty())
-            .put("singer", entry?.singer.orEmpty())
-            .put("albumName", entry?.albumName.orEmpty())
-            .put("interval", entry?.interval.orEmpty())
-            .put("meta", org.json.JSONObject().put("songId", id.toString()).put("albumName", entry?.albumName.orEmpty()))
+            .put("name", entry?.name ?: song?.title.orEmpty())
+            .put("singer", entry?.singer ?: song?.artists.orEmpty().joinToString("、"))
+            .put("albumName", album)
+            .put("interval", entry?.interval ?: lxInterval(song?.durationMs ?: 0L))
+            .put("meta", org.json.JSONObject().put("songId", id.toString()).put("albumName", album))
         val scripted = resolveLxScriptUrl("wy", quality, musicInfo)
         if (scripted != null) return scripted
         return app.netease.playUrl(id, nativeQuality)
     }
+
+    /** 洛雪的时长写法：04:29 */
+    private fun lxInterval(durationMs: Long): String =
+        if (durationMs <= 0L) "" else (durationMs / 1000).let { "%02d:%02d".format(java.util.Locale.ROOT, it / 60, it % 60) }
 
     private fun resolveLxScriptUrl(source: String, quality: String, musicInfo: org.json.JSONObject): String? {
         val scripts = runCatching { app.lxScripts.enabled() }.getOrDefault(emptyList())
@@ -750,23 +830,49 @@ class PlaybackService : MediaSessionService() {
             val available = info.firstOrNull { it.key == source } ?: return@forEach
             val level = com.olbyine.music.data.KuwoClient.resolveQuality(quality, available.qualitys) ?: return@forEach
             val levels = if (level == "flac24bit" || level == "hires") listOf(level, "flac") else listOf(level)
+            var problem = "脚本没有返回播放地址"
             levels.forEach { requestedLevel ->
-                val url = runCatching {
+                val url = try {
                     kotlinx.coroutines.runBlocking {
                         kotlinx.coroutines.withTimeoutOrNull(SCRIPT_URL_BUDGET_MS) {
                             app.lxRunner.musicUrl(script, source, requestedLevel, musicInfo)
                         }
+                    }.also { if (it == null) problem = "脚本取地址超时" }
+                } catch (error: Exception) {
+                    problem = error.message?.takeIf { it.isNotBlank() } ?: problem
+                    null
+                }
+                if (!url.isNullOrBlank() && tried.add(url)) {
+                    val failure = lxUrlProblem(url)
+                    if (failure == null) {
+                        app.lxRunner.report(script.id, true, listOf(available.name, musicInfo.optString("name"), requestedLevel).filter(String::isNotBlank).joinToString(" · "))
+                        return url
                     }
-                }.getOrNull()
-                if (!url.isNullOrBlank() && tried.add(url) && lxUrlPlayable(url)) return url
+                    problem = failure
+                }
             }
+            app.lxRunner.report(script.id, false, "${available.name}：$problem")
         }
         return null
     }
 
     @OptIn(UnstableApi::class)
-    private fun extractorsFactory() = androidx.media3.extractor.ExtractorsFactory {
-        arrayOf(*androidx.media3.extractor.DefaultExtractorsFactory().createExtractors(), AiffExtractor())
+    private fun extractorsFactory() = object : androidx.media3.extractor.ExtractorsFactory {
+        override fun createExtractors(): Array<androidx.media3.extractor.Extractor> = arrayOf(
+            *androidx.media3.extractor.DefaultExtractorsFactory().createExtractors(),
+            AiffExtractor(),
+            ApeExtractor(),
+            DsdExtractor(),
+            SacdIsoExtractor(),
+        )
+
+        override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<androidx.media3.extractor.Extractor> {
+            // FFmpeg 数据源吐出来的是 WAV，只用 WAV 解析，别让按扩展名猜的提取器（AC3、ADTS…）先去试
+            val ffmpeg = responseHeaders.entries.any { (key, values) ->
+                key.equals("Content-Type", ignoreCase = true) && FfmpegAudio.WAV_MIME in values
+            }
+            return if (ffmpeg) arrayOf(androidx.media3.extractor.wav.WavExtractor()) else createExtractors()
+        }
     }
 
     @OptIn(UnstableApi::class)
@@ -850,6 +956,8 @@ class PlaybackService : MediaSessionService() {
                     C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 32
                     else -> 0
                 }
+                // 自带解码器（APE / DSD / WAV）直接出 PCM，不经过 MediaCodec
+                if (format.sampleMimeType == androidx.media3.common.MimeTypes.AUDIO_RAW) AudioChainRuntime.clearDecoder()
                 NowPlayingFormat.update(
                     AudioFormatInfo(
                         mediaId = player.currentMediaItem?.mediaId,
@@ -858,10 +966,34 @@ class PlaybackService : MediaSessionService() {
                         channels = format.channelCount.takeIf { it > 0 } ?: 0,
                         bitsPerSample = bits,
                         bitrate = listOf(format.averageBitrate, format.bitrate, format.peakBitrate).firstOrNull { it > 0 } ?: 0,
+                        container = format.containerMimeType,
+                        codecs = format.codecs,
+                        pcmBits = bits,
+                        encoderDelay = format.encoderDelay.coerceAtLeast(0),
+                        encoderPadding = format.encoderPadding.coerceAtLeast(0),
                     ),
                 )
             }
+
+            override fun onAudioDecoderInitialized(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                AudioChainRuntime.decoder(decoderName, initializationDurationMs)
+            }
+
+            override fun onAudioUnderrun(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                bufferSize: Int,
+                bufferSizeMs: Long,
+                elapsedSinceLastFeedMs: Long,
+            ) {
+                AudioChainRuntime.underrun()
+            }
         })
+        AudioChainRuntime.pipeline(float, capRate)
         usbBitPerfectAudio?.close()
         usbBitPerfectAudio = usbAudio
         usbAudio.start(player)
@@ -965,6 +1097,7 @@ class PlaybackService : MediaSessionService() {
         }
         val wrapped = DacVolumePlayer(fresh)
         exoPlayer = fresh
+        focusResume.sync(fresh.playWhenReady)
         sessionPlayer = wrapped
         session.player = wrapped
         builtUsbReady = UsbAudioDriver.isReady
@@ -1106,6 +1239,7 @@ class PlaybackService : MediaSessionService() {
         private val ENCRYPTED_SUFFIXES = listOf(".mgg", ".mflac", ".mfla", ".mmp4", ".m4a.lz", ".qmc0", ".qmc2", ".qmc3", ".qmcflac", ".qmcogg", ".tm0", ".tm2", ".tm3")
         private const val SCRIPT_PREPARE_BUDGET_MS = 8_000L
         private const val SCRIPT_URL_BUDGET_MS = 12_000L
+        private const val SONG_INFO_BUDGET_MS = 3_000L
     }
 }
 

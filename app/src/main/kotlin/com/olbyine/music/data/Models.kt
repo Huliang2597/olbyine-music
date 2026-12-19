@@ -40,6 +40,8 @@ data class Track(
     val artworkUrl: String? = null,
     val cueStartMs: Long = 0L,
     val cueEndMs: Long = 0L,
+    /** 用户手动改过信息的时间，0 = 没改过 */
+    val editedAt: Long = 0L,
 ) {
     val hasLyrics: Boolean
         get() = lyricsInstrumental || hasLyricContent(lyrics) || hasLyricContent(wordLyrics)
@@ -193,6 +195,11 @@ data class UserSettings(
     val backgroundStyle: String = "ios",
     val layoutMode: String = "auto",
     val albumStyle: String = "grid",
+    /** 专辑分类的排序：custom / title / artist / year / recent / plays / tracks */
+    val albumSort: String = "title",
+    val albumSortDescending: Boolean = false,
+    /** 自定义顺序：专辑 key 依次排列，不在列表里的新专辑排在最后 */
+    val albumOrder: List<String> = emptyList(),
     val uiStyle: UiStyle = UiStyle.IOS,
     val usbDirectDriver: Boolean = false,
     val importMinDurationSec: Int = 30,
@@ -235,6 +242,10 @@ data class UserSettings(
     val neteaseDownloadQuality: String = "exhigh",
     val neteaseDownloadLyrics: Boolean = true,
     val neteaseDownloadCover: Boolean = false,
+    /** 下载过的歌直接跳过，不再下载 */
+    val downloadSkipDuplicates: Boolean = false,
+    /** 不自动跳过时，遇到下载过的歌先问一句 */
+    val downloadAskDuplicates: Boolean = true,
     val kuwoQualityWifi: String = "320k",
     val kuwoQualityMobile: String = "320k",
     val openPlayerOnPlay: Boolean = true,

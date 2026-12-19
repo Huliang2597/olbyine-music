@@ -102,3 +102,49 @@ internal fun NeteaseDownloadDialog(
         }
     }
 }
+
+/** 下载过的歌再次下载时的询问；点空白处关闭等于跳过 */
+@Composable
+internal fun DuplicateDownloadDialog(
+    prompt: com.olbyine.music.DuplicateDownloadPrompt,
+    onDecide: (downloadAgain: Boolean) -> Unit,
+) {
+    val single = prompt.songs.singleOrNull()
+    // 先记下选择，等弹窗收起动画走完再回调
+    val again = androidx.compose.runtime.remember { booleanArrayOf(false) }
+    OlbyineDialog(
+        onDismissRequest = { onDecide(again[0]) },
+        title = if (single != null) "这首歌已经下载过" else "${prompt.songs.size} 首歌已经下载过",
+        confirmButton = {
+            val close = LocalGlassDialogDismiss.current ?: { onDecide(again[0]) }
+            GlassTextButton(onClick = { again[0] = true; close() }) { Text("重新下载") }
+        },
+        dismissButton = {
+            val close = LocalGlassDialogDismiss.current ?: { onDecide(false) }
+            GlassTextButton(onClick = close) { Text("跳过") }
+        },
+    ) {
+        Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+            prompt.songs.take(20).forEach { song ->
+                Text(
+                    listOf(song.title, song.artist).filter(String::isNotBlank).joinToString(" · "),
+                    Modifier.padding(vertical = 3.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (prompt.songs.size > 20) Text(
+                "等 ${prompt.songs.size} 首",
+                Modifier.padding(vertical = 3.dp),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "要跳过吗？重新下载会另存一份，原来的文件保留。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}

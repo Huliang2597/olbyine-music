@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -123,6 +125,8 @@ internal fun KuwoScreen(
     onAddToMine: (String, List<KuwoSong>) -> Unit,
     onCloseCollection: () -> Unit,
     onRemoveFromMine: (String, Int) -> Unit = { _, _ -> },
+    onRemoveManyFromMine: (String, List<Int>) -> Unit = { _, _ -> },
+    onPlayNextMany: (List<KuwoSong>) -> Unit = {},
     onPlay: (List<KuwoSong>, Int, Boolean) -> Unit,
     backGestureEnabled: Boolean = true,
 ) {
@@ -227,6 +231,7 @@ internal fun KuwoScreen(
                             ) {},
                     ) {
                         KuwoCollectionPage(
+                            pageKey = key,
                             title = collection.title,
                             coverUrl = collection.coverUrl,
                             description = collection.description,
@@ -246,6 +251,11 @@ internal fun KuwoScreen(
                                 if (key.startsWith("lx:")) songMenu = Triple(key.removePrefix("lx:"), index, song)
                                 else if (song.isMatched) addTarget = listOf(song)
                             },
+                            onPlayNextMany = onPlayNextMany,
+                            onSaveMany = { picked -> addTarget = picked },
+                            onRemoveMany = if (key.startsWith("lx:")) {
+                                { indices -> onRemoveManyFromMine(key.removePrefix("lx:"), indices) }
+                            } else null,
                         )
                     }
                 }
@@ -1246,6 +1256,7 @@ private fun formatCount(value: Long): String = when {
 
 @Composable
 private fun KuwoCollectionPage(
+    pageKey: String,
     title: String,
     coverUrl: String? = null,
     description: String,
@@ -1260,15 +1271,44 @@ private fun KuwoCollectionPage(
     onLongPressSong: ((Int, KuwoSong) -> Unit)? = null,
     onRetryMatches: (() -> Unit)? = null,
     matching: String? = null,
+    onPlayNextMany: (List<KuwoSong>) -> Unit = {},
+    onSaveMany: (List<KuwoSong>) -> Unit = {},
+    onRemoveMany: ((List<Int>) -> Unit)? = null,
 ) {
+    // 多选：和网易云歌单同一套交互，按行位置记选中项（洛雪歌单里可能有重复或未匹配的曲目）
+    var selecting by remember(pageKey) { mutableStateOf(false) }
+    val chosen = remember(pageKey) { androidx.compose.runtime.mutableStateListOf<Int>() }
+    var removeConfirm by remember(pageKey) { mutableStateOf(false) }
+    LaunchedEffect(songs.size) { chosen.removeAll { it >= songs.size } }
+    androidx.compose.runtime.DisposableEffect(selecting) {
+        NcmSelection.active = selecting
+        onDispose { if (selecting) NcmSelection.active = false }
+    }
+    val startSelection: () -> Unit = remember(pageKey) { { selecting = true; chosen.clear() } }
+    androidx.activity.compose.BackHandler(enabled = selecting) { selecting = false; chosen.clear() }
+    val pickedSongs = { chosen.sorted().mapNotNull(songs::getOrNull) }
+    androidx.compose.runtime.CompositionLocalProvider(LocalSongSelection provides startSelection) {
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = bottomPadding + 24.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = bottomPadding + 24.dp + if (selecting) 110.dp else 0.dp),
     ) {
         item(key = "head") {
             Column(Modifier.statusBarsPadding().padding(horizontal = 4.dp)) {
                 Spacer(Modifier.height(8.dp))
-                OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 38.dp, iconSize = 19.dp)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 38.dp, iconSize = 19.dp)
+                    Spacer(Modifier.weight(1f))
+                    if (songs.isNotEmpty()) {
+                        PillButton(
+                            if (selecting) "完成" else "多选",
+                            { selecting = !selecting; chosen.clear() },
+                            icon = Icons.Rounded.DoneAll,
+                            style = if (selecting) PillStyle.FILLED else PillStyle.TONAL,
+                            height = 36.dp,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     UrlImage(
@@ -1323,10 +1363,58 @@ private fun KuwoCollectionPage(
                 current = currentTrackId == song.mediaId,
                 rank = if (showRank) index + 1 else null,
                 savedIds = savedIds,
-                onClick = { onPlay(songs, index, false) },
-                onLongClick = onLongPressSong?.let { handler -> { handler(index, song) } },
+                selecting = selecting,
+                picked = index in chosen,
+                onClick = {
+                    if (selecting) { if (!chosen.remove(index)) chosen += index } else onPlay(songs, index, false)
+                },
+                onLongClick = if (selecting) null else onLongPressSong?.let { handler -> { handler(index, song) } },
             )
         }
+    }
+    androidx.compose.animation.AnimatedVisibility(
+        visible = selecting,
+        enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it },
+        exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { it },
+        modifier = Modifier.align(Alignment.BottomCenter),
+    ) {
+        SongSelectionBar(
+            count = chosen.size,
+            total = songs.size,
+            removable = onRemoveMany != null,
+            downloadable = false,
+            onSelectAll = {
+                if (chosen.size == songs.size) chosen.clear() else { chosen.clear(); chosen.addAll(songs.indices) }
+            },
+            onClose = { selecting = false; chosen.clear() },
+            onPlayNext = {
+                val playable = pickedSongs().filter { it.isMatched }
+                if (playable.isNotEmpty()) { onPlayNextMany(playable); selecting = false; chosen.clear() }
+            },
+            onSave = {
+                val playable = pickedSongs().filter { it.isMatched }
+                if (playable.isNotEmpty()) { onSaveMany(playable); selecting = false; chosen.clear() }
+            },
+            onDownload = {},
+            onRemove = { if (chosen.isNotEmpty()) removeConfirm = true },
+            modifier = Modifier.navigationBarsPadding().padding(bottom = 14.dp),
+        )
+    }
+    }
+    }
+    if (removeConfirm && onRemoveMany != null) {
+        val indices = chosen.filter { it < songs.size }
+        ConfirmDialog(
+            title = "从歌单移出？",
+            message = "选中的 ${indices.size} 首歌会从「$title」里移出，歌曲本身不受影响。",
+            confirmLabel = "移出",
+            onConfirm = {
+                onRemoveMany(indices)
+                selecting = false
+                chosen.clear()
+            },
+            onDismiss = { removeConfirm = false },
+        )
     }
 }
 
@@ -1336,10 +1424,16 @@ private fun KuwoSongRow(
     current: Boolean,
     rank: Int? = null,
     savedIds: Set<Long> = emptySet(),
+    selecting: Boolean = false,
+    picked: Boolean = false,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
 ) {
-    val highlight = if (current) MaterialTheme.colorScheme.primary.copy(alpha = .08f) else androidx.compose.ui.graphics.Color.Transparent
+    val highlight = when {
+        selecting && picked -> MaterialTheme.colorScheme.primary.copy(alpha = .18f)
+        current -> MaterialTheme.colorScheme.primary.copy(alpha = .08f)
+        else -> androidx.compose.ui.graphics.Color.Transparent
+    }
     Row(
         Modifier.fillMaxWidth()
             .padding(vertical = 1.dp)
@@ -1349,6 +1443,7 @@ private fun KuwoSongRow(
             .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(Modifier.size(46.dp)) {
         if (rank != null) {
             Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
                 Text(
@@ -1365,6 +1460,8 @@ private fun KuwoSongRow(
                 )
                 PlayingCoverScrim(current, LocalIsPlaying.current(), 10.dp, barSize = 15.dp)
             }
+        }
+            PopIn(selecting, Modifier.fillMaxSize()) { SelectionCover(picked, Modifier.fillMaxSize()) }
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {

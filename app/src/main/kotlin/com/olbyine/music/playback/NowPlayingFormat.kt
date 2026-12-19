@@ -11,6 +11,12 @@ data class AudioFormatInfo(
     val channels: Int = 0,
     val bitsPerSample: Int = 0,
     val bitrate: Int = 0,
+    val container: String? = null,
+    val codecs: String? = null,
+    /** 解码出来的 PCM 编码（自带解码器直接出 PCM 时才有） */
+    val pcmBits: Int = 0,
+    val encoderDelay: Int = 0,
+    val encoderPadding: Int = 0,
 )
 
 data class StreamQuality(val level: String, val bitrate: Int, val type: String, val sizeBytes: Long)
