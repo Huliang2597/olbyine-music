@@ -1,5 +1,19 @@
 package com.olbyine.music.data
 
+
+/** 洛雪音乐播放时的取地址方式，设置页可切换，用来避开被风控拦截的那个源。 */
+object LxPlaybackSource {
+    const val AUTO = "auto"
+    const val BUILTIN = "builtin"
+    const val CUSTOM = "custom"
+
+    fun normalize(value: String?): String = when (value) {
+        BUILTIN -> BUILTIN
+        CUSTOM -> CUSTOM
+        else -> AUTO
+    }
+}
+
 object LxTrackRouting {
     fun isImportedNetease(id: String?, uri: String?): Boolean = id?.startsWith("ncm:") == true &&
         uri?.startsWith("ncm://") == true &&

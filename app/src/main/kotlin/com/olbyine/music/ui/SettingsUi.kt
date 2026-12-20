@@ -183,6 +183,7 @@ import com.olbyine.music.R
 import com.olbyine.music.data.AppleMusicSettings
 import com.olbyine.music.data.EqBands
 import com.olbyine.music.data.HapticArea
+import com.olbyine.music.data.LxPlaybackSource
 import com.olbyine.music.data.NeteaseClient
 import com.olbyine.music.data.ThemeMode
 import com.olbyine.music.data.TransitionMode
@@ -1332,6 +1333,19 @@ private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onE
     }
     SettingsGroup("洛雪音乐") {
         ChoiceRow(
+            Icons.Rounded.MusicNote,
+            "播放音源",
+            "「自动」先用自定义源脚本取地址，失败再回退内置直链；自定义源里的平台源（如酷狗）被风控返回提示音时切到「仅内置源」，内置直链被风控时切到「仅自定义源」",
+            listOf(
+                LxPlaybackSource.AUTO to "自动",
+                LxPlaybackSource.BUILTIN to "仅内置源",
+                LxPlaybackSource.CUSTOM to "仅自定义源",
+            ),
+            settings.lxPlaybackSource,
+            viewModel::setLxPlaybackSource,
+        )
+        GroupDivider()
+        ChoiceRow(
             Icons.Rounded.HighQuality,
             "Wi-Fi 音质",
             "连 Wi-Fi 播放时使用；高于曲目可用码率会自动降级；无损与 Hi-Res 需要自定义源支持，内置直链最高 320k",
@@ -1353,7 +1367,8 @@ private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onE
         GroupDivider()
         Text(
             "内置搜索、榜单与歌单走酷我接口；导入洛雪自定义源后，播放地址会优先交给脚本获取，" +
-                "脚本失败才回退到内置直链。选无损 / Hi-Res 时只有脚本声明了对应档位才会真的取到 flac。",
+                "脚本失败才回退到内置直链。内置直链和自定义源可在上方分别关闭，" +
+                "避免某个源被风控替换成提示音频。选无损 / Hi-Res 时只有脚本声明了对应档位才会真的取到 flac。",
             Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
