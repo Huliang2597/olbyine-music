@@ -248,6 +248,8 @@ data class UserSettings(
     val downloadAskDuplicates: Boolean = true,
     val kuwoQualityWifi: String = "320k",
     val kuwoQualityMobile: String = "320k",
+    /** 洛雪音乐播放取地址方式：auto（自定义源优先，失败回退内置源）/ builtin / custom。 */
+    val lxPlaybackSource: String = "auto",
     val openPlayerOnPlay: Boolean = true,
     val autoUpdateCheck: Boolean = true,
     val neteaseQualityWifi: String = "exhigh",
