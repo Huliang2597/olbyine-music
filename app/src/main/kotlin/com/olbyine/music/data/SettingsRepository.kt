@@ -183,6 +183,8 @@ class SettingsRepository(context: Context) {
 
     fun setKuwoQualityMobile(value: String) = update { it.copy(kuwoQualityMobile = value) }
 
+    fun setLxPlaybackSource(value: String) = update { it.copy(lxPlaybackSource = LxPlaybackSource.normalize(value)) }
+
     fun setOpenPlayerOnPlay(value: Boolean) = update { it.copy(openPlayerOnPlay = value) }
 
     fun setAutoUpdateCheck(value: Boolean) = update { it.copy(autoUpdateCheck = value) }
@@ -304,6 +306,7 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_DOWNLOAD_ASK_DUPLICATES, next.downloadAskDuplicates)
             .putString(KEY_KUWO_QUALITY_WIFI, next.kuwoQualityWifi)
             .putString(KEY_KUWO_QUALITY_MOBILE, next.kuwoQualityMobile)
+            .putString(KEY_LX_PLAYBACK_SOURCE, next.lxPlaybackSource)
             .putBoolean(KEY_OPEN_PLAYER_ON_PLAY, next.openPlayerOnPlay)
             .putBoolean(KEY_AUTO_UPDATE, next.autoUpdateCheck)
             .putString(KEY_NETEASE_QUALITY_WIFI, next.neteaseQualityWifi)
@@ -441,6 +444,7 @@ class SettingsRepository(context: Context) {
             downloadAskDuplicates = b(KEY_DOWNLOAD_ASK_DUPLICATES, true),
             kuwoQualityWifi = s(KEY_KUWO_QUALITY_WIFI, null) ?: s(KEY_KUWO_QUALITY, "320k") ?: "320k",
             kuwoQualityMobile = s(KEY_KUWO_QUALITY_MOBILE, null) ?: s(KEY_KUWO_QUALITY_WIFI, null) ?: "320k",
+            lxPlaybackSource = LxPlaybackSource.normalize(s(KEY_LX_PLAYBACK_SOURCE, null)),
             openPlayerOnPlay = b(KEY_OPEN_PLAYER_ON_PLAY, true),
             autoUpdateCheck = b(KEY_AUTO_UPDATE, true),
             neteaseQualityWifi = s(KEY_NETEASE_QUALITY_WIFI, null) ?: s(KEY_NETEASE_QUALITY, null) ?: "exhigh",
@@ -491,6 +495,7 @@ class SettingsRepository(context: Context) {
         const val KEY_KUWO_QUALITY = "kuwo_quality"
         const val KEY_KUWO_QUALITY_WIFI = "kuwo_quality_wifi"
         const val KEY_KUWO_QUALITY_MOBILE = "kuwo_quality_mobile"
+        const val KEY_LX_PLAYBACK_SOURCE = "lx_playback_source"
         const val KEY_OPEN_PLAYER_ON_PLAY = "open_player_on_play"
         const val KEY_AUTO_UPDATE = "auto_update_check"
         const val KEY_NETEASE_QUALITY = "netease_quality"

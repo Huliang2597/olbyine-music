@@ -442,7 +442,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 启用了洛雪自定义源且它没声明不支持网易云（wy）：网易云无版权/未开在线播放的歌可以交给洛雪取地址。 */
     fun lxCanPlayNetease(): Boolean = runCatching {
-        app.lxScripts.enabled().any { script -> !script.initialized || script.sources.isEmpty() || script.sources.any { it.key == "wy" } }
+        if (com.olbyine.music.data.LxPlaybackSource.normalize(app.settings.settings.value.lxPlaybackSource) ==
+            com.olbyine.music.data.LxPlaybackSource.BUILTIN
+        ) {
+            false
+        } else {
+            app.lxScripts.enabled().any { script -> !script.initialized || script.sources.isEmpty() || script.sources.any { it.key == "wy" } }
+        }
     }.getOrDefault(false)
 
     private fun com.olbyine.music.data.NeteaseSong.lxTrack(): Track = toTrack().copy(uri = "ncm://song/$id?lx=1")
@@ -1981,6 +1987,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setKuwoQualityWifi(value: String) = settingsRepository.setKuwoQualityWifi(value)
 
     fun setKuwoQualityMobile(value: String) = settingsRepository.setKuwoQualityMobile(value)
+
+    fun setLxPlaybackSource(value: String) {
+        settingsRepository.setLxPlaybackSource(value)
+        val track = uiState.value.currentTrack
+        val usesLx = track?.id?.startsWith("kw:") == true ||
+            com.olbyine.music.data.LxTrackRouting.isImportedNetease(track?.id, track?.uri)
+        if (usesLx) playback.reloadCurrent()
+    }
 
     fun setAutoUpdateCheck(value: Boolean) {
         settingsRepository.setAutoUpdateCheck(value)

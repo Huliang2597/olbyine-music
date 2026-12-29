@@ -92,6 +92,7 @@ internal val SettingsSearchIndex: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry("Wi-Fi 音质", "连 Wi-Fi 在线播放时使用；高于账号权益会自动降级", "网易云音乐", listOf("MUSIC", "ONLINE")),
     SettingsSearchEntry("移动数据音质", "用移动数据在线播放时使用，可单独压低以省流量", "网易云音乐", listOf("MUSIC", "ONLINE")),
     SettingsSearchEntry("首页顶栏", "始终显示；滑动时显示（停下约 1.5 秒后自动收起，回到顶部时一直显示）；上滑隐藏、下滑显示", "网易云页面", listOf("MUSIC", "ONLINE")),
+    SettingsSearchEntry("播放音源", "自动（自定义源优先，失败回退内置直链）、仅内置源或仅自定义源，可避开被风控的源", "洛雪音乐", listOf("MUSIC", "ONLINE")),
     SettingsSearchEntry("Wi-Fi 音质", "连 Wi-Fi 播放时使用；高于曲目可用码率会自动降级；无损与 Hi-Res 需要自定义源支持，内置直链最高 320k", "洛雪音乐", listOf("MUSIC", "ONLINE")),
     SettingsSearchEntry("移动数据音质", "用移动数据播放时使用，可单独压低以省流量；高于曲目可用码率会自动降级", "洛雪音乐", listOf("MUSIC", "ONLINE")),
     SettingsSearchEntry("默认下载音质", "点下载时会在选择框里预先选中这一项，仍可临时改", "下载", listOf("MUSIC", "ONLINE")),

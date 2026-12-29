@@ -761,6 +761,9 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private fun lxPlaybackSource(): String =
+        com.olbyine.music.data.LxPlaybackSource.normalize(app.settings.settings.value.lxPlaybackSource)
+
     private fun resolveKuwoUrl(id: Long, requested: String? = null): String {
         val quality = requested?.takeIf { it.isNotBlank() } ?: kuwoStreamQuality()
         val song = app.kuwo.song(id)
@@ -775,7 +778,13 @@ class PlaybackService : MediaSessionService() {
             .put("albumName", song?.album ?: queued?.albumTitle?.toString().orEmpty())
             .put("interval", lxInterval(song?.durationMs ?: queued?.durationMs ?: 0L))
             .put("source", "kw")
-        resolveLxScriptUrl("kw", quality, musicInfo)?.let { return it }
+        val mode = lxPlaybackSource()
+        if (mode != com.olbyine.music.data.LxPlaybackSource.BUILTIN) {
+            resolveLxScriptUrl("kw", quality, musicInfo)?.let { return it }
+        }
+        if (mode == com.olbyine.music.data.LxPlaybackSource.CUSTOM) {
+            error("当前设置为仅使用自定义源，但自定义源没有返回可用的播放地址")
+        }
         return app.kuwo.playUrlBlocking(id, quality)
     }
 
@@ -806,8 +815,16 @@ class PlaybackService : MediaSessionService() {
             .put("albumName", album)
             .put("interval", entry?.interval ?: lxInterval(song?.durationMs ?: 0L))
             .put("meta", org.json.JSONObject().put("songId", id.toString()).put("albumName", album))
-        val scripted = resolveLxScriptUrl("wy", quality, musicInfo)
+        val mode = lxPlaybackSource()
+        val scripted = if (mode != com.olbyine.music.data.LxPlaybackSource.BUILTIN) {
+            resolveLxScriptUrl("wy", quality, musicInfo)
+        } else {
+            null
+        }
         if (scripted != null) return scripted
+        if (mode == com.olbyine.music.data.LxPlaybackSource.CUSTOM) {
+            error("当前设置为仅使用自定义源，但自定义源没有返回可用的播放地址")
+        }
         return app.netease.playUrl(id, nativeQuality)
     }
 
@@ -816,6 +833,7 @@ class PlaybackService : MediaSessionService() {
         if (durationMs <= 0L) "" else (durationMs / 1000).let { "%02d:%02d".format(java.util.Locale.ROOT, it / 60, it % 60) }
 
     private fun resolveLxScriptUrl(source: String, quality: String, musicInfo: org.json.JSONObject): String? {
+        if (lxPlaybackSource() == com.olbyine.music.data.LxPlaybackSource.BUILTIN) return null
         val scripts = runCatching { app.lxScripts.enabled() }.getOrDefault(emptyList())
         val tried = HashSet<String>()
         scripts.forEach { script ->
