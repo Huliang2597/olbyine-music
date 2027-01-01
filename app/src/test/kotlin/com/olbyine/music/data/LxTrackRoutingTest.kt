@@ -21,6 +21,15 @@ class LxTrackRoutingTest {
     }
 
     @Test
+    fun playbackSourceModeFallsBackToAuto() {
+        assertEquals(LxPlaybackSource.AUTO, LxPlaybackSource.normalize(null))
+        assertEquals(LxPlaybackSource.AUTO, LxPlaybackSource.normalize(""))
+        assertEquals(LxPlaybackSource.AUTO, LxPlaybackSource.normalize("unknown"))
+        assertEquals(LxPlaybackSource.BUILTIN, LxPlaybackSource.normalize(LxPlaybackSource.BUILTIN))
+        assertEquals(LxPlaybackSource.CUSTOM, LxPlaybackSource.normalize(LxPlaybackSource.CUSTOM))
+    }
+
+    @Test
     fun onlyAnExactQueryFlagSelectsLxNeteaseRoute() {
         assertTrue(LxTrackRouting.isImportedNetease("ncm:42", "ncm://song/42?q=flac&lx=1&r=12"))
         assertFalse(LxTrackRouting.isImportedNetease("ncm:42", "ncm://song/42?other=lx=1"))
