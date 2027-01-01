@@ -1,0 +1,28 @@
+// 代替 io.github.neoruaa.glasmio:glasmio-icons：同样的接口，去掉了随包附带的 SF Symbols 图形（版权属于 Apple），
+// 图标由软件自己提供，见 GlasmioBridge.kt
+plugins {
+    id 'com.android.library'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+
+android {
+    namespace 'io.github.neoruaa.glasmio.icons'
+    compileSdkVersion "android-37.0"
+    defaultConfig { minSdk 29 }
+    buildFeatures { compose true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets { main { kotlin.setSrcDirs(['src/main/kotlin']) } }
+}
+
+kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }
+
+dependencies {
+    implementation platform('androidx.compose:compose-bom:2026.12.00')
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended'
+}

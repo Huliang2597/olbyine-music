@@ -2,6 +2,7 @@
 
 package com.olbyine.music.ui
 
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,21 +46,22 @@ internal enum class NeteasePlaylistSort { DEFAULT, MOST_USED }
 
 @Composable
 internal fun PickerChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    if (miuixStyle() || couiStyle()) {
+        VendorChip(label, selected, onClick = onClick)
+        return
+    }
     val shape = RoundedCornerShape(50)
     Box(
         Modifier
-            .clip(shape)
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-            )
+            .glassPlate(if (selected) controlAccent()
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f), shape = shape, accent = controlAccent().takeIf { selected })
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 7.dp),
     ) {
         Text(
             label,
             style = MaterialTheme.typography.labelLarge,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (selected) onControlAccent() else MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -132,7 +133,7 @@ internal fun NeteasePlaylistPicker(
             }
             Spacer(Modifier.size(8.dp))
             if (libraryMode) {
-                LazyColumn(Modifier.fillMaxWidth(), state = pickState) {
+                LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth(), state = pickState) {
                     item(key = "library-new") {
                         PickerRow(
                             leading = {
@@ -173,7 +174,7 @@ internal fun NeteasePlaylistPicker(
                 if (lists == null) {
                     LoadingOrError(state.loading, state.error, retry)
                 } else {
-                    LazyColumn(Modifier.fillMaxWidth(), state = pickState) {
+                    LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth(), state = pickState) {
                         item(key = "new") {
                             PickerRow(
                                 leading = {
@@ -237,17 +238,13 @@ internal fun NeteasePlaylistPicker(
 
 @Composable
 internal fun PickerRow(leading: @Composable () -> Unit, title: String, subtitle: String?, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 22.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Start,
-    ) {
+    LibraryListRow(Modifier.fillMaxWidth().clickable(onClick = onClick), PaddingValues(horizontal = 22.dp, vertical = 8.dp)) {
         leading()
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(subtitle, style = librarySummaryStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -295,7 +292,7 @@ internal fun ScPlaylistPicker(
     }
     GlassBottomSheet(onDismissRequest = onDismiss, dismissBlocked = !pickAtTop, protectContentScroll = true) {
         Column(Modifier.fillMaxWidth().heightIn(max = 560.dp)) {
-            Text("加入 SoundCloud 歌单", Modifier.padding(horizontal = 22.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text("加入 SoundCloud 歌单", Modifier.padding(horizontal = 22.dp), style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold))
             Spacer(Modifier.size(10.dp))
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 22.dp),
@@ -307,7 +304,7 @@ internal fun ScPlaylistPicker(
             }
             Spacer(Modifier.size(8.dp))
             if (libraryMode) {
-                LazyColumn(Modifier.fillMaxWidth(), state = pickState) {
+                LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth(), state = pickState) {
                     item(key = "library-new") {
                         PickerRow(
                             leading = {
@@ -349,7 +346,7 @@ internal fun ScPlaylistPicker(
                 if (lists == null) {
                     LoadingOrError(state.loading, state.error, retry)
                 } else {
-                LazyColumn(Modifier.fillMaxWidth(), state = pickState) {
+                LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth(), state = pickState) {
                     item(key = "new") {
                         PickerRow(
                             leading = {

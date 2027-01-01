@@ -50,9 +50,12 @@ internal class EnergyTapOutput(
     delegate: AudioOutput,
     config: AudioOutputProvider.OutputConfig,
 ) : ForwardingAudioOutput(delegate) {
-    private val sampleRate = config.sampleRate
     private val channels = Integer.bitCount(config.channelMask).coerceAtLeast(1)
-    private val encoding = config.encoding
+    // DSD 直通时送出去的是 1 位数据，不能直接算频谱；另外转一份 PCM 只给频谱和律动用，不影响输出
+    private val dsd = if (DsdFormat.matches(config)) DopToPcm(config.sampleRate * 16, channels) else null
+    private var tap: ByteBuffer = ByteBuffer.allocateDirect(0)
+    private val sampleRate = if (dsd != null) DsdToPcm.OUT_RATE else config.sampleRate
+    private val encoding = if (dsd != null) C.ENCODING_PCM_FLOAT else config.encoding
     private val bytesPerSample = when (encoding) {
         C.ENCODING_PCM_16BIT -> 2
         C.ENCODING_PCM_24BIT -> 3
@@ -113,7 +116,7 @@ internal class EnergyTapOutput(
         val result = super.write(buffer, encodedAccessUnitCount, presentationTimeUs)
         if (enabled) {
             val end = buffer.position()
-            if (end > start) runCatching { analyze(buffer, start, end) }
+            if (end > start) runCatching { if (dsd != null) analyzeDsd(dsd, buffer, start, end) else analyze(buffer, start, end) }
         }
         return result
     }
@@ -126,6 +129,7 @@ internal class EnergyTapOutput(
 
     override fun flush() {
         super.flush()
+        dsd?.reset()
         framesWritten = 0L
         ringNext = 0
         ringSize = 0
@@ -145,6 +149,15 @@ internal class EnergyTapOutput(
     override fun release() {
         super.release()
         AudioEnergy.silence()
+    }
+
+    private fun analyzeDsd(dsd: DopToPcm, buffer: ByteBuffer, start: Int, end: Int) {
+        val count = dsd.convert(buffer, start, (end - start) / (channels * DsdFormat.SAMPLE_BYTES))
+        val bytes = count * channels * 4
+        if (tap.capacity() < bytes) tap = ByteBuffer.allocateDirect(bytes).order(java.nio.ByteOrder.nativeOrder())
+        tap.clear()
+        dsd.putFloat(count, tap)
+        analyze(tap, 0, bytes)
     }
 
     private fun analyze(buffer: ByteBuffer, start: Int, end: Int) {

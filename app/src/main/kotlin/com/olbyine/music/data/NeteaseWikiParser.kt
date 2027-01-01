@@ -20,6 +20,18 @@ internal object NeteaseWikiParser {
         return if (entries.isEmpty()) null else NeteaseWikiSection(title, entries)
     }
 
+    /** 「语种」那一格里的文字，比如「韩语、英语」分成两个 */
+    fun languages(node: Any?, depth: Int = 0): List<String> = when {
+        depth > 8 -> emptyList()
+        node is JSONObject && node.optString("creativeType") == "language" ->
+            node.optJSONObject("uiElement")?.optJSONArray("textLinks").objects()
+                .flatMap { it.optString("text").split('、', '/', ',', '，') }
+                .map(String::trim).filter { it.isNotEmpty() && it != "null" }
+        node is JSONObject -> node.keys().asSequence().map { languages(node.opt(it), depth + 1) }.firstOrNull { it.isNotEmpty() }.orEmpty()
+        node is JSONArray -> (0 until node.length()).asSequence().map { languages(node.opt(it), depth + 1) }.firstOrNull { it.isNotEmpty() }.orEmpty()
+        else -> emptyList()
+    }
+
     private fun entries(creative: JSONObject): List<NeteaseWikiEntry> {
         val ui = creative.optJSONObject("uiElement")
         if (creative.optString("creativeType").equals("sheet", true) && target(creative) !is NeteaseTarget.Sheet) return emptyList()

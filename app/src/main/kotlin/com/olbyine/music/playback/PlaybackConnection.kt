@@ -19,7 +19,9 @@ import com.olbyine.music.data.Track
 import com.olbyine.music.diagnostics.DiagnosticEvent
 import com.olbyine.music.diagnostics.DiagnosticLogs
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.ArrayDeque
 import kotlin.math.abs
@@ -80,7 +83,7 @@ data class PlaybackState(
     /** 队列里每一项播放器自己记的元数据，和 queueIds 一一对应；曲库里查不到的歌靠它在队列里显示。 */
     val queueMeta: List<QueueMeta> = emptyList(),
 ) {
-    val isBuffering: Boolean get() = playbackState == Player.STATE_BUFFERING
+    val isBuffering: Boolean get() = playWhenReady && playbackState == Player.STATE_BUFFERING
 
     fun estimatedPosition(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long {
         val base = pendingSeekMs ?: positionMs
@@ -192,7 +195,8 @@ class PlaybackConnection(context: Context) {
     }
 
     fun togglePlayPauseDirect() = runWhenReady { player ->
-        if (player.isPlaying) {
+        if (player.playWhenReady && (player.playbackState == Player.STATE_READY ||
+                player.playbackState == Player.STATE_BUFFERING)) {
             player.pause()
         } else {
             if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
@@ -203,7 +207,25 @@ class PlaybackConnection(context: Context) {
 
     fun play() = runWhenReady { it.play() }
 
+    /** 队列里有歌又没在放时接着放；已经在放（包括正在缓冲）就不动它 */
+    fun resumeIfPaused() = runWhenReady { player ->
+        if (player.mediaItemCount == 0) return@runWhenReady
+        val stopped = player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED
+        if (player.playWhenReady && !stopped) return@runWhenReady
+        if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
+        player.prepare()
+        player.play()
+    }
+
     fun pause() = runWhenReady { it.pause() }
+
+    // 服务与应用内控制器共享主线程，避免错误事件先于 pause/stop 到达时漏掉提示。
+    internal fun reportStalled(mediaId: String?, index: Int) {
+        val snapshot = _state.value
+        if (mediaId != null && snapshot.currentMediaId == mediaId && snapshot.currentIndex == index) {
+            _state.value = snapshot.copy(error = "播放进度停滞，已保留当前位置", pendingSeekMs = null)
+        }
+    }
 
     fun retryCurrent() = runWhenReady { player ->
         val index = player.currentMediaItemIndex
@@ -396,6 +418,42 @@ class PlaybackConnection(context: Context) {
         player.playWhenReady = playing
     }
 
+    /**
+     * 要改 [track] 的源文件时用：正在放它、或前后就是它（已经提前打开了），先让播放器松开文件再执行 [block]，
+     * 完事从原来的位置接着放。
+     */
+    suspend fun releasing(track: Track, block: suspend () -> Unit) {
+        val held = withContext(Dispatchers.Main) {
+            controller?.takeIf { player ->
+                player.playbackState != Player.STATE_IDLE &&
+                    listOf(player.previousMediaItemIndex, player.currentMediaItemIndex, player.nextMediaItemIndex).any { index ->
+                        index in 0 until player.mediaItemCount && player.getMediaItemAt(index).let { item ->
+                            item.mediaId == track.id || item.localConfiguration?.uri?.toString() == track.uri
+                        }
+                    }
+            }?.also { it.stop() }
+        }
+        if (held == null) return block()
+        delay(RELEASE_MS)
+        try {
+            block()
+        } finally {
+            withContext(NonCancellable + Dispatchers.Main) { held.prepare() }
+        }
+    }
+
+    /** 歌曲信息改过之后，队列里这首歌的歌名、封面一起换掉，不打断播放 */
+    fun refreshTrack(track: Track) = runWhenReady { player ->
+        val fresh = mediaItem(track).mediaMetadata
+        for (index in 0 until player.mediaItemCount) {
+            val item = player.getMediaItemAt(index)
+            if (item.mediaId == track.id && item.localConfiguration != null && item.mediaMetadata != fresh) {
+                player.replaceMediaItem(index, item.buildUpon().setMediaMetadata(fresh).build())
+            }
+        }
+        metaIds = emptyList()
+    }
+
     fun removeTrack(mediaId: String) = runWhenReady { player ->
         val index = (0 until player.mediaItemCount).firstOrNull {
             player.getMediaItemAt(it).mediaId == mediaId
@@ -410,7 +468,7 @@ class PlaybackConnection(context: Context) {
 
     private fun publish(player: MediaController, clearError: Boolean = false) {
         val duration = player.duration.takeIf { it > 0L } ?: 0L
-        val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+        val ids = queueIdsOf(player)
         _state.value = PlaybackState(
             connected = true,
             currentMediaId = player.currentMediaItem?.mediaId,
@@ -429,7 +487,10 @@ class PlaybackConnection(context: Context) {
             shuffleEnabled = player.shuffleModeEnabled,
             playOrder = if (player.shuffleModeEnabled) player.playOrder()?.toList().orEmpty() else emptyList(),
             pendingSeekMs = _state.value.pendingSeekMs?.takeUnless {
-                abs(player.currentPosition.coerceAtLeast(0L) - it) <= SEEK_SETTLED_TOLERANCE_MS
+                player.playbackState != Player.STATE_BUFFERING || player.playerError != null ||
+                    player.currentMediaItemIndex != _state.value.currentIndex ||
+                    player.currentMediaItem?.mediaId != _state.value.currentMediaId ||
+                    abs(player.currentPosition.coerceAtLeast(0L) - it) <= SEEK_SETTLED_TOLERANCE_MS
             },
             error = if (clearError) null else _state.value.error,
             currentTitle = player.currentMediaItem?.mediaMetadata?.let { it.extras?.getString("olbyine.title") ?: it.title?.toString() },
@@ -439,6 +500,19 @@ class PlaybackConnection(context: Context) {
             currentUri = player.currentMediaItem?.localConfiguration?.uri?.toString(),
             queueMeta = queueMetaOf(player, ids),
         )
+    }
+
+    private var idsFrom: androidx.media3.common.Timeline? = null
+    private var idsCache: List<String> = emptyList()
+
+    /** 播放列表没换过就沿用上一次的编号，暂停、缓冲、换句这些事件不用再把整条队列读一遍 */
+    private fun queueIdsOf(player: MediaController): List<String> {
+        val timeline = player.currentTimeline
+        if (timeline === idsFrom && idsCache.size == player.mediaItemCount) return idsCache
+        val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+        idsFrom = timeline
+        if (ids != idsCache) idsCache = ids
+        return idsCache
     }
 
     private var metaIds: List<String> = emptyList()
@@ -476,7 +550,7 @@ class PlaybackConnection(context: Context) {
                 val media = track.uri.substringBefore("#cue=")
                 val artwork = track.coverPath?.let { Uri.fromFile(File(it)) }
                     ?: track.artworkUrl?.let(Uri::parse)
-                    ?: if (media.startsWith("content://") || media.startsWith("file://")) {
+                    ?: if (media.startsWith("content://") || media.startsWith("file://") || com.olbyine.music.data.RemoteCovers.handles(media)) {
                         EmbeddedArtworkProvider.uriFor(appContext.packageName, media)
                     } else null
                 artwork?.let(::setArtworkUri)
@@ -503,7 +577,11 @@ class PlaybackConnection(context: Context) {
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             val active = controller ?: return
-            publish(active, clearError = events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION))
+            // 只换了对外显示的歌名（车机、通知栏歌词每句一次），界面用不到，不用刷新
+            if (events.size() == 1 && events.contains(Player.EVENT_MEDIA_METADATA_CHANGED)) return
+            publish(active, clearError = events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
+                active.isPlaying || (active.playerError == null && active.playWhenReady &&
+                    active.playbackState == Player.STATE_BUFFERING))
         }
 
         override fun onPositionDiscontinuity(
@@ -523,11 +601,25 @@ class PlaybackConnection(context: Context) {
         override fun onPlayerError(error: PlaybackException) {
             DiagnosticLogs.record(DiagnosticEvent.PLAYBACK_ERROR, error.errorCode)
             VerboseLog.e(TAG, "Playback failed: ${error.errorCodeName} (${error.errorCode})", error)
-            _state.value = _state.value.copy(error = "无法播放此歌曲")
+            _state.value = _state.value.copy(error = reasonOf(error))
+        }
+    }
+
+    /** 取地址时给出的中文原因原样告诉用户（会员、版权、没权限…），别都说成「无法播放」 */
+    private fun reasonOf(error: PlaybackException): String {
+        val told = generateSequence<Throwable>(error.cause) { it.cause }.take(6).mapNotNull { it.message }
+            .firstOrNull { text -> text.length <= 80 && text.any { it in '\u4e00'..'\u9fff' } }
+        return when {
+            told != null -> told
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "网络连不上，这首歌暂时放不了"
+            else -> "无法播放此歌曲"
         }
     }
 
     private companion object {
+        /** 播放器停下后，读文件的线程还要一小会儿才关掉文件 */
+        const val RELEASE_MS = 250L
         const val TAG = "OlbyinePlayback"
         const val SEEK_SETTLED_TOLERANCE_MS = 350L
     }

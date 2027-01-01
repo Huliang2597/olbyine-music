@@ -1,5 +1,6 @@
 package com.olbyine.music.ui
 
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,7 +30,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.olbyine.music.MainViewModel
@@ -42,6 +42,7 @@ import java.util.Locale
 @Composable
 internal fun DownloadManagerPage(viewModel: MainViewModel) {
     val records by viewModel.downloadRecords.collectAsState()
+    val location by viewModel.downloadFolder.collectAsState()
     val active by viewModel.neteaseDownloads.collectAsState()
     val running = active.values.filter { !it.done && !it.failed && !it.paused }
     val paused = active.values.filter { it.paused && !it.done && !it.failed }
@@ -60,7 +61,7 @@ internal fun DownloadManagerPage(viewModel: MainViewModel) {
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Text(
-                        "文件保存在 ${com.olbyine.music.data.NeteaseDownloader.FOLDER}，系统音乐库可见",
+                        "新下载的保存到 ${location.label}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -114,7 +115,7 @@ internal fun DownloadManagerPage(viewModel: MainViewModel) {
         if (records.isEmpty() && running.isEmpty() && paused.isEmpty()) {
             Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    "在网易云歌单里长按爱心，或在播放页左下角菜单里选「下载」，即可保存到本地。",
+                    "在网易云或洛雪歌单里长按爱心，或在播放页左下角菜单里选「下载」，即可保存到本地。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -208,7 +209,7 @@ private fun DownloadProgressRow(
     Column(
         Modifier.fillMaxWidth()
             .padding(vertical = 2.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(softCorner(14.dp))
             .background(MaterialTheme.colorScheme.primary.copy(alpha = .07f))
             .padding(horizontal = 10.dp, vertical = 10.dp),
     ) {
@@ -233,7 +234,10 @@ private fun DownloadProgressRow(
                         if (state.paused) append("已暂停 · ")
                         append(NeteaseClient.qualityBadge(state.level))
                         append(" · ")
-                        if (state.totalBytes > 0L) {
+                        if (state.waiting) {
+                            append("排队中")
+                            if (state.bytes > 0L) append(" · 已下载 ${formatDownloadSize(state.bytes)}")
+                        } else if (state.totalBytes > 0L) {
                             append("${(state.progress * 100).toInt()}% · ")
                             append(formatDownloadSize(state.bytes))
                             append(" / ")
@@ -257,7 +261,7 @@ private fun DownloadProgressRow(
             GhostIconButton(Icons.Rounded.Close, "取消", onCancel, size = 36.dp, iconSize = 18.dp)
         }
         Spacer(Modifier.height(8.dp))
-        androidx.compose.material3.LinearProgressIndicator(
+        OlbyineProgressBar(
             progress = { if (state.progress > 0f) state.progress else 0.02f },
             modifier = Modifier.fillMaxWidth(),
         )
@@ -266,13 +270,12 @@ private fun DownloadProgressRow(
 
 @Composable
 private fun DownloadRecordRow(record: DownloadRecord, onClick: () -> Unit) {
-    Row(
+    LibraryListRow(
         Modifier.fillMaxWidth()
             .padding(vertical = 2.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .clickable(onClick = onClick),
+        PaddingValues(horizontal = 10.dp, vertical = 10.dp),
     ) {
         Box(
             Modifier.size(36.dp).clip(RoundedCornerShape(10.dp))
@@ -283,14 +286,14 @@ private fun DownloadRecordRow(record: DownloadRecord, onClick: () -> Unit) {
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(record.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(record.title, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 listOf(
                     record.artist,
                     NeteaseClient.qualityBadge(record.level),
                     formatDownloadSize(record.bytes),
                 ).filter(String::isNotBlank).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
+                style = librarySummaryStyle(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

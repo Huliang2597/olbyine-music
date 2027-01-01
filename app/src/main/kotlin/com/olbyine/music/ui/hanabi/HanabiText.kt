@@ -894,6 +894,7 @@ internal class HanabiText(
         paint.color = 0xff000000.toInt() or color
         paint.alpha = (255 * clamp01(alpha)).toInt()
         paint.blendMode = if (additive) android.graphics.BlendMode.PLUS else null
+        com.olbyine.music.ui.HdrInk.prepare(paint)
         val h = side / 2f
         when (half) {
             0 -> { dst.set(-h, -h, h, h); canvas.drawBitmap(bmp, null, dst, paint) }

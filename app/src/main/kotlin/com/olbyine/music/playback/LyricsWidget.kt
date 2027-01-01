@@ -424,7 +424,12 @@ internal class LyricsWidgetRenderer(context: Context) {
 
     private fun push(manager: AppWidgetManager, kind: WidgetKind, ids: IntArray, views: RemoteViews, partial: Boolean) {
         testSink?.let { it(kind, views); return }
-        if (partial) manager.partiallyUpdateAppWidget(ids, views) else manager.updateAppWidget(ids, views)
+        try {
+            if (partial) manager.partiallyUpdateAppWidget(ids, views) else manager.updateAppWidget(ids, views)
+        } catch (error: IllegalArgumentException) {
+            // 安卓 17 起图片总量超过系统上限会直接抛错；跳过这一次，不能让播放跟着停
+            com.olbyine.music.diagnostics.VerboseLog.w("LyricsWidget", "小组件没更新：${error.message}")
+        }
     }
 
     /** 各小组件共用的部分：背景、封面、歌名歌手、按钮着色与点击。 */

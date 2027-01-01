@@ -72,13 +72,13 @@ internal object ComposerTags {
     private fun decodeText(body: ByteArray): String? {
         val encoding = body[0].toInt() and 0xFF
         val payload = body.copyOfRange(1, body.size)
-        val decoded = TagCharset.decode(listOf(payload)).firstOrNull()
-            ?: when (encoding) {
-                0 -> String(payload, Charsets.ISO_8859_1)
-                1, 2 -> String(payload, Charsets.UTF_16)
-                else -> String(payload, Charsets.UTF_8)
-            }
-        return decoded.split('\u0000').map(String::trim).filter(String::isNotEmpty).joinToString(" / ").ifBlank { null }
+        // 标明了 UTF-16 的照它解；另外两种经常乱标，要猜一下
+        val decoded = when (encoding) {
+            1 -> String(payload, Charsets.UTF_16)
+            2 -> String(payload, Charsets.UTF_16BE)
+            else -> TagCharset.decode(listOf(payload)).firstOrNull() ?: String(payload, Charsets.UTF_8)
+        }
+        return decoded.split('\u0000').map { it.trim().trim('\uFEFF') }.filter(String::isNotEmpty).joinToString(" / ").ifBlank { null }
     }
 
     private fun flac(input: InputStream): List<String> {

@@ -56,7 +56,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -156,14 +155,20 @@ internal fun ArtistHeroPage(
     val aboutIndex = 1 + (if (artist != null) 1 else 0) + (if (error != null) 1 else 0) + (if (latest != null) 1 else 0) + 1 +
         (if (list.isEmpty()) (if (songsLoading) 6 else 1) else visible.size) + (if (list.size > SONG_PREVIEW) 1 else 0) +
         (if (albumList.isNotEmpty() || albumsLoading) 2 else 0)
+    val songLead = 2 + (if (artist != null) 1 else 0) + (if (error != null) 1 else 0) + (if (latest != null) 1 else 0)
+    val playingAt = visible.indexOfFirst { NeteaseSong.trackId(it.id) == currentTrackId }
 
+    LocatableList(listState, if (playingAt < 0) -1 else playingAt + songLead, overlayBottomInset()) {
     LazyColumn(
-        Modifier.fillMaxSize().background(pageColor),
+        overscrollEffect = pageOverscroll(),
+        modifier = Modifier.fillMaxSize().background(pageColor),
         state = listState,
         contentPadding = PaddingValues(bottom = 32.dp + LocalOverlayMiniInset.current),
     ) {
         item(key = "hero") {
             Box(Modifier.fillMaxWidth().height(heroHeight).clipToBounds()) {
+                val heroGlass = rememberGlassLayer()
+                Box(Modifier.fillMaxSize().glassLayer(heroGlass)) {
                 Box(Modifier.fillMaxSize().parallaxHeader(listState)) {
                     // Apple Music 有艺人照就盖在网易云的上面（淡入，不会先空一下）；没有就是网易云的
                     // 一进来就知道要用 Apple 的照片（缓存里有）：网易云那张就不解了，省一张大图的解码和 GPU 上传
@@ -186,6 +191,8 @@ internal fun ArtistHeroPage(
                         ),
                     ),
                 )
+                }
+                GlassFrom(heroGlass) {
                 Column(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 28.dp).padding(bottom = 30.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -243,7 +250,18 @@ internal fun ArtistHeroPage(
                         GlassRound(Icons.Rounded.Info, "艺人介绍", 54.dp, tint = accent) {
                             scope.launch { listState.animateScrollToItem(aboutIndex) }
                         }
-                        Box(
+                        if (LocalGlasmio.current) GlasmioPressable(
+                            onClick = { onPlay(list, 0) },
+                            modifier = Modifier.size(78.dp).graphicsLayer { alpha = if (list.isNotEmpty()) 1f else .45f },
+                            source = controlGlassSource(),
+                            enabled = list.isNotEmpty(),
+                            accent = accent,
+                            fill = accent,
+                            circle = true,
+                            quiet = true,
+                        ) {
+                            StyledIcon(Icons.Rounded.PlayArrow, "播放热门歌曲", Modifier.size(42.dp), tint = colors.onPrimary)
+                        } else Box(
                             Modifier.size(78.dp).pressScaleNoHaptic(enabled = list.isNotEmpty()) { onPlay(list, 0) }
                                 .clip(CircleShape).background(if (list.isNotEmpty()) accent else accent.copy(alpha = .45f)),
                             contentAlignment = Alignment.Center,
@@ -258,6 +276,7 @@ internal fun ArtistHeroPage(
                     Spacer(Modifier.weight(1f))
                     val account = artist?.accountUserId ?: 0L
                     if (account > 0) GlassRound(Icons.Rounded.Person, "个人主页", 44.dp, tint = Color.White) { onAccount(account) }
+                }
                 }
             }
         }
@@ -284,25 +303,25 @@ internal fun ArtistHeroPage(
             item(key = "latest") {
                 Row(
                     itemMotion().fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(softCorner(20.dp))
                         .background(colors.onBackground.copy(alpha = .07f))
-                        .border(.7.dp, colors.onBackground.copy(alpha = .09f), RoundedCornerShape(20.dp))
+                        .border(.7.dp, colors.onBackground.copy(alpha = .09f), softCorner(20.dp))
                         .clickable { onOpenAlbum(latest) }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    UrlImage(latest.coverUrl, Modifier.size(104.dp).clip(RoundedCornerShape(12.dp)).background(colors.surfaceContainerHighest), edge = 400)
+                    UrlImage(latest.coverUrl, Modifier.size(104.dp).clip(softCorner(12.dp)).background(colors.surfaceContainerHighest), edge = 400)
                     Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                         Text("最新发行", style = MaterialTheme.typography.labelMedium, color = accent, fontWeight = FontWeight.SemiBold)
                         if (latest.note.isNotBlank()) {
                             Text(latest.note, style = MaterialTheme.typography.labelMedium, color = colors.onBackground.copy(alpha = .6f))
                         }
-                        Text(latest.name, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(latest.name, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (latest.trackCount > 0) {
                             Text("${latest.trackCount} 首歌曲", style = MaterialTheme.typography.bodySmall, color = colors.onBackground.copy(alpha = .6f))
                         }
                     }
-                    Box(Modifier.size(40.dp).clip(CircleShape).background(colors.onBackground.copy(alpha = .1f)), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(40.dp).glassPlate(colors.onBackground.copy(alpha = .1f), shape = CircleShape, live = false), contentAlignment = Alignment.Center) {
                         StyledIcon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(24.dp), tint = colors.onBackground)
                     }
                 }
@@ -345,7 +364,7 @@ internal fun ArtistHeroPage(
         }
         item(key = "about") {
             Column(itemMotion().padding(horizontal = 20.dp).padding(top = 22.dp)) {
-                Text("艺人介绍", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("艺人介绍", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.Bold))
                 Spacer(Modifier.height(10.dp))
                 if (artist == null) {
                     Text("正在读取…", style = MaterialTheme.typography.bodyMedium, color = colors.onBackground.copy(alpha = .6f))
@@ -359,7 +378,7 @@ internal fun ArtistHeroPage(
                         }
                     }
                     Box(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                        Modifier.fillMaxWidth().clip(softCorner(20.dp))
                             .background(colors.onBackground.copy(alpha = .06f))
                             .padding(16.dp),
                     ) {
@@ -368,12 +387,13 @@ internal fun ArtistHeroPage(
                 }
                 if (siblings.isNotEmpty()) {
                     Spacer(Modifier.height(20.dp))
-                    Text("合作艺人", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("合作艺人", style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold))
                     Spacer(Modifier.height(8.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         siblings.forEach { entry ->
-                            Box(
-                                Modifier.clip(RoundedCornerShape(50)).background(colors.onBackground.copy(alpha = .08f))
+                            if (vendorSettings()) VendorChip(entry.second, false) { onOpenArtist(entry.first, entry.second) }
+                            else Box(
+                                Modifier.glassPlate(colors.onBackground.copy(alpha = .08f), shape = RoundedCornerShape(50), live = false)
                                     .clickable { onOpenArtist(entry.first, entry.second) }
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                             ) {
@@ -385,6 +405,7 @@ internal fun ArtistHeroPage(
             }
         }
         item(key = "bottom") { Spacer(Modifier.navigationBarsPadding()) }
+    }
     }
 }
 
@@ -403,7 +424,7 @@ private fun SectionHead(title: String, modifier: Modifier = Modifier, onClick: (
             .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.Bold))
         if (onClick != null) {
             StyledIcon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.onBackground.copy(alpha = .6f))
         }
@@ -413,6 +434,17 @@ private fun SectionHead(title: String, modifier: Modifier = Modifier, onClick: (
 /** 半透明深色圆按钮（叠在头图上）。 */
 @Composable
 private fun GlassRound(icon: ImageVector, description: String, size: Dp, tint: Color, onClick: () -> Unit) {
+    if (LocalGlasmio.current) {
+        GlasmioPressable(
+            onClick = onClick,
+            modifier = Modifier.size(size),
+            source = controlGlassSource(),
+            fill = Color.Black.copy(alpha = .32f),
+            circle = true,
+            quiet = true,
+        ) { StyledIcon(icon, description, Modifier.size(size * .46f), tint = tint) }
+        return
+    }
     Box(
         Modifier.size(size).pressScaleNoHaptic(onClick = onClick)
             .clip(CircleShape)

@@ -19,15 +19,15 @@ internal class HiResTags(
     val bits: Int,
 )
 
-internal class RandomReader(private val channel: FileChannel) {
-    val length: Long = channel.size()
+internal class RandomReader(val length: Long, private val readAt: (ByteBuffer, Long) -> Int) {
+    constructor(channel: FileChannel) : this(channel.size(), { buffer, at -> channel.read(buffer, at) })
 
     fun read(position: Long, count: Int): ByteArray {
         val n = minOf(count.toLong(), (length - position).coerceAtLeast(0)).toInt()
         val buffer = ByteBuffer.allocate(n)
         var at = position
         while (buffer.hasRemaining()) {
-            val got = channel.read(buffer, at)
+            val got = readAt(buffer, at)
             if (got <= 0) break
             at += got
         }
@@ -102,7 +102,7 @@ internal object HiResProbe {
     }
 
     /** APEv2 标签（文件尾，可能在 ID3v1 前面） */
-    private fun apeTags(reader: RandomReader): Pair<Map<String, String>, ByteArray?> {
+    internal fun apeTags(reader: RandomReader): Pair<Map<String, String>, ByteArray?> {
         val result = HashMap<String, String>()
         var apeCover: ByteArray? = null
         val done = { result to apeCover }

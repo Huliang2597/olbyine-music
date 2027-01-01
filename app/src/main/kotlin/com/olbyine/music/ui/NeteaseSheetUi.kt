@@ -2,6 +2,7 @@
 
 package com.olbyine.music.ui
 
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -52,7 +53,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -100,7 +100,7 @@ internal fun NeteaseSheetScreen(
             OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 40.dp, iconSize = 20.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (song.isNotBlank()) {
                     IconStat(androidx.compose.material.icons.Icons.Rounded.MusicNote, song, ink.copy(alpha = .6f), MaterialTheme.typography.bodySmall)
                 }
@@ -114,14 +114,12 @@ internal fun NeteaseSheetScreen(
                             saveSheetZip(context, bytes, "${title} - ${song.ifBlank { "乐谱" }}.zip")
                         }
                         downloading = false
-                        android.widget.Toast.makeText(
+                        notice(
                             context,
-                            if (saved.isSuccess && saved.getOrNull() != null) "已保存到 下载/Olbyine" else "下载失败",
-                            android.widget.Toast.LENGTH_SHORT,
-                        ).show()
+                            if (saved.isSuccess && saved.getOrNull() != null) "已保存到 下载/Olbyine" else "下载失败")
                     }
                 }
-            }, size = 40.dp, iconSize = 20.dp)
+            }, size = 40.dp, iconSize = 20.dp, glass = true)
         }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = if (screenWidthDp >= 720) 62.dp else 20.dp, vertical = 8.dp),
@@ -165,7 +163,8 @@ internal fun NeteaseSheetScreen(
             }
         } else {
             LazyColumn(
-                Modifier.fillMaxWidth().weight(1f),
+                overscrollEffect = pageOverscroll(),
+                modifier = Modifier.fillMaxWidth().weight(1f),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                     start = pagePadding,
                     end = pagePadding,
@@ -176,7 +175,7 @@ internal fun NeteaseSheetScreen(
             ) {
                 itemsIndexed(pageList, key = { index, url -> "$index:$url" }) { index, url ->
                     Box(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        Modifier.fillMaxWidth().clip(softCorner(14.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .35f))
                             .clickable { zoomPage = index },
                     ) {
@@ -246,6 +245,8 @@ private fun SheetZoomOverlay(
     val zoomed = scale > 1.01f
     val zoomSpec = androidx.compose.animation.core.spring<Float>(dampingRatio = .8f, stiffness = 210f)
     var actionsOpen by remember { mutableStateOf(false) }
+    val actionVisibility = remember { androidx.compose.animation.core.MutableTransitionState(false) }
+    actionVisibility.targetState = actionsOpen
     var busy by remember { mutableStateOf(false) }
     var hintTick by remember { mutableIntStateOf(0) }
     var hintVisible by remember { mutableStateOf(true) }
@@ -317,7 +318,7 @@ private fun SheetZoomOverlay(
             }
         }
         Box(
-            Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)
+            Modifier.fillMaxSize()
                 .onSizeChanged {
                     viewW = it.width.toFloat()
                     viewH = it.height.toFloat()
@@ -367,9 +368,14 @@ private fun SheetZoomOverlay(
                 },
             contentAlignment = Alignment.Center,
         ) {
+            // 只录制乐谱本身，退场动画结束再释放采样层。
+            val actionBackdrop = if (
+                (actionsOpen || actionVisibility.currentState || !actionVisibility.isIdle) &&
+                !LocalStyleSpec.current.legacy && popupBlurAvailable()
+            ) rememberBackdropSource() else null
             androidx.compose.foundation.pager.HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().glassLayer(actionBackdrop).sharedRaster(actionBackdrop).background(androidx.compose.ui.graphics.Color.Black),
                 userScrollEnabled = !zoomed,
                 beyondViewportPageCount = 1,
             ) { index ->
@@ -423,7 +429,7 @@ private fun SheetZoomOverlay(
                 )
             }
             androidx.compose.animation.AnimatedVisibility(
-                visible = actionsOpen,
+                visibleState = actionVisibility,
                 enter = androidx.compose.animation.fadeIn(
                     androidx.compose.animation.core.tween(340, easing = OlbyineTokens.Motion.easeOut),
                 ),
@@ -445,11 +451,12 @@ private fun SheetZoomOverlay(
                             animationSpec = androidx.compose.animation.core.tween(260, easing = OlbyineTokens.Motion.easeOut),
                         ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(220)),
                     ) {
-                        Column(
-                            Modifier.width(268.dp).clip(RoundedCornerShape(20.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .98f))
-                                .padding(vertical = 8.dp),
-                        ) {
+                        val plate = if (actionBackdrop != null) {
+                            Modifier.glass(actionBackdrop, popupGlassStyle(LocalGlasmioPopups.current).copy(cornerRadius = 20.dp))
+                        } else {
+                            Modifier.glassPlate(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .98f), shape = RoundedCornerShape(20.dp), corner = 20.dp, live = false)
+                        }
+                        Column(Modifier.width(268.dp).then(plate).padding(vertical = 8.dp)) {
                             Text(
                                 fileName,
                                 Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
@@ -468,11 +475,9 @@ private fun SheetZoomOverlay(
                                     busy = false
                                     actionsOpen = false
                                     onDismiss()
-                                    android.widget.Toast.makeText(
+                                    notice(
                                         context,
-                                        if (uri != null) "已保存到 相册/Olbyine" else "保存失败",
-                                        android.widget.Toast.LENGTH_SHORT,
-                                    ).show()
+                                        if (uri != null) "已保存到 相册/Olbyine" else "保存失败")
                                 }
                             }
                             SheetActionRow(Icons.Rounded.Share, "分享") {
@@ -485,7 +490,7 @@ private fun SheetZoomOverlay(
                                     busy = false
                                     if (uri == null) {
                                         actionsOpen = false
-                                        android.widget.Toast.makeText(context, "分享失败", android.widget.Toast.LENGTH_SHORT).show()
+                                        notice(context, "分享失败")
                                         return@launch
                                     }
                                     actionsOpen = false
@@ -495,7 +500,7 @@ private fun SheetZoomOverlay(
                                         addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
                                     val opened = runCatching { context.startActivity(android.content.Intent.createChooser(intent, "分享乐谱")) }.isSuccess
-                                    if (opened) onDismiss() else android.widget.Toast.makeText(context, "没有可分享的应用", android.widget.Toast.LENGTH_SHORT).show()
+                                    if (opened) onDismiss() else notice(context, "没有可分享的应用")
                                 }
                             }
                         }
@@ -514,13 +519,10 @@ internal fun clampPanOffset(pan: Float, view: Float, fitted: Float, scale: Float
 
 @Composable
 private fun SheetActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    LibraryListRow(Modifier.fillMaxWidth().clickable(onClick = onClick), PaddingValues(horizontal = 18.dp, vertical = 13.dp)) {
         StyledIcon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
         Spacer(Modifier.width(14.dp))
-        Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+        Text(label, style = libraryTitleStyle(), color = MaterialTheme.colorScheme.onSurface)
     }
 }
 

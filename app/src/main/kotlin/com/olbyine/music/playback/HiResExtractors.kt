@@ -18,6 +18,8 @@ import androidx.media3.extractor.TrackOutput
 /*
  * ExoPlayer 本身不认识 APE、DSD（DSF / DFF）和 SACD ISO。这几个 Extractor 在读取文件时直接解码，
  * 以原始 PCM 交给播放器，所以 CUE 分轨（MediaItem 裁剪）、拖动进度、USB 输出都和 WAV 一样走现有流程。
+ * 单声道 / 立体声的 DSD 不在这里转 PCM，而是装进 DoP 帧原样往下送，由 DsdSink 按输出设备决定直通还是转换；
+ * 多声道的要缩混成立体声，1 位数据没法缩混，仍在这里转。
  */
 
 @OptIn(UnstableApi::class)
@@ -329,9 +331,18 @@ class DsdExtractor : Extractor {
      * blockStride > 0：按声道分块（DSF）；为 0：按字节交错（DFF / DST）。
      */
     private fun convert(src: ByteArray, perChannel: Int, channelCount: Int, blockStride: Int, trackOutput: TrackOutput, file: DsdFileInfo) {
+        if (perChannel <= 0) return
+        if (channelCount <= 2) {
+            val bytes = DsdFormat.packedBytes(perChannel, channelCount)
+            if (pcm.size < bytes) pcm = ByteArray(bytes)
+            DsdFormat.pack(src, perChannel, channelCount, blockStride, pcm)
+            val timeUs = consumedPerChannel * 8 * C.MICROS_PER_SECOND / file.dsdRate
+            consumedPerChannel += perChannel
+            trackOutput.emitPcm(pcm, bytes, timeUs)
+            return
+        }
         val conv = converter ?: return
         val mix = downmix ?: return
-        if (perChannel <= 0) return
         val outputs = perChannel / conv.bytesPerOutput + 1
         if (floats.size < outputs * channelCount) floats = FloatArray(outputs * channelCount)
         var produced = 0
@@ -374,7 +385,10 @@ class DsdExtractor : Extractor {
         downmix = mix
         if (file.dst) dst = DstDecoder(file.channels, file.dsdRate)
         val trackOutput = output.track(0, C.TRACK_TYPE_AUDIO)
-        trackOutput.format(pcmFormat(mix.outChannels, conv.outRate, C.ENCODING_PCM_24BIT, 3))
+        trackOutput.format(
+            if (file.channels <= 2) DsdFormat.of(file.dsdRate, file.channels)
+            else pcmFormat(mix.outChannels, conv.outRate, C.ENCODING_PCM_24BIT, 3),
+        )
         track = trackOutput
         output.seekMap(DsdSeekMap(file))
         output.endTracks()
@@ -496,8 +510,6 @@ class SacdIsoExtractor : Extractor {
     private fun onFrame(data: ByteArray, length: Int, timeUs: Long) {
         val sacd = disc ?: return
         val trackOutput = pendingOutput ?: return
-        val conv = converter ?: return
-        val mix = downmix ?: return
         val decoder = dst
         val frameDsd: ByteArray
         val frameLength: Int
@@ -516,6 +528,17 @@ class SacdIsoExtractor : Extractor {
         }
         val perChannel = frameLength / sacd.channels
         if (perChannel <= 0) return
+        val stamp = if (timeUs >= 0) timeUs else if (lastFrameUs >= 0) lastFrameUs + FRAME_US else 0L
+        lastFrameUs = stamp
+        if (sacd.channels <= 2) {
+            val bytes = DsdFormat.packedBytes(perChannel, sacd.channels)
+            if (pcm.size < bytes) pcm = ByteArray(bytes)
+            DsdFormat.pack(frameDsd, perChannel, sacd.channels, blockStride = 0, out = pcm)
+            trackOutput.emitPcm(pcm, bytes, stamp)
+            return
+        }
+        val conv = converter ?: return
+        val mix = downmix ?: return
         val outputs = perChannel / conv.bytesPerOutput + 1
         if (floats.size < outputs * sacd.channels) floats = FloatArray(outputs * sacd.channels)
         var produced = 0
@@ -530,8 +553,6 @@ class SacdIsoExtractor : Extractor {
             System.arraycopy(floats, i * sacd.channels, frame, 0, sacd.channels)
             o += mix.write(frame, pcm, o)
         }
-        val stamp = if (timeUs >= 0) timeUs else if (lastFrameUs >= 0) lastFrameUs + FRAME_US else 0L
-        lastFrameUs = stamp
         trackOutput.emitPcm(pcm, o, stamp)
     }
 
@@ -565,7 +586,10 @@ class SacdIsoExtractor : Extractor {
         downmix = mix
         dst = if (parsed.dst) DstDecoder(parsed.channels, SacdIso.DSD_RATE) else null
         val trackOutput = output.track(0, C.TRACK_TYPE_AUDIO)
-        trackOutput.format(pcmFormat(mix.outChannels, conv.outRate, C.ENCODING_PCM_24BIT, 3))
+        trackOutput.format(
+            if (parsed.channels <= 2) DsdFormat.of(SacdIso.DSD_RATE, parsed.channels)
+            else pcmFormat(mix.outChannels, conv.outRate, C.ENCODING_PCM_24BIT, 3),
+        )
         track = trackOutput
         output.seekMap(SacdSeekMap(parsed))
         output.endTracks()

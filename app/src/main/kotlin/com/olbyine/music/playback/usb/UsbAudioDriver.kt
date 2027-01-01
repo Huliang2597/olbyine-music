@@ -68,23 +68,37 @@ data class UsbDriverState(
     val deviceName: String? = null,
     val info: UsbDeviceInfo? = null,
     val detail: String? = null,
-    val volume: Int = DEFAULT_VOLUME,
+    /** 音量内部按千分之一记，界面和音量键按 [volumeSteps] 级显示、调节 */
+    val level: Int = DEFAULT_VOLUME * 10,
+    val volumeSteps: Int = 100,
     val hardwareVolume: Boolean = false,
     val format: String? = null,
     val bitPerfect: Boolean = false,
     val capabilities: String? = null,
-)
+    /** 正在直通 DSD 时是“原生 DSD”或“DoP”，平时为 null */
+    val dsd: String? = null,
+) {
+    /** 0 到 [volumeSteps] */
+    val volume: Int get() = (level * volumeSteps + 500) / 1000
+}
 
 internal const val DEFAULT_VOLUME = 35
+
+/** 都能整除 1000，换级数时音量不会变 */
+internal val VOLUME_STEPS = listOf(100, 200, 500, 1000)
 
 object UsbAudioDriver {
     const val PREF_KEY = "usb_direct_driver"
     private const val PREF_VOLUME = "usb_direct_volume"
+    private const val PREF_LEVEL = "usb_direct_level"
+    private const val PREF_STEPS = "usb_volume_steps"
+    private const val PREF_KEY_STEP = "usb_volume_key_step"
     private const val PREF_BIT_DEPTH = "usb_bit_depth"
     private const val PREF_DITHER = "usb_dither"
     private const val PREF_BUFFER = "usb_buffer_ms"
     private const val PREF_VOLUME_MODE = "usb_volume_mode"
     private const val PREF_MAX_VOLUME = "usb_max_volume"
+    private const val PREF_DSD = "usb_dsd_mode"
     private const val ACTION_PERMISSION = "com.olbyine.music.USB_AUDIO_PERMISSION"
     private const val TAG = "OlbyineUsbDriver"
 
@@ -102,8 +116,10 @@ object UsbAudioDriver {
     private var topology: UacTopology? = null
     private val claimed = mutableListOf<UsbInterface>()
     private var speed = 0
-    private var stream: ActiveStream? = null
-    private var volume: VolumeControl? = null
+    @Volatile private var stream: ActiveStream? = null
+    @Volatile private var volume: VolumeControl? = null
+    @Volatile private var dsdCaps: UsbDsdCaps? = null
+    @Volatile private var dsdActive = false
     private val clockRates = HashMap<Int, List<IntRange>>()
     private val readyListeners = CopyOnWriteArraySet<() -> Unit>()
     private var retryRunnable: Runnable? = null
@@ -148,8 +164,12 @@ object UsbAudioDriver {
         @Volatile var bufferMs: Int,
         @Volatile var dither: Boolean,
         @Volatile var bitPref: Int,
+        /** 直通 DSD 时的源频率（2.8224 MHz 起），PCM 为 0 */
+        val dsdRate: Int = 0,
+        @Volatile var dsd: UsbDsdChoice? = null,
     ) {
         @Volatile var closed = false
+        @Volatile var reusable = true
         @Volatile var outputGain = 1f
         /** 当前持有这条流的输出编号；0 = 没人用，等着延迟关闭或被下一首复用。 */
         @Volatile var lease = 0L
@@ -268,7 +288,7 @@ object UsbAudioDriver {
                     diagnosticSampleAt = now
                     val snapshot = UsbDiagnosticSnapshot(UsbAudioNative.nativeDiagnosticSnapshot(active.handle))
                     emitDiagnostics(snapshot.records(diagnosticStream, ++diagnosticSequence, now))
-                    diagnostic(UsbDiagnosticEvent.GAIN, (_state.value.volume).toLong(), (softwareGain * 1_000_000).toLong())
+                    diagnostic(UsbDiagnosticEvent.GAIN, (_state.value.level).toLong(), (softwareGain * 1_000_000).toLong())
                     diagnostic(UsbDiagnosticEvent.OUTPUT_GAIN, (active.outputGain * 1_000_000).toLong(), (active.outputGain * softwareGain * 1_000_000).toLong())
                 }
             }
@@ -326,16 +346,23 @@ object UsbAudioDriver {
         when (key) {
             PREF_KEY -> mainHandler.post { if (enabled) attach() else release(publishOff = true) }
             PREF_BUFFER, PREF_DITHER, PREF_BIT_DEPTH -> reconfigureLive()
+            PREF_DSD -> {
+                dsdCaps?.refused = false
+                reconfigureLive()
+            }
+            PREF_STEPS -> mainHandler.post { synchronized(this) { _state.value = _state.value.copy(volumeSteps = volumeSteps) } }
             PREF_VOLUME_MODE, PREF_MAX_VOLUME -> mainHandler.post {
                 synchronized(this) {
-                    applyVolume(_state.value.volume)
-                    _state.value = _state.value.copy(hardwareVolume = volume != null && volumeMode == "HARDWARE")
+                    applyVolume(_state.value.level)
+                    _state.value = _state.value.copy(hardwareVolume = volume != null && effectiveVolumeMode == "HARDWARE")
                 }
             }
         }
     }
 
     private val volumeMode: String get() = if (initialized) preferences.getString(PREF_VOLUME_MODE, null) ?: "HARDWARE" else "HARDWARE"
+    private val volumeSteps: Int get() = if (initialized) runCatching { preferences.getInt(PREF_STEPS, 100) }.getOrDefault(100).let { if (it in VOLUME_STEPS) it else 100 } else 100
+    private val keyStep: Int get() = if (initialized) runCatching { preferences.getInt(PREF_KEY_STEP, 4) }.getOrDefault(4).coerceIn(1, 20) else 4
     private val maxVolume: Int get() = if (initialized) runCatching { preferences.getInt(PREF_MAX_VOLUME, 100) }.getOrDefault(100).coerceIn(10, 100) else 100
 
     private val receiver = object : BroadcastReceiver() {
@@ -369,7 +396,9 @@ object UsbAudioDriver {
             addAction(ACTION_PERMISSION)
         }
         ContextCompat.registerReceiver(appContext, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        _state.value = _state.value.copy(volume = runCatching { preferences.getInt(PREF_VOLUME, DEFAULT_VOLUME) }.getOrDefault(DEFAULT_VOLUME))
+        val saved = runCatching { preferences.getInt(PREF_LEVEL, -1) }.getOrDefault(-1).takeIf { it >= 0 }
+            ?: (runCatching { preferences.getInt(PREF_VOLUME, DEFAULT_VOLUME) }.getOrDefault(DEFAULT_VOLUME) * 10)
+        _state.value = _state.value.copy(level = saved.coerceIn(0, 1000), volumeSteps = volumeSteps)
         if (enabled) Thread({ runCatching { attach() } }, "usb-init").start()
     }
 
@@ -489,7 +518,7 @@ object UsbAudioDriver {
             publish(UsbDriverStatus.UNSUPPORTED, name, "没有找到标准的 USB 音频（UAC）播放接口")
             return
         }
-        val numbers = (listOf(parsed.controlInterface) + parsed.alts.map { it.interfaceNumber }).distinct()
+        val numbers = (listOf(parsed.controlInterface) + (parsed.alts + parsed.dsdAlts).map { it.interfaceNumber }).distinct()
         val interfaces = (0 until target.interfaceCount).map(target::getInterface)
         for (number in numbers) {
             val intf = interfaces.firstOrNull { it.id == number && it.alternateSetting == 0 }
@@ -515,14 +544,20 @@ object UsbAudioDriver {
         diagnostic(UsbDiagnosticEvent.DEVICE, parsed.version.toLong(), speed.toLong())
         diagnosticProbePending = diagnosticsEnabled
         clockRates.clear()
-        interfaces.filter { intf -> intf.alternateSetting == 0 && parsed.alts.any { it.interfaceNumber == intf.id } }
+        interfaces.filter { intf -> intf.alternateSetting == 0 && (parsed.alts + parsed.dsdAlts).any { it.interfaceNumber == intf.id } }
             .forEach { opened.setInterface(it) }
         setupVolume(parsed)
+        dsdCaps = UsbDsdCaps.of(
+            parsed, target.vendorId, target.productId,
+            supports = { alt, rate -> supports(opened, parsed, alt, rate) },
+            fits = ::fits,
+        )
         _state.value = UsbDriverState(
             status = UsbDriverStatus.READY,
             deviceName = info.product,
             info = info,
-            volume = _state.value.volume,
+            level = _state.value.level,
+            volumeSteps = volumeSteps,
             hardwareVolume = volume != null && volumeMode == "HARDWARE",
             capabilities = describeCapabilities(parsed),
             detail = if (volume == null) "设备没有硬件音量，使用软件音量（音量低于 100% 时不再比特精确）" else null,
@@ -560,6 +595,8 @@ object UsbAudioDriver {
         device = null
         topology = null
         volume = null
+        dsdCaps = null
+        dsdActive = false
         softwareGain = 1f
         releaseWakeLock()
         releaseOwnerLock()
@@ -591,6 +628,47 @@ object UsbAudioDriver {
         }
     }
 
+    private val dsdMode: UsbDsdMode
+        get() = runCatching { UsbDsdMode.valueOf(preferences.getString(PREF_DSD, null) ?: "AUTO") }.getOrDefault(UsbDsdMode.AUTO)
+
+    /** DSD 现在为什么不能直通；能直通时返回 null。播放线程每送一块数据都会问，所以只读现成的状态，不加锁。 */
+    internal fun dsdObstacle(dsdRate: Int): String? {
+        if (!enabled) return "没有开启 USB 独占"
+        val caps = dsdCaps
+        return when {
+            closing || caps == null -> "没有连接 USB DAC"
+            dsdMode == UsbDsdMode.PCM -> "「DSD 输出」设成了转 PCM"
+            // DSD 没法用软件调音量，直通会突然变成满音量
+            volume == null && softwareGain < .99999f -> "DAC 没有硬件音量，直通会变成满音量"
+            caps.refused -> "DAC 没有接受 DSD 格式"
+            caps.choose(dsdRate, dsdMode) == null -> "DAC 不支持 DSD${dsdRate / 44_100}"
+            else -> null
+        }
+    }
+
+    internal fun refuseDsd() {
+        dsdCaps?.refused = true
+    }
+
+    /** DSD 不能乘音量，只有“出声”和“静音”两种 */
+    internal val dsdMuted: Boolean get() = volumeMode != "FIXED" && _state.value.level == 0
+
+    internal fun openDsdStream(dsdRate: Int, channels: Int): StreamLease? {
+        if (closing) return null
+        return synchronized(this) {
+            val choice = dsdCaps?.choose(dsdRate, dsdMode) ?: return@synchronized null
+            val active = reuseStreamLocked(dsdRate / 16, channels, 1, choice) ?: openStreamLocked(dsdRate / 16, channels, 1, choice)
+                ?: return@synchronized null
+            active.lease = ++leaseCounter
+            StreamLease(active, active.lease)
+        }
+    }
+
+    /** 仅标记当前流。重开接口和等待传输线程退出都留给输出线程，主线程不能阻塞。 */
+    internal fun doNotReuseStalledStream() {
+        stream?.reusable = false
+    }
+
     private fun currentBufferMs() = runCatching { preferences.getInt(PREF_BUFFER, 240) }.getOrDefault(240).coerceIn(80, 1_000)
     private fun currentDither() = runCatching { preferences.getBoolean(PREF_DITHER, true) }.getOrDefault(true)
     private fun currentBitPref() = runCatching { preferences.getInt(PREF_BIT_DEPTH, 0) }.getOrDefault(0)
@@ -599,14 +677,17 @@ object UsbAudioDriver {
      * 下一首和上一首格式一样时直接沿用正在跑的 USB 流：不切接口、不重设采样率，
      * 这是切歌时丢音、DAC 静音一下的主要原因。
      */
-    private fun reuseStreamLocked(rate: Int, channels: Int, sourceBits: Int): ActiveStream? {
+    private fun reuseStreamLocked(rate: Int, channels: Int, sourceBits: Int, dsd: UsbDsdChoice? = null): ActiveStream? {
         val active = stream ?: return null
+        if (!active.reusable || active.dsd != dsd) return null
         if (active.closed || active.inputRate != rate || active.channels != channels || active.sourceBits != sourceBits) return null
         if (active.bufferMs != currentBufferMs() || active.dither != currentDither() || active.bitPref != currentBitPref()) return null
         if (synchronized(active) { UsbAudioNative.nativeFailed(active.handle) }) return null
         pendingClose?.let(mainHandler::removeCallbacks)
         pendingClose = null
         synchronized(active) {
+            // 先撤销旧输出的写权限，再开始新时间线，避免迟来的 pause / flush 影响下一首。
+            active.lease = 0L
             UsbAudioNative.nativeFlush(active.handle)
             UsbAudioNative.nativeSetPaused(active.handle, true)
             active.paused = true
@@ -635,7 +716,7 @@ object UsbAudioDriver {
         }
     }
 
-    private fun openStreamLocked(rate: Int, channels: Int, sourceBits: Int): ActiveStream? {
+    private fun openStreamLocked(rate: Int, channels: Int, sourceBits: Int, dsd: UsbDsdChoice? = null): ActiveStream? {
         val opened = connection ?: return null
         val parsed = topology ?: return null
         pendingClose?.let(mainHandler::removeCallbacks)
@@ -646,7 +727,7 @@ object UsbAudioDriver {
         diagnosticSequence = 0
         diagnosticSampleAt = 0
         diagnostic(UsbDiagnosticEvent.STREAM, 1, SystemClock.elapsedRealtime())
-        val choice = chooseFormat(opened, parsed, rate, channels, sourceBits) ?: run {
+        val choice = dsd?.let { it.alt to it.deviceRate } ?: chooseFormat(opened, parsed, rate, channels, sourceBits) ?: run {
             publish(UsbDriverStatus.READY, detail = "DAC 不支持 ${rate / 1000.0} kHz 的任何格式")
             return null
         }
@@ -656,8 +737,10 @@ object UsbAudioDriver {
             ?.firstOrNull { it.id == alt.interfaceNumber && it.alternateSetting == alt.alternateSetting } ?: return null
         val interfaceSelected = opened.setInterface(intf)
         diagnostic(UsbDiagnosticEvent.INTERFACE_RESULT, alt.interfaceNumber.toLong(), if (interfaceSelected) alt.alternateSetting.toLong() else -1)
+        // DSD 打不开时设备本身没坏，留在可用状态，马上改用 PCM 播
+        val failed = if (dsd != null) UsbDriverStatus.READY else UsbDriverStatus.ERROR
         if (!interfaceSelected) {
-            publish(UsbDriverStatus.ERROR, detail = "切换 USB 接口失败")
+            publish(failed, detail = "切换 USB 接口失败")
             return null
         }
         val rateConfirmed = setSampleRate(opened, parsed, alt, deviceRate)
@@ -672,13 +755,17 @@ object UsbAudioDriver {
         val feedbackSize = alt.feedbackMaxPacket.takeIf { it in 3..4 } ?: if (highSpeed) 4 else 3
         val bufferMs = currentBufferMs()
         val dither = currentDither()
-        val handle = startNative(opened, alt, deviceRate, rate, bufferMs, dither)
+        setDsdActive(dsd != null)
+        val handle = startNative(opened, alt, deviceRate, if (dsd != null) deviceRate else rate, bufferMs, dither, dsd)
         if (handle == 0L) {
             diagnostic(UsbDiagnosticEvent.STREAM, 4, SystemClock.elapsedRealtime())
-            publish(UsbDriverStatus.ERROR, detail = "USB 音频流启动失败")
+            publish(failed, detail = "USB 音频流启动失败")
             return null
         }
-        val active = ActiveStream(handle, alt, deviceRate, rate, channels, sourceBits, bufferMs, dither, currentBitPref())
+        val active = ActiveStream(
+            handle, alt, deviceRate, rate, channels, sourceBits, bufferMs, dither, currentBitPref(),
+            dsdRate = if (dsd != null) rate * 16 else 0, dsd = dsd,
+        )
         stream = active
         diagnosticProbePending = diagnosticsEnabled
         diagnostic(UsbDiagnosticEvent.STREAM, 2, SystemClock.elapsedRealtime())
@@ -686,10 +773,33 @@ object UsbAudioDriver {
         return active
     }
 
+    /** 软件音量管不了 DSD：直通期间 DAC 有硬件音量就先借它用，放回 PCM 时还原 */
+    private fun setDsdActive(value: Boolean) {
+        if (dsdActive == value) return
+        dsdActive = value
+        if (volumeMode == "SOFTWARE" && volume != null) applyVolume(_state.value.level)
+        _state.value = _state.value.copy(hardwareVolume = volume != null && effectiveVolumeMode == "HARDWARE")
+    }
+
     private fun publishFormat(active: ActiveStream) {
         val alt = active.alt
         val deviceRate = active.deviceRate
         val rate = active.inputRate
+        active.dsd?.let { dsd ->
+            _state.value = _state.value.copy(
+                status = UsbDriverStatus.STREAMING,
+                format = buildString {
+                    append("DSD${active.dsdRate / 44_100} · ${dsd.label}")
+                    if (!dsd.native) append(" ${formatRate(deviceRate)} / 24 bit")
+                    append(" · UAC${alt.uacVersion}")
+                    append(when (alt.syncType) { 1 -> " 异步"; 2 -> " 自适应"; 3 -> " 同步"; else -> "" })
+                },
+                bitPerfect = true,
+                detail = null,
+                dsd = dsd.label,
+            )
+            return
+        }
         val exact = deviceRate == rate && alt.bits >= active.sourceBits.coerceAtMost(24)
         val softwareVolume = softwareGain < 0.99999f
         _state.value = _state.value.copy(
@@ -703,6 +813,7 @@ object UsbAudioDriver {
             },
             bitPerfect = exact && !softwareVolume,
             detail = null,
+            dsd = null,
         )
     }
 
@@ -718,11 +829,15 @@ object UsbAudioDriver {
                 val bufferMs = currentBufferMs()
                 val dither = currentDither()
                 val bitPref = currentBitPref()
-                if (bufferMs == active.bufferMs && dither == active.dither && bitPref == active.bitPref) return@synchronized
+                // 改成转 PCM 时选不出 DSD 接口，由播放器那边换格式，这里不动
+                val dsd = if (active.dsdRate > 0) dsdCaps?.choose(active.dsdRate, dsdMode) ?: return@synchronized else null
+                val sameSettings = bufferMs == active.bufferMs && (dsd != null || (dither == active.dither && bitPref == active.bitPref))
+                if (sameSettings && dsd == active.dsd) return@synchronized
                 val opened = connection ?: return@synchronized
                 val parsed = topology ?: return@synchronized
                 val d = device ?: return@synchronized
-                val choice = chooseFormat(opened, parsed, active.inputRate, active.channels, active.sourceBits) ?: return@synchronized
+                val choice = dsd?.let { it.alt to it.deviceRate }
+                    ?: chooseFormat(opened, parsed, active.inputRate, active.channels, active.sourceBits) ?: return@synchronized
                 val (alt, deviceRate) = choice
                 synchronized(active) {
                     if (active.handle != 0L) {
@@ -738,7 +853,7 @@ object UsbAudioDriver {
                 val intf = interfaces.firstOrNull { it.id == alt.interfaceNumber && it.alternateSetting == alt.alternateSetting }
                 val handle = if (intf != null && opened.setInterface(intf)) {
                     setSampleRate(opened, parsed, alt, deviceRate)
-                    startNative(opened, alt, deviceRate, active.inputRate, bufferMs, dither)
+                    startNative(opened, alt, deviceRate, if (dsd != null) deviceRate else active.inputRate, bufferMs, dither, dsd)
                 } else 0L
                 if (handle == 0L) {
                     VerboseLog.w(TAG, "live reconfigure failed")
@@ -752,6 +867,7 @@ object UsbAudioDriver {
                     active.bufferMs = bufferMs
                     active.dither = dither
                     active.bitPref = bitPref
+                    active.dsd = dsd
                     active.handle = handle
                     UsbAudioNative.nativeSetPaused(handle, active.paused)
                 }
@@ -761,7 +877,9 @@ object UsbAudioDriver {
         }
     }
 
-    private fun startNative(opened: UsbDeviceConnection, alt: UacAlt, deviceRate: Int, rate: Int, bufferMs: Int, dither: Boolean): Long {
+    private fun startNative(
+        opened: UsbDeviceConnection, alt: UacAlt, deviceRate: Int, rate: Int, bufferMs: Int, dither: Boolean, dsd: UsbDsdChoice?,
+    ): Long {
         val highSpeed = speed >= 3
         val interval = 1 shl (alt.interval.coerceIn(1, 16) - 1)
         val packetsPerSecond = if (highSpeed) 8000 / interval else 1000
@@ -770,7 +888,7 @@ object UsbAudioDriver {
         return UsbAudioNative.nativeStart(
             opened.fileDescriptor, alt.dataEndpoint, alt.maxPacket, packetsPerSecond, alt.subslot, alt.bits,
             alt.channels, deviceRate, rate, feedback, feedbackSize, if (highSpeed) 1 else 0,
-            if (highSpeed) interval else 1, bufferMs, if (dither) 1 else 0, diagnosticsEnabled,
+            if (highSpeed) interval else 1, bufferMs, if (dither) 1 else 0, dsd?.nativeMode ?: UsbAudioNative.DSD_OFF, diagnosticsEnabled,
         )
     }
 
@@ -796,7 +914,8 @@ object UsbAudioDriver {
             .firstOrNull { it.id == active.alt.interfaceNumber && it.alternateSetting == active.alt.alternateSetting } ?: return false
         if (!opened.setInterface(intf)) return false
         setSampleRate(opened, parsed, active.alt, active.deviceRate)
-        val handle = startNative(opened, active.alt, active.deviceRate, active.inputRate, active.bufferMs, active.dither)
+        val inputRate = if (active.dsd != null) active.deviceRate else active.inputRate
+        val handle = startNative(opened, active.alt, active.deviceRate, inputRate, active.bufferMs, active.dither, active.dsd)
         if (handle == 0L) return false
         synchronized(active) {
             active.handle = handle
@@ -842,7 +961,7 @@ object UsbAudioDriver {
                 ?.let { opened.setInterface(it) }
         }
         if (_state.value.status == UsbDriverStatus.STREAMING) {
-            _state.value = _state.value.copy(status = UsbDriverStatus.READY, format = null)
+            _state.value = _state.value.copy(status = UsbDriverStatus.READY, format = null, dsd = null)
         }
     }
 
@@ -883,16 +1002,16 @@ object UsbAudioDriver {
         val wantBits = if (preferred in setOf(16, 24, 32)) preferred else sourceBits.coerceIn(16, 32)
         fun rank(alt: UacAlt) = (if (alt.channels == channels) 0 else if (alt.channels == 2) 1000 else 2000) +
             (if (alt.bits == wantBits) 0 else if (alt.bits >= wantBits) alt.bits - wantBits else 100 + wantBits - alt.bits)
-        val packetsPerSecond = if (speed >= 3) 8000 else 1000
-        fun fits(alt: UacAlt, r: Int): Boolean {
-            val interval = 1 shl (alt.interval.coerceIn(1, 16) - 1)
-            val pps = if (speed >= 3) packetsPerSecond / interval else 1000
-            return (r / pps + 1) * alt.frameBytes <= alt.maxPacket
-        }
         val exact = parsed.alts.filter { supports(opened, parsed, it, rate) && fits(it, rate) }.minByOrNull(::rank)
         if (exact != null) return exact to rate
         val options = parsed.alts.flatMap { alt -> ratesOf(opened, parsed, alt).filter { fits(alt, it) }.map { alt to it } }
         return options.minWithOrNull(compareBy({ if (it.second >= rate) it.second - rate else 1_000_000 + rate - it.second }, { rank(it.first) }))
+    }
+
+    private fun fits(alt: UacAlt, rate: Int): Boolean {
+        val interval = 1 shl (alt.interval.coerceIn(1, 16) - 1)
+        val pps = if (speed >= 3) 8000 / interval else 1000
+        return (rate / pps + 1) * alt.frameBytes <= alt.maxPacket
     }
 
     private fun supports(opened: UsbDeviceConnection, parsed: UacTopology, alt: UacAlt, rate: Int): Boolean {
@@ -1025,25 +1144,29 @@ object UsbAudioDriver {
         }
         diagnosticProbePending = diagnosticsEnabled
         volume?.let { diagnostic(UsbDiagnosticEvent.VOLUME_RANGE, it.minDb256.toLong(), it.maxDb256.toLong()); diagnostic(UsbDiagnosticEvent.VOLUME_RESOLUTION, it.unit.toLong(), it.resDb256.toLong()) }
-        applyVolume(_state.value.volume)
+        applyVolume(_state.value.level)
     }
 
+    /** [value] 按当前级数算，0 到 [UsbDriverState.volumeSteps] */
     @Synchronized
-    fun setVolume(percent: Int) {
+    fun setVolume(value: Int) {
         if (volumeMode == "FIXED") {
-            applyVolume(100)
+            applyVolume(1000)
             return
         }
-        val value = percent.coerceIn(0, maxVolume)
-        if (initialized) preferences.edit().putInt(PREF_VOLUME, value).apply()
-        _state.value = _state.value.copy(volume = value)
-        applyVolume(value)
+        val level = (value * 1000 / volumeSteps).coerceIn(0, maxVolume * 10)
+        if (initialized) preferences.edit().putInt(PREF_LEVEL, level).putInt(PREF_VOLUME, level / 10).apply()
+        _state.value = _state.value.copy(level = level)
+        applyVolume(level)
     }
 
+    private val effectiveVolumeMode: String
+        get() = volumeMode.let { if (it == "SOFTWARE" && dsdActive && volume != null) "HARDWARE" else it }
+
     private fun applyVolume(requested: Int) {
-        val mode = volumeMode
-        val percent = if (mode == "FIXED") 100 else requested.coerceAtMost(maxVolume)
-        val p = percent / 100f
+        val mode = effectiveVolumeMode
+        val level = if (mode == "FIXED") 1000 else requested.coerceAtMost(maxVolume * 10)
+        val p = level / 1000f
         val control = volume
         val opened = connection
         if (control == null || opened == null || mode == "SOFTWARE") {
@@ -1092,7 +1215,8 @@ object UsbAudioDriver {
         }
     }
 
-    fun adjustVolume(delta: Int) = setVolume(_state.value.volume + delta)
+    /** 按一下音量键；[direction] 为 1 或 -1 */
+    fun nudgeVolume(direction: Int) = setVolume(_state.value.volume + direction * keyStep)
 
     /** 设置页“重新连接”：放到后台线程，免得 USB 控制传输卡住界面。 */
     fun retry() {
@@ -1156,7 +1280,7 @@ object UsbAudioDriver {
     }
 
     private fun publish(status: UsbDriverStatus, name: String? = _state.value.deviceName, detail: String? = null) {
-        _state.value = _state.value.copy(status = status, deviceName = name, detail = detail, format = null, bitPerfect = false)
+        _state.value = _state.value.copy(status = status, deviceName = name, detail = detail, format = null, bitPerfect = false, dsd = null)
     }
 
     private fun formatRate(rate: Int): String =
@@ -1167,7 +1291,7 @@ object UsbAudioDriver {
         return parsed.alts.map { alt ->
             val rates = ratesOf(opened, parsed, alt).joinToString("/") { (it / 1000.0).let { k -> if (k % 1.0 == 0.0) k.toInt().toString() else k.toString() } }
             "${alt.channels}ch ${alt.bits}bit @ $rates kHz"
-        }.distinct().joinToString("；") + " · UAC${parsed.version}" + if (speed >= 3) " · 高速" else " · 全速"
+        }.distinct().plus(listOfNotNull(dsdCaps?.describe())).joinToString("；") + " · UAC${parsed.version}" + if (speed >= 3) " · 高速" else " · 全速"
     }
 
     @Suppress("unused")

@@ -81,7 +81,17 @@ object LyricsParser {
     private val lrcTimestamp = Regex("\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?]" )
     private val inlineTimestamp = Regex("<(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?>")
     private val yrcLine = Regex("^\\[(\\d+),(\\d+)](.*)$")
-    private val yrcWord = Regex("\\((\\d+),(\\d+)(?:,\\d+)?\\)([^()]*)")
+    private val yrcWord = Regex("\\((\\d+),(\\d+)(?:,\\d+)?\\)((?:(?!\\(\\d+,\\d+(?:,\\d+)?\\)).)*)")
+    /** QQ 音乐 QRC：文字在前、时间在后，例如 Riding (13540,2900)high(16440,1230) */
+    private val qrcWord = Regex("((?:(?!\\(\\d+,\\d+\\)).)*)\\((\\d+),(\\d+)\\)")
+    /** 酷狗 KRC：<相对行首的偏移,时长,0>文字 */
+    private val krcWord = Regex("<(\\d+),(\\d+),\\d+>((?:(?!<\\d+,\\d+,\\d+>).)*)")
+    private val krcLead = Regex("^<\\d+,\\d+,\\d+>")
+    private val yrcLead = Regex("^\\(\\d+,\\d+(?:,\\d+)?\\)")
+    private val strayWordTag = Regex("<-?\\d+,-?\\d+(?:,-?\\d+)?>")
+    private val strayStamp = Regex("[\\[<]\\d{1,3}:\\d{1,2}(?:[.:,]\\d{1,6})?(?:[.:,]\\d{1,6})?[\\]>]")
+    private val longStamp = Regex("([\\[<])\\s*(?:(\\d{1,2}):)?(\\d{1,3}):(\\d{1,2})([.,])(\\d{1,9})\\s*([\\]>])")
+    private val qrcContent = Regex("<Lyric_1\\b[^>]*\\bLyricContent=([\"'])([\\s\\S]*?)\\1\\s*/?\\s*>", RegexOption.IGNORE_CASE)
     private const val REPEAT_MERGE_WINDOW_MS = 6_000L
     private val htmlTag = Regex("<[^>]+>")
 
@@ -220,7 +230,7 @@ object LyricsParser {
         if (raw.isBlank()) return LyricsDocument.Empty
         val cleaned = sanitize(raw)
         if (cleaned.isBlank()) return LyricsDocument.Empty
-        val normalized = cleaned.replace("\r\n", "\n").replace('\r', '\n').trim()
+        val normalized = normalizeTimedSource(cleaned)
         val parsed = if (normalized.contains("<tt", ignoreCase = true) ||
             normalized.contains("<p ", ignoreCase = true)
         ) {
@@ -234,7 +244,7 @@ object LyricsParser {
             .map { it.trim() }
             .filter(String::isNotEmpty)
             .filterNot { it.matches(Regex("^\\[[a-z][a-z0-9_-]*:.*]$", RegexOption.IGNORE_CASE)) }
-            .map { decodeEntities(it.replace(htmlTag, "")).trim() }
+            .map { decodeEntities(it.replace(strayStamp, "").replace(htmlTag, "")).trim() }
             .filter(String::isNotEmpty)
             .map { LyricLine(startMs = 0L, endMs = 0L, text = it) }
             .toList()
@@ -287,6 +297,41 @@ object LyricsParser {
             ?.text
     }
 
+    /**
+     * 把各家写法统一成解析器认识的样子：取出 QRC 外面那层 XML；整份歌词只有一行、换行写成了字面 \n 的还原成换行；
+     * 带小时（[00:00:13.54]）、小数点写成逗号、小数超过三位的时间标签改成 [mm:ss.xxx]。
+     */
+    private fun normalizeTimedSource(raw: String): String {
+        val content = qrcContent.find(raw)?.let { decodeEntities(it.groupValues[2]) } ?: raw
+        var text = content.replace("\r\n", "\n").replace('\r', '\n').replace('\u2028', '\n').replace("\u0000", "")
+        if (text.contains("<tt", ignoreCase = true)) return text.trim()
+        if ('\n' !in text.trim() && text.contains("\\n")) text = text.replace("\\r", "").replace("\\n", "\n")
+        return longStamp.replace(text) { match ->
+            val (open, hours, minutes, seconds, separator, fraction, close) = match.destructured
+            if (hours.isEmpty() && separator == "." && fraction.length <= 3 && ' ' !in match.value) match.value
+            else open + ((hours.toIntOrNull() ?: 0) * 60 + minutes.toInt()).toString().padStart(2, '0') +
+                ":" + seconds + "." + fraction.take(3) + close
+        }.trim()
+    }
+
+    /** 行内的 QRC / KRC / YRC 逐字时间；认不出来时返回空列表 */
+    private fun nativeWords(body: String, lineStart: Long, offset: Long): List<LyricWord> {
+        fun word(text: String, start: Long, duration: String) =
+            LyricWord(decodeEntities(text), start, start + duration.toLong().coerceAtLeast(1L))
+        val words = when {
+            krcLead.containsMatchIn(body) -> krcWord.findAll(body).map {
+                word(it.groupValues[3], lineStart + it.groupValues[1].toLong(), it.groupValues[2])
+            }
+            yrcLead.containsMatchIn(body) -> yrcWord.findAll(body).map {
+                word(it.groupValues[3], it.groupValues[1].toLong() + offset, it.groupValues[2])
+            }
+            else -> qrcWord.findAll(body).map {
+                word(it.groupValues[1], it.groupValues[2].toLong() + offset, it.groupValues[3])
+            }
+        }
+        return words.filter { it.text.isNotEmpty() }.toList()
+    }
+
     private fun parseTimedText(raw: String): List<LyricLine> {
         val result = mutableListOf<LyricLine>()
         val globalOffset = Regex("(?im)^\\[offset:([+-]?\\d+)]\\s*$")
@@ -301,13 +346,9 @@ object LyricsParser {
                 val start = match.groupValues[1].toLong() + globalOffset
                 val duration = match.groupValues[2].toLong().coerceAtLeast(1L)
                 val body = match.groupValues[3]
-                val words = yrcWord.findAll(body).map { word ->
-                    val wordStart = word.groupValues[1].toLong() + globalOffset
-                    val wordDuration = word.groupValues[2].toLong().coerceAtLeast(1L)
-                    LyricWord(decodeEntities(word.groupValues[3]), wordStart, wordStart + wordDuration)
-                }.filter { it.text.isNotEmpty() }.toList()
+                val words = nativeWords(body, start, globalOffset)
                 val text = if (words.isNotEmpty()) words.joinToString("") { it.text }
-                    else decodeEntities(body.replace(yrcWord, ""))
+                    else decodeEntities(body.replace(yrcWord, "").replace(strayWordTag, ""))
                 if (text.isNotBlank()) result += LyricLine(start, start + duration, text, words = words)
                 return@forEach
             }
@@ -328,6 +369,22 @@ object LyricsParser {
                 val lead = stamps.first().value.removeSurrounding("[", "]")
                 body = "<$lead>" + body.replace(lrcTimestamp) { "<" + it.value.removeSurrounding("[", "]") + ">" }
             }
+            // 行时间是 [mm:ss.xx]、逐字时间却还是 QRC / KRC 原样写法的混合歌词
+            if (!inlineTimestamp.containsMatchIn(body) && (qrcWord.containsMatchIn(body) || krcLead.containsMatchIn(body) || yrcLead.containsMatchIn(body))) {
+                val stamp = stamps.first()
+                val start = timestamp(stamp.groupValues[1], stamp.groupValues[2], stamp.groupValues[3]) + globalOffset
+                var words = nativeWords(body, start, globalOffset)
+                // 逐字时间比行时间早出一大截，说明记的是相对行首的偏移
+                val first = words.firstOrNull()?.startMs ?: 0L
+                if (!krcLead.containsMatchIn(body) && first < start - 1_000L) {
+                    words = words.map { it.copy(startMs = it.startMs + start, endMs = it.endMs + start) }
+                }
+                if (words.any { it.text.isNotBlank() }) {
+                    result += LyricLine(start, words.last().endMs, words.joinToString("") { it.text }, words = words)
+                    return@forEach
+                }
+            }
+            body = body.replace(strayWordTag, "")
             val inlineMatches = inlineTimestamp.findAll(body).toList()
             stamps.forEach { stamp ->
                 val start = timestamp(stamp.groupValues[1], stamp.groupValues[2], stamp.groupValues[3]) + globalOffset
@@ -373,12 +430,15 @@ object LyricsParser {
     }
 
     private fun clampLineWindows(lines: List<LyricLine>): List<LyricLine> {
-        if (lines.size < 2) return lines
         val out = lines.toMutableList()
         for (index in out.indices) {
+            val line = out[index]
             // 同一时刻的下一行通常是翻译（原文、翻译分两段写的 LRC），要跳过去找真正的下一行
-            val next = (index + 1 until out.size).firstOrNull { out[it].startMs > out[index].startMs }?.let { out[it].startMs } ?: continue
-            out[index] = out[index].copy(endMs = next)
+            val next = (index + 1 until out.size).firstOrNull { out[it].startMs > line.startMs }?.let { out[it].startMs }
+                // 最后一句后面没有行可参照，收在最后一个字唱完的时候，否则整句会被压成 1 毫秒
+                ?: line.words.lastOrNull()?.let { last -> maxOf(line.endMs, if (last.endMs > last.startMs + 1L) last.endMs else last.startMs + 1_500L) }
+                ?: continue
+            out[index] = line.copy(endMs = next)
         }
         for (index in out.indices) {
             val line = out[index]

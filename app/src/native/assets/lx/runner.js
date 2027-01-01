@@ -2,10 +2,8 @@
 (function () {
   var handlers = {};
   var httpPending = {};
-  var callPending = {};
-  var reqSeq = 0;
-  var ready = false;
-  var sourceMap = {};
+  // 每次换脚本都会重新加载页面；编号接着往上走，上一个脚本迟到的回应才不会对错号
+  var reqSeq = Number(window.__lxBase) || 0;
 
   function toBytes(value, encoding) {
     if (value == null) return new Uint8Array(0);
@@ -16,7 +14,7 @@
     if (value instanceof ArrayBuffer) return new Uint8Array(value);
     if (Array.isArray(value)) return new Uint8Array(value);
     if (typeof value === 'string') return encodeString(value, encoding || 'utf8');
-    if (value.bytes) return new Uint8Array(value.bytes);
+    if (Array.isArray(value.data)) return new Uint8Array(value.data);
     throw new Error('不支持的 Buffer 输入');
   }
 
@@ -63,32 +61,23 @@
     return new TextDecoder('utf-8').decode(arr);
   }
 
-  function BufferShim(bytes) { this.bytes = toBytes(bytes); }
-  BufferShim.prototype.toString = function (encoding) { return decodeBytes(this.bytes, encoding); };
-  BufferShim.prototype.toJSON = function () { return Array.from(this.bytes); };
-  Object.defineProperty(BufferShim.prototype, 'length', { get: function () { return this.bytes.length; } });
+  // 洛雪里的 buffer 就是 Uint8Array，脚本会直接按下标取、传给 Array.from；
+  // 桌面版是 Node 的 Buffer，这里顺带认 toString('hex') 这种写法
+  function wrapBytes(bytes) {
+    Object.defineProperty(bytes, 'toString', {
+      value: function (encoding) {
+        return encoding ? decodeBytes(bytes, encoding) : Uint8Array.prototype.join.call(bytes, ',');
+      }
+    });
+    return bytes;
+  }
 
   var bufferUtil = {
-    from: function (value, encoding) { return new BufferShim(toBytes(value, encoding)); },
-    alloc: function (size, fill) {
-      var arr = new Uint8Array(size);
-      if (fill != null) arr.fill(typeof fill === 'number' ? fill : 0);
-      return new BufferShim(arr);
-    },
-    concat: function (list) {
-      var total = 0, i;
-      for (i = 0; i < list.length; i++) total += toBytes(list[i].bytes || list[i]).length;
-      var out = new Uint8Array(total), at = 0;
-      for (i = 0; i < list.length; i++) {
-        var part = toBytes(list[i].bytes || list[i]);
-        out.set(part, at);
-        at += part.length;
-      }
-      return new BufferShim(out);
-    },
-    isBuffer: function (value) { return value instanceof BufferShim; },
-    byteLength: function (value, encoding) { return toBytes(value, encoding).length; },
-    bufToString: function (buffer, encoding) { return decodeBytes(buffer && buffer.bytes ? buffer.bytes : buffer, encoding); }
+    from: function (value, encoding) { return wrapBytes(new Uint8Array(toBytes(value, encoding))); },
+    bufToString: function (buffer, encoding) {
+      if (encoding === 'binary') return buffer;
+      return decodeBytes(buffer, encoding);
+    }
   };
 
   function md5(text) {
@@ -145,7 +134,7 @@
   function randomBytes(size) {
     var arr = new Uint8Array(size);
     crypto.getRandomValues(arr);
-    return new BufferShim(arr);
+    return wrapBytes(arr);
   }
 
   // ---- AES (ECB / CBC, 128/192/256) ----
@@ -238,9 +227,9 @@
   }
 
   function aesEncrypt(buffer, mode, key, iv) {
-    var data = toBytes(buffer && buffer.bytes ? buffer.bytes : buffer);
-    var keyBytes = toBytes(key && key.bytes ? key.bytes : key);
-    var ivBytes = iv == null ? null : toBytes(iv && iv.bytes ? iv.bytes : iv);
+    var data = toBytes(buffer);
+    var keyBytes = toBytes(key);
+    var ivBytes = iv == null ? null : toBytes(iv);
     var spec = String(mode || 'aes-128-cbc').toLowerCase();
     var useCbc = spec.indexOf('cbc') >= 0;
     var ks = expandKey(keyBytes);
@@ -254,7 +243,7 @@
       out.set(block, off);
       if (prev) prev.set(block);
     }
-    return new BufferShim(out);
+    return wrapBytes(out);
   }
 
   var INV_SBOX = (function () {
@@ -289,9 +278,9 @@
   }
 
   function aesDecrypt(buffer, mode, key, iv) {
-    var data = toBytes(buffer && buffer.bytes ? buffer.bytes : buffer);
-    var keyBytes = toBytes(key && key.bytes ? key.bytes : key);
-    var ivBytes = iv == null ? null : toBytes(iv && iv.bytes ? iv.bytes : iv);
+    var data = toBytes(buffer);
+    var keyBytes = toBytes(key);
+    var ivBytes = iv == null ? null : toBytes(iv);
     var spec = String(mode || 'aes-128-cbc').toLowerCase();
     var useCbc = spec.indexOf('cbc') >= 0;
     var ks = expandKey(keyBytes);
@@ -307,7 +296,7 @@
     }
     var pad = out.length ? out[out.length - 1] : 0;
     if (pad > 0 && pad <= 16) out = out.subarray(0, out.length - pad);
-    return new BufferShim(out);
+    return wrapBytes(out);
   }
 
   var utils = {
@@ -317,19 +306,35 @@
       aesEncrypt: aesEncrypt,
       aesDecrypt: aesDecrypt,
       randomBytes: randomBytes,
-      rsaEncrypt: function () { throw new Error('当前不支持 rsaEncrypt'); }
+      rsaEncrypt: function (buffer, key) {
+        if (typeof key !== 'string') throw new Error('Invalid RSA key');
+        var sealed = OlbyineLx.rsa(decodeBytes(buffer, 'base64'), key);
+        if (!sealed) throw new Error('rsaEncrypt failed');
+        return bufferUtil.from(sealed, 'base64');
+      }
     }
   };
 
-  function resolvePath(obj, path) {
-    var parts = String(path).split('.');
-    var cur = obj;
-    for (var i = 0; i < parts.length; i++) {
-      if (cur == null) return undefined;
-      cur = cur[parts[i]];
-    }
-    return cur;
+  // 定时器交给系统计时：播放器在后台时 WebView 自己的 setTimeout 会被拖慢到一秒甚至一分钟一次
+  var timers = {};
+  function lxSetTimeout(callback, delay) {
+    if (typeof callback !== 'function') throw new Error('callback required a function');
+    var args = Array.prototype.slice.call(arguments, 2);
+    var id = ++reqSeq;
+    timers[id] = function () { callback.apply(null, args); };
+    OlbyineLx.timer(id, Math.max(0, parseInt(delay, 10) || 0));
+    return id;
   }
+  function lxClearTimeout(id) { delete timers[id]; }
+  window.__lxOnTimer = function (id) {
+    var run = timers[id];
+    if (!run) return;
+    delete timers[id];
+    run();
+  };
+
+  var announced = false;
+  var alerted = false;
 
   window.lx = {
     version: '2.0.0',
@@ -343,55 +348,66 @@
     },
     send: function (name, data) {
       if (name === 'inited') {
-        var status = !data || data.status !== false;
+        if (announced) return Promise.reject(new Error('Script is inited'));
+        announced = true;
+        // 洛雪只看有没有声明音源，不理会脚本自己报的 status
         var payload = data && data.sources ? data.sources : {};
         var message = data && data.message ? String(data.message) : '';
-        try { window.__lxReportInited(JSON.stringify(payload), status, message); } catch (e) {}
+        OlbyineLx.inited(JSON.stringify(payload), message);
         return Promise.resolve();
       }
-      try { OlbyineLx.send(String(name), JSON.stringify(data == null ? null : data)); } catch (e) {}
-      return Promise.resolve();
+      if (name === 'updateAlert') {
+        if (alerted) return Promise.reject(new Error('The update alert can only be called once.'));
+        if (!data || !data.log) return Promise.reject(new Error('log is required.'));
+        alerted = true;
+        OlbyineLx.updateAlert(String(data.log).substring(0, 1024), String(data.updateUrl || ''));
+        return Promise.resolve();
+      }
+      return Promise.reject(new Error('Unknown event name: ' + name));
     },
     request: function (url, options, callback) {
       options = options || {};
-      if (options.timeout && typeof options.timeout === 'number' && options.timeout > 0) {
-        options.timeout = Math.min(options.timeout, 60000);
-      }
+      var sent = {
+        method: options.method || 'get', headers: options.headers, body: options.body,
+        form: options.form, formData: options.formData, binary: options.binary === true
+      };
+      if (typeof options.timeout === 'number' && options.timeout > 0) sent.timeout = Math.min(options.timeout, 60000);
       var id = ++reqSeq;
       httpPending[id] = callback;
-      try { OlbyineLx.request(id, String(url), JSON.stringify(options || {})); } catch (e) {
+      try { OlbyineLx.request(id, String(url), JSON.stringify(sent)); } catch (e) {
         delete httpPending[id];
         if (callback) callback(e, null, null);
       }
-      return function () { try { OlbyineLx.cancel(id); } catch (e) {} delete httpPending[id]; };
+      return function () {
+        if (!httpPending[id]) return;
+        delete httpPending[id];
+        OlbyineLx.cancel(id);
+      };
     },
     utils: utils
   };
-  window.Buffer = BufferShim;
-  window.__lxOnHttp = function (id, statusCode, bodyText, headersJson) {
+  window.__lxOnHttp = function (id, statusCode, statusMessage, bodyText, headersJson, binary) {
     var cb = httpPending[id];
     if (!cb) return;
     delete httpPending[id];
     var body = bodyText;
-    try { body = JSON.parse(bodyText); } catch (e) {}
+    if (binary) {
+      body = bufferUtil.from(bodyText, 'base64');
+      // 洛雪手机版把二进制内容传成 { type: 'Buffer', data: [...] }，两种取法都要认
+      Object.defineProperty(body, 'type', { value: 'Buffer' });
+      Object.defineProperty(body, 'data', { value: Array.from(body) });
+    } else {
+      try { body = JSON.parse(bodyText); } catch (e) {}
+    }
     var headers = {};
     try { headers = JSON.parse(headersJson || '{}'); } catch (e) {}
-    cb(null, { statusCode: statusCode, headers: headers, body: body, bytes: bodyText.length }, body);
+    cb(null, { statusCode: statusCode, statusMessage: statusMessage, headers: headers, body: body }, body);
   };
   window.__lxOnHttpError = function (id, message) {
     var cb = httpPending[id];
     if (!cb) return;
     delete httpPending[id];
     cb(new Error(message), null, null);
-  };
-  window.__lxReportInited = function (sourcesJson, status, message) {
-    sourceMap = {};
-    try {
-      var map = JSON.parse(sourcesJson || '{}');
-      for (var key in map) if (Object.prototype.hasOwnProperty.call(map, key)) sourceMap[key] = map[key];
-    } catch (e) {}
-    ready = status !== false;
-    OlbyineLx.inited(sourcesJson, status !== false, String(message || ''));
   };
   window.onerror = function (message, source, line) {
     try { OlbyineLx.runtimeError(String(message) + (line ? '（第 ' + line + ' 行）' : '')); } catch (e) {}
@@ -401,16 +417,15 @@
     var reason = event && event.reason;
     try { OlbyineLx.runtimeError('未处理的异常：' + ((reason && reason.message) || String(reason))); } catch (e) {}
   });
-  window.__lxInited = function () { return ready; };
   window.__lxCallMusicUrl = function (callId, source, type, musicInfoJson) {
     var handler = handlers['request'];
     if (!handler) { OlbyineLx.reject(callId, '脚本没有注册 request 事件'); return; }
     var info;
     try { info = JSON.parse(musicInfoJson); } catch (e) { info = {}; }
     Promise.resolve()
-      .then(function () { return handler({ source: source, action: 'musicUrl', info: { type: type, musicInfo: info } }); })
+      .then(function () { return handler.call(window.lx, { source: source, action: 'musicUrl', info: { type: type, musicInfo: info } }); })
       .then(function (url) {
-        if (typeof url === 'string' && url) OlbyineLx.resolve(callId, url);
+        if (typeof url === 'string' && url.length <= 2048 && /^https?:/.test(url)) OlbyineLx.resolve(callId, url);
         else OlbyineLx.reject(callId, '脚本没有返回播放地址');
       })
       .catch(function (err) { OlbyineLx.reject(callId, (err && err.message) || String(err)); });
@@ -446,7 +461,15 @@
         meta.homepage = pick('homepage');
         window.lx.currentScriptInfo = meta;
       }
-      (new Function(code))();
+      // 洛雪手机版的脚本跑在 QuickJS 里，没有浏览器的这些东西；不少脚本靠它们判断自己在哪运行
+      // 包两层函数：脚本自己声明同名变量时不会和参数冲突
+      var hidden = ['window', 'self', 'top', 'parent', 'frames', 'document', 'navigator', 'location', 'history',
+        'localStorage', 'sessionStorage', 'indexedDB', 'fetch', 'XMLHttpRequest', 'WebSocket', 'Worker',
+        'process', 'require', 'module', 'exports', 'Buffer', 'OlbyineLx'];
+      var names = hidden.concat(['setTimeout', 'clearTimeout']);
+      var run = new Function(names.join(','), 'return (function () {' + code + '\n}).call(this);');
+      var values = hidden.map(function () { return undefined; }).concat([lxSetTimeout, lxClearTimeout]);
+      run.apply(window, values);
     } catch (e) {
       OlbyineLx.bootError((e && e.message) || String(e));
     }

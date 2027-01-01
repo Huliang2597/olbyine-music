@@ -1,5 +1,6 @@
 package com.olbyine.music.ui
 
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -23,8 +23,6 @@ import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Tv
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -65,7 +62,7 @@ internal fun TvLinkHost(controller: TvLinkController, content: @Composable () ->
     androidx.compose.runtime.LaunchedEffect(state.error, state.panel) {
         val error = state.error
         if (error != null && !state.panel) {
-            android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_LONG).show()
+            notice(context, error, long = true)
             controller.dismissError()
         }
     }
@@ -90,7 +87,7 @@ private fun TvLinkDialog(controller: TvLinkController, state: TvLinkState) {
         text = {
             val maxHeight = (LocalConfiguration.current.screenHeightDp.dp * .62f).coerceIn(200.dp, 560.dp)
             Column(
-                Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().heightIn(max = maxHeight).pageVerticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 val connected = state.connected
@@ -98,10 +95,10 @@ private fun TvLinkDialog(controller: TvLinkController, state: TvLinkState) {
                 when {
                     connected != null -> {
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.primary.copy(alpha = .12f)).padding(14.dp),
+                            Modifier.fillMaxWidth().clip(softCorner(16.dp)).background(colors.primary.copy(alpha = .12f)).padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Rounded.CastConnected, null, tint = colors.primary)
+                            StyledIcon(Icons.Rounded.CastConnected, null, tint = colors.primary)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text("正在投放到「${connected.name}」", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -149,7 +146,7 @@ private fun TvLinkDialog(controller: TvLinkController, state: TvLinkState) {
                         Text("电视上需要安装 Olbyine 并打开，手机和电视连在同一个 Wi-Fi 下。", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("附近的电视", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                            if (state.searching) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            if (state.searching) OlbyineSpinner(Modifier.size(16.dp), strokeWidth = 2.dp)
                         }
                         if (state.devices.isEmpty()) {
                             Text(if (state.searching) "正在搜索…" else "没有找到电视，可以用下面的地址手动连接。",
@@ -173,18 +170,18 @@ private fun TvLinkDialog(controller: TvLinkController, state: TvLinkState) {
 @Composable
 private fun TvDeviceRow(device: TvDevice, connecting: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.onSurface.copy(alpha = .05f))
-            .clickable(enabled = !connecting, onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    LibraryListRow(
+        Modifier.fillMaxWidth().clip(softCorner(14.dp)).background(colors.onSurface.copy(alpha = .05f))
+            .clickable(enabled = !connecting, onClick = onClick),
+        PaddingValues(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        Icon(Icons.Rounded.Tv, null, tint = colors.primary)
+        StyledIcon(Icons.Rounded.Tv, null, tint = colors.primary)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(device.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(device.address, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            Text(device.address, style = librarySummaryStyle(), color = colors.onSurfaceVariant)
         }
-        if (connecting) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        if (connecting) OlbyineSpinner(Modifier.size(18.dp), strokeWidth = 2.dp)
     }
 }
 
@@ -192,7 +189,7 @@ private fun TvDeviceRow(device: TvDevice, connecting: Boolean, onClick: () -> Un
 private fun TvLinkError(message: String) {
     val colors = MaterialTheme.colorScheme
     Text(
-        message, Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.error.copy(alpha = .1f)).padding(10.dp),
+        message, Modifier.fillMaxWidth().clip(softCorner(12.dp)).background(colors.error.copy(alpha = .1f)).padding(10.dp),
         style = MaterialTheme.typography.bodySmall, color = colors.error,
     )
 }

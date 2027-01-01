@@ -46,6 +46,7 @@ class ArtworkPaletteRepository(private val context: android.content.Context? = n
     }.getOrNull()
 
     private fun decodeEmbedded(source: String): Bitmap? {
+        if (RemoteCovers.handles(source)) return runCatching { RemoteCovers.fetch(source) }.getOrNull()?.let { decodeSampled(it.absolutePath) }
         val ctx = context ?: return null
         val retriever = android.media.MediaMetadataRetriever()
         return try {

@@ -7,6 +7,7 @@
 // Android 13 以下没有 RuntimeShader，退回几团移动的径向渐变。上传自定义图片、自定义水洗色没有移植。
 package com.olbyine.music.ui.lyricfx
 
+import io.github.neoruaa.glasmio.glass.render.ShaderPrograms
 import android.graphics.Bitmap
 import android.graphics.BlendMode
 import android.graphics.Canvas
@@ -695,8 +696,8 @@ private class LatentBackgroundRenderer(private val env: FxEnv) : FxRenderer {
 
 @RequiresApi(33)
 private class LatentShaders(private val w: Float, private val h: Float, mesh: IntArray, back: Int, front: Int) {
-    private val meshShader = RuntimeShader(MESH_AGSL)
-    private val ditherShader = RuntimeShader(DITHER_AGSL)
+    private val meshShader = ShaderPrograms.create(MESH_AGSL)
+    private val ditherShader = ShaderPrograms.create(DITHER_AGSL)
 
     init {
         meshShader.setFloatUniform("res", w, h)

@@ -1,5 +1,6 @@
 package com.olbyine.music.ui
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -19,7 +20,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.olbyine.music.CollectionResumePoint
@@ -53,8 +53,8 @@ internal fun CollectionResumeRow(point: CollectionResumePoint, modifier: Modifie
     Row(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.surfaceContainerHigh)
+            .then(if (vendorSettings()) Modifier.cardSurface(14.dp, Color.Transparent)
+                else Modifier.glassPlate(colors.surfaceContainerHigh, shape = RoundedCornerShape(14.dp), corner = 14.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,

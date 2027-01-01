@@ -41,8 +41,11 @@ import io.github.zennmn.lyrickt.LyricVoice
 import io.github.zennmn.lyrickt.NativeLyricsView
 import io.github.zennmn.lyrickt.TtmlLyricsParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -98,6 +101,7 @@ internal fun LyricKtLyricsView(
     val density = LocalDensity.current
     val foreground = MaterialTheme.colorScheme.onBackground
     val reduceMotion = LocalReduceMotion.current
+    val extendedRange = LocalHdrHighlights.current
 
     // 歌词内容：优先解析原始 TTML（保留对唱、和声、注音），否则把应用自己的歌词模型转换过去
     LaunchedEffect(document, rawTtml, wordByWord) {
@@ -105,6 +109,7 @@ internal fun LyricKtLyricsView(
             val song = buildLyricSong(document, rawTtml, wordByWord)
             NativeLyricsView.prepareSong(song)
         }
+        host.measureAhead(prepared)
         host.install(prepared, document.trackId)
     }
 
@@ -136,6 +141,7 @@ internal fun LyricKtLyricsView(
             showTranslation = showTranslation,
             showRoman = showRoman,
             bottomInsetPx = with(density) { fadeBottomDp.coerceAtLeast(0f) * this.density },
+            extendedRange = extendedRange,
             tint = (tintColor ?: foreground.takeIf { it.luminance() < .5f })?.toArgb(),
         )
         host.preview(previewMs)
@@ -203,12 +209,14 @@ private class OlbyineLyricsView(context: Context, theme: LyricInkTheme) : Native
 /** 自定义字体：沿用设置里的歌词字体文件与字重。 */
 private class OlbyineInkTheme : LyricInkTheme {
     var fontPath: String? = null
-        set(value) {
+        @Synchronized set(value) {
             if (field != value) { field = value; base = null; loadedFor = null }
         }
     private var base: Typeface? = null
     private var loadedFor: String? = null
 
+    /** 界面线程和后台排版线程都会来取 */
+    @Synchronized
     override fun typeface(context: Context, sizeSp: Float, weight: Int, exactWeight: Boolean): Typeface? {
         val path = fontPath ?: return null
         if (loadedFor != path) {
@@ -223,6 +231,9 @@ private class OlbyineInkTheme : LyricInkTheme {
 
     override fun attributionBadge(context: Context): Drawable? = null
 }
+
+/** 换歌时最多等这么久让后台把歌词行排好 */
+private const val MEASURE_WAIT_MS = 160L
 
 private class LyricKtHost(
     private val onLineTap: (Long?) -> Unit,
@@ -283,6 +294,16 @@ private class LyricKtHost(
         if (view === target) view = null
     }
 
+    /** 先在后台把当前位置附近的歌词行排好，再换上去；排不完也只等一小会儿 */
+    suspend fun measureAhead(song: NativeLyricsView.PreparedSong) {
+        val target = view ?: return
+        withTimeoutOrNull(MEASURE_WAIT_MS) {
+            suspendCancellableCoroutine { waiting ->
+                target.measureAhead(song, lyricPosition()) { if (waiting.isActive) waiting.resume(Unit) }
+            }
+        }
+    }
+
     fun install(song: NativeLyricsView.PreparedSong, trackId: String?) {
         val sameTrack = prepared != null && trackId != null && trackId == installedTrack
         prepared = song
@@ -326,6 +347,7 @@ private class LyricKtHost(
         showTranslation: Boolean,
         showRoman: Boolean,
         bottomInsetPx: Float,
+        extendedRange: Boolean,
         tint: Int?,
     ) {
         val offsetChanged = this.offsetMs != offsetMs
@@ -334,6 +356,8 @@ private class LyricKtHost(
         this.active = active
         this.doubleTapSeek = doubleTapSeek
         val target = view ?: return
+        target.concealed = !active
+        target.extendedRange = extendedRange
         val next = listOf(typography, alignPosition, fontWeight, fontPath, lineBlur, lightweight, showTranslation, showRoman, bottomInsetPx, tint)
         if (next != applied) {
             val old = applied

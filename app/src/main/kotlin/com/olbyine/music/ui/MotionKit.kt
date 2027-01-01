@@ -8,6 +8,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -50,7 +51,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -212,6 +212,36 @@ internal fun rowInk(current: Boolean, normal: Color = MaterialTheme.colorScheme.
     return ink
 }
 
+/**
+ * 内容还没换过时返回 null，直接放内容就行；第一次换的时候才给出从旧到新的切换状态。
+ * 列表每行好几个图标、按钮从来不换内容，各搭一套切换动画会让滚动变卡。
+ */
+@Composable
+internal fun <T> rememberSwap(target: T): MutableTransitionState<T>? {
+    val holder = remember { SwapHolder(target) }
+    if (holder.state == null && target != holder.first) holder.state = MutableTransitionState(holder.first)
+    return holder.state?.also { it.targetState = target }
+}
+
+private class SwapHolder<T>(val first: T) {
+    var state: MutableTransitionState<T>? = null
+}
+
+/** 从没显示过就什么都不放；第一次显示照样有进场动画，之后和 AnimatedVisibility 一样 */
+@Composable
+internal fun RevealOnce(
+    visible: Boolean,
+    enter: androidx.compose.animation.EnterTransition,
+    exit: androidx.compose.animation.ExitTransition,
+    content: @Composable () -> Unit,
+) {
+    val holder = remember { SwapHolder(visible) }
+    if (holder.state == null && (visible || holder.first)) holder.state = MutableTransitionState(holder.first)
+    val state = holder.state ?: return
+    state.targetState = visible
+    androidx.compose.animation.AnimatedVisibility(visibleState = state, enter = enter, exit = exit) { content() }
+}
+
 @Composable
 internal fun PopIn(visible: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     androidx.compose.animation.AnimatedVisibility(
@@ -320,6 +350,11 @@ internal fun rememberEntrance(rise: Dp = 12.dp): Entrance {
 
 @Composable
 internal fun AnimatedTick(checked: Boolean, accent: Color, size: Dp = 24.dp, appear: Boolean = false, tint: Color = Color.White) {
+    // 列表里的多选标记用各自库里的勾选框；登录成功那个带出场动画的大对勾保留
+    if (!appear && vendorSettings()) {
+        if (miuixStyle()) MiuixCheckMark(checked, Modifier.size(size)) else CouiCheckMark(checked, Modifier.size(size))
+        return
+    }
     val outline = MaterialTheme.colorScheme.outline
     val mark = remember { Animatable(if (checked && !appear) 1f else 0f) }
     LaunchedEffect(checked) {

@@ -10,6 +10,8 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.olbyine.music.data.SpotifyRepository
 import com.olbyine.music.ui.OlbyineApp
+import com.olbyine.music.ui.boostFrames
+import com.olbyine.music.ui.prepareShaders
 import com.olbyine.music.ui.OlbyineTheme
 
 class MainActivity : ComponentActivity() {
@@ -23,7 +25,12 @@ class MainActivity : ComponentActivity() {
             return
         }
         enableEdgeToEdge()
+        boostFrames()
+        prepareShaders((application as OlbyineApplication).settings.settings.value)
+        // 系统把后台的界面收走后又恢复，或是点播放通知、小组件进来，都算「回来看看」
+        val returning = savedInstanceState != null || intent?.action == ACTION_OPEN_PLAYER
         if (savedInstanceState == null) handleRedirect(intent)
+        viewModel.onLaunched(returning)
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val lyrics by viewModel.parsedLyrics.collectAsStateWithLifecycle()
@@ -35,6 +42,7 @@ class MainActivity : ComponentActivity() {
                 animeTheme = state.settings.animeTheme,
                 themeAccent = if (state.settings.themeDesignId.isNotBlank()) state.settings.themeAccent else 0L,
                 expressive = state.settings.expressiveBeta,
+                legacy = state.settings.legacyGlassRenderer,
             ) {
                 OlbyineApp(state = state, lyrics = lyrics, viewModel = viewModel)
             }
@@ -45,11 +53,11 @@ class MainActivity : ComponentActivity() {
         if (com.olbyine.music.playback.usb.UsbAudioDriver.isReady) {
             when (keyCode) {
                 android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
-                    com.olbyine.music.playback.usb.UsbAudioDriver.adjustVolume(4)
+                    com.olbyine.music.playback.usb.UsbAudioDriver.nudgeVolume(1)
                     return true
                 }
                 android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                    com.olbyine.music.playback.usb.UsbAudioDriver.adjustVolume(-4)
+                    com.olbyine.music.playback.usb.UsbAudioDriver.nudgeVolume(-1)
                     return true
                 }
             }

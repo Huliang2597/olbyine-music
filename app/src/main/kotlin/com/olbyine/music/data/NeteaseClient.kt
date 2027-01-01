@@ -221,6 +221,8 @@ data class NeteaseSong(
     val artistIds: List<Long> = emptyList(),
     val mvId: Long = 0,
     val disc: String = "",
+    /** 网易云给歌曲打的一组标记，判断语种时用；0 是不知道 */
+    val mark: Long = 0,
 ) {
     val artist: String get() = artists.joinToString(" / ").ifBlank { "未知艺术家" }
 
@@ -251,6 +253,12 @@ data class NeteaseSong(
     )
 
     companion object {
+        /** 能不能放以 [details] 为准，没查到的保持原样 */
+        internal fun withPlayability(rows: List<NeteaseRecentSong>, details: List<NeteaseSong>): List<NeteaseRecentSong> {
+            val unavailable = details.associate { it.id to it.unavailable }
+            return rows.map { row -> row.copy(song = row.song.copy(unavailable = unavailable[row.song.id] ?: row.song.unavailable)) }
+        }
+
         fun trackId(songId: Long) = "ncm:$songId"
     }
 }
@@ -529,6 +537,7 @@ class NeteaseClient(context: Context) {
     suspend fun cachedSongs(playlistId: Long): List<NeteaseSong>? = withContext(Dispatchers.IO) {
         val file = java.io.File(listCache, "$playlistId.json")
         if (!file.isFile) return@withContext null
+        CacheLimit.used(file)
         runCatching {
             JSONArray(file.readText()).objects().map { row ->
                 NeteaseSong(
@@ -542,6 +551,7 @@ class NeteaseClient(context: Context) {
                     albumId = row.optLong("ai"),
                     artistIds = row.optJSONArray("ar").let { a -> (0 until (a?.length() ?: 0)).map { a!!.optLong(it) } },
                     mvId = row.optLong("mv"),
+                    mark = row.optLong("mk"),
                 )
             }
         }.getOrNull()
@@ -553,13 +563,15 @@ class NeteaseClient(context: Context) {
             rows.put(
                 JSONObject().put("i", s.id).put("t", s.title).put("a", JSONArray(s.artists)).put("al", s.album)
                     .put("d", s.durationMs).put("c", s.coverUrl.orEmpty()).put("u", s.unavailable)
-                    .put("ai", s.albumId).put("ar", JSONArray(s.artistIds)).put("mv", s.mvId),
+                    .put("ai", s.albumId).put("ar", JSONArray(s.artistIds)).put("mv", s.mvId).put("mk", s.mark),
             )
         }
         val file = java.io.File(listCache, "$playlistId.json")
         val temp = java.io.File(listCache, "$playlistId.json.tmp")
+        listCache.mkdirs()
         temp.writeText(rows.toString())
         temp.renameTo(file)
+        CacheLimit.wrote(file.length())
     }
 
     suspend fun songDetails(ids: List<Long>): List<NeteaseSong> = withContext(Dispatchers.IO) {
@@ -778,11 +790,19 @@ class NeteaseClient(context: Context) {
         if (cookie == null) error("请先登录网易云音乐")
         val result = api("/api/play-record/song/list", JSONObject().put("limit", limit.toString()))
         if (result.optInt("code", 200) != 200) error(result.optString("message").ifBlank { "最近播放加载失败" })
-        result.optJSONObject("data")?.optJSONArray("list").objects().mapNotNull { row ->
+        val rows = result.optJSONObject("data")?.optJSONArray("list").objects().mapNotNull { row ->
             val data = row.optJSONObject("data") ?: return@mapNotNull null
             val song = song(data, data.optJSONObject("privilege")) ?: return@mapNotNull null
             NeteaseRecentSong(song, row.optLong("playTime"))
         }
+        // 播放记录里没有播放权限，会员歌和下架的歌看起来都能放；补查一次，和搜索结果用同样的判断
+        val details = try {
+            rows.map { it.song.id }.distinct().chunked(500).flatMap { songDetails(it) }
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            emptyList()
+        }
+        NeteaseSong.withPlayability(rows, details)
     }
 
     /** 好友动态（关注的人发的动态），lastTime 传上一页返回的游标，首页传 -1。 */
@@ -2139,6 +2159,13 @@ class NeteaseClient(context: Context) {
         return found.take(6)
     }
 
+    /** 百科里标的语种，可能不止一个，没标时返回空列表。没连上时抛出，别当成没标记下来。 */
+    suspend fun songLanguages(songId: Long): List<String> = withContext(Dispatchers.IO) {
+        val reply = api("/api/song/play/about/block/page", JSONObject().put("songId", songId.toString()))
+        check(reply.optInt("code") == 200) { "网易云请求失败（${reply.optInt("code")}）" }
+        NeteaseWikiParser.languages(reply.opt("data"))
+    }
+
     private fun collectBlocks(node: Any?, depth: Int, found: (JSONObject) -> Unit) {
         if (depth > 8) return
         when (node) {
@@ -2286,34 +2313,104 @@ class NeteaseClient(context: Context) {
 
     private fun JSONArray?.strings(): List<String> = this?.let { array -> (0 until array.length()).mapNotNull { array.optString(it).takeIf { s -> s.isNotBlank() && s != "null" } } }.orEmpty()
 
+    /**
+     * 歌曲的播放地址。网易云偶尔会拒一次请求，或者分到一个连不上的下载节点，只问一次的话这首歌就放不出来（#50），
+     * 所以依次换接口、换音质再试；明确需要会员的才直接放弃。
+     */
     fun playUrl(id: Long, level: String): String {
-        val result = eapiBlocking(
-            "/api/song/enhance/player/url/v1",
-            JSONObject().put("ids", "[$id]").put("level", level).put("encodeType", "flac"),
-        )
-        val row = result.optJSONArray("data")?.optJSONObject(0) ?: error("网易云没有返回播放地址")
-        val url = row.optString("url").takeIf { it.isNotBlank() && it != "null" }
-        if (url == null) {
-            error(
-                when {
-                    row.optInt("fee") == 1 || row.optInt("fee") == 4 -> "这首歌需要网易云会员或单独购买"
-                    cookie == null -> "需要登录网易云才能播放"
-                    else -> "网易云暂时无法播放这首歌（版权限制）"
-                },
-            )
+        val asked = "$id|$level"
+        refusals[asked]?.let { (at, reason) -> if (android.os.SystemClock.elapsedRealtime() - at < REFUSAL_MS) throw IllegalStateException(reason) }
+        var refusal: RuntimeException? = null
+        var offline: java.io.IOException? = null
+        var spare: String? = null
+        for ((index, route) in playRoutes(level).withIndex()) {
+            val row = try {
+                playRow(id, route)
+            } catch (error: java.io.IOException) {
+                if (offline != null) throw error
+                offline = error
+                continue
+            } catch (error: Exception) {
+                refusal = refusal ?: IllegalStateException("网易云没有返回播放地址", error)
+                continue
+            }
+            val url = row?.optString("url")?.takeIf { it.isNotBlank() && it != "null" }
+            val trial = row?.optJSONObject("freeTrialInfo") != null
+            if (row == null || url == null || trial) {
+                refusal = refusal ?: IllegalStateException(
+                    when {
+                        trial -> "这首歌只能试听（需要会员）"
+                        row == null -> "网易云没有返回播放地址"
+                        row.optInt("fee") == 1 || row.optInt("fee") == 4 -> "这首歌需要网易云会员或单独购买"
+                        cookie == null -> "需要登录网易云才能播放"
+                        else -> "网易云暂时无法播放这首歌（版权限制）"
+                    },
+                )
+                // 会员歌换一个接口再确认一次就够了，不用把所有音质都问一遍
+                if (row != null && (trial || row.optInt("fee") == 1 || row.optInt("fee") == 4) && index >= 1) break
+                continue
+            }
+            val usable = reachable(url)
+            if (usable == null) { spare = spare ?: url; continue }
+            serve(id, level, row)
+            return usable
         }
-        if (row.optJSONObject("freeTrialInfo") != null) error("这首歌只能试听（需要会员）")
-        com.olbyine.music.playback.NowPlayingFormat.served(
-            id,
-            com.olbyine.music.playback.StreamQuality(
-                level = row.optString("level").ifBlank { level },
-                bitrate = row.optInt("br"),
-                type = row.optString("type").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
-                sizeBytes = row.optLong("size"),
-            ),
-        )
-        return url.https() ?: url
+        // 每个节点刚才都失败过：还是给最早那个，让播放器按自己的间隔再试
+        spare?.let { return it }
+        offline?.let { throw it }
+        val reason = refusal?.message ?: "网易云没有返回播放地址"
+        refusals[asked] = android.os.SystemClock.elapsedRealtime() to reason
+        throw IllegalStateException(reason, refusal)
     }
+
+    /** 刚问过、所有接口都说放不了的歌，和当时的原因 */
+    private val refusals = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String>>()
+
+    private class PlayRoute(val level: String, val host: String?, val legacy: Boolean = false)
+
+    private fun playRoutes(level: String): List<PlayRoute> {
+        val lower = when (level) {
+            "standard" -> emptyList()
+            "higher", "exhigh" -> listOf("standard")
+            else -> listOf("exhigh", "standard")
+        }
+        return listOf(PlayRoute(level, "https://interface3.music.163.com"), PlayRoute(level, "https://interface.music.163.com"), PlayRoute(level, null)) +
+            lower.map { PlayRoute(it, "https://interface3.music.163.com") } + PlayRoute(lower.firstOrNull() ?: level, null, legacy = true)
+    }
+
+    private fun playRow(id: Long, route: PlayRoute): JSONObject? {
+        val params = JSONObject().put("ids", "[$id]")
+        if (route.legacy) params.put("br", legacyBitrate(route.level)) else params.put("level", route.level).put("encodeType", "flac")
+        val path = if (route.legacy) "/api/song/enhance/player/url" else "/api/song/enhance/player/url/v1"
+        return firstDataRow(if (route.host != null) eapiBlocking(path, params, route.host) else weapiBlocking(path, params))
+    }
+
+    private fun serve(id: Long, level: String, row: JSONObject) = com.olbyine.music.playback.NowPlayingFormat.served(
+        id,
+        com.olbyine.music.playback.StreamQuality(
+            level = row.optString("level").takeIf { it.isNotBlank() && it != "null" } ?: level,
+            bitrate = row.optInt("br"),
+            type = row.optString("type").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+            sizeBytes = row.optLong("size"),
+        ),
+    )
+
+    /** 刚连不上的下载节点（协议 + 主机名）和时间 */
+    private val badNodes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** 播放器连不上这个地址时调用，接下来几分钟里先用别的节点 */
+    fun streamFailed(url: String) {
+        nodeOf(url)?.takeIf { "126.net" in it || "163.com" in it }?.let { badNodes[it] = android.os.SystemClock.elapsedRealtime() }
+    }
+
+    private fun nodeOf(url: String): String? = Regex("^https?://[^/:]+", RegexOption.IGNORE_CASE).find(url)?.value?.lowercase()
+
+    /** 先用加密地址，那个节点刚失败过就用明文的，两个都不行返回 null */
+    private fun reachable(url: String): String? = listOfNotNull(url.https(), url.replace(Regex("^https://", RegexOption.IGNORE_CASE), "http://"))
+        .distinct().firstOrNull { candidate ->
+            val node = nodeOf(candidate) ?: return@firstOrNull true
+            badNodes[node]?.let { android.os.SystemClock.elapsedRealtime() - it < BAD_NODE_MS } != true
+        }
 
     suspend fun downloadInfo(id: Long, level: String): NeteaseDownloadInfo = withContext(Dispatchers.IO) {
         val params = JSONObject()
@@ -2429,6 +2526,7 @@ class NeteaseClient(context: Context) {
             artistIds = artistRows.map { it.optLong("id") }.filter { it > 0 },
             mvId = row.optLong("mv").takeIf { it > 0 } ?: row.optLong("mvid").takeIf { it > 0 } ?: 0,
             disc = NeteaseAlbumLayout.disc(row),
+            mark = row.optLong("mark"),
         )
     }
 
@@ -2763,6 +2861,8 @@ class NeteaseClient(context: Context) {
     private fun String.https(): String? = takeIf { it.isNotBlank() && it != "null" }?.replace(Regex("^http://", RegexOption.IGNORE_CASE), "https://")
 
     companion object {
+        private const val BAD_NODE_MS = 5 * 60_000L
+        private const val REFUSAL_MS = 15_000L
         private const val FIRST_BATCH = 60
         private const val REST_CHUNK = 200
         private const val KEY_MUSIC_U = "music_u"

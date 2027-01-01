@@ -12,6 +12,9 @@ import java.util.concurrent.TimeUnit
  * 白名单存在 SystemUI 的 SharedPreferences：oplus_media_controller_config_sp.xml 里的 rus_content_key（包名集合），
  * 由 OPPO 云控下发。有 Root 时把本应用包名加进去，再重启 SystemUI 和媒体控制服务让它重新读取。
  * 云控更新可能把名单覆盖掉，所以应用启动时检查一次，丢了就补回去。
+ *
+ * ColorOS 16、17 的锁屏岛和锁屏歌词页另看云控配置 app_systemui_oplus_media_controller_config 里每个包名的 lyricEntrance，
+ * 见 [openLyrics]。
  */
 internal object ColorOsMediaWhitelist {
     private const val SP_NAME = "oplus_media_controller_config_sp.xml"
@@ -198,6 +201,67 @@ internal object ColorOsMediaWhitelist {
 
     private const val MODULE_DIR = "/data/adb/modules/olbyine_fluid_cloud"
 
+    /**
+     * 改云控配置：在系统自带（或云端已下发）的名单上加 [pkg] 一条，版本号写得比云端大，再通知系统界面重新读。
+     * 不带参数是加上，已经有了就什么都不做；参数 remove 是去掉。不用重启系统界面。
+     * 接口和字段参考 fahmid1603/coloros-lyrics-unlock（GPL-3.0），脚本是重新写的。
+     */
+    private fun lyricsScript(pkg: String): String = """#!/system/bin/sh
+# 在 ColorOS 的媒体控制名单里给 $pkg 打开歌词入口（锁屏岛、锁屏歌词页、息屏歌词）
+PKG=$pkg
+U=content://com.oplus.romupdate.provider.db/update_list
+F=app_systemui_oplus_media_controller_config
+W=/data/local/tmp/.olbyine_lyrics
+clean() { rm -f ${'$'}W.now ${'$'}W.stock ${'$'}W.base ${'$'}W.xml; }
+pm path com.oplus.romupdate >/dev/null 2>&1 || { echo OLBYINE_LYRICS_NO_PROVIDER; exit 3; }
+content query --uri ${'$'}U --projection xml --where "filterName='${'$'}F'" 2>/dev/null | sed '1s/^Row: 0 xml=//' > ${'$'}W.now
+if [ "${'$'}1" != "remove" ] && grep -q "name=\"${'$'}PKG\"[^>]*lyricEntrance=\"52\"" ${'$'}W.now; then clean; echo OLBYINE_LYRICS_OK; exit 0; fi
+whole() { grep -q '</whitelist>' "${'$'}1" && grep -q '</policy>' "${'$'}1"; }
+ver() { grep -o '<version>[0-9]*</version>' "${'$'}1" | head -1 | grep -o '[0-9]*' | head -1; }
+APK=${'$'}(pm path com.android.systemui | head -1 | sed 's/^package://')
+unzip -p "${'$'}APK" "assets/${'$'}F.xml" > ${'$'}W.stock 2>/dev/null
+# 云端下发的和系统自带的，哪份新用哪份
+if whole ${'$'}W.now && { ! whole ${'$'}W.stock || [ "${'$'}(ver ${'$'}W.now)" -ge "${'$'}(ver ${'$'}W.stock)" ]; }; then cp ${'$'}W.now ${'$'}W.base
+elif whole ${'$'}W.stock; then cp ${'$'}W.stock ${'$'}W.base
+else clean; echo OLBYINE_LYRICS_NO_CONFIG; exit 4; fi
+OLD=${'$'}(ver ${'$'}W.base)
+V=${'$'}(( 1800000000 + (${'$'}(date -u +%s) - 1767225600) / 60 ))
+[ -n "${'$'}OLD" ] && [ "${'$'}OLD" -ge "${'$'}V" ] && V=${'$'}((OLD + 1))
+ROW=""; RULE=""
+if [ "${'$'}1" != "remove" ]; then
+  ROW="<packageName name=\"${'$'}PKG\"/>"
+  RULE="<packageName name=\"${'$'}PKG\" actionPriority=\"0\" actionPriorityQs=\"2\" lyricEntrance=\"52\"/>"
+fi
+# content 命令不接受值里有冒号，写成转义
+sed -e "s#<packageName name=\"${'$'}PKG\"[^>]*/>##g" -e "s#</whitelist>#${'$'}ROW</whitelist>#" -e "s#</policy>#${'$'}RULE</policy>#" \
+  -e "s#<version>[0-9]*</version>#<version>${'$'}V</version>#" ${'$'}W.base | sed 's/:/\&#58;/g' > ${'$'}W.xml
+grep -q '</policy>' ${'$'}W.xml || { clean; echo OLBYINE_LYRICS_BAD; exit 5; }
+content delete --uri ${'$'}U --where "filterName='${'$'}F'" >/dev/null 2>&1
+content insert --uri ${'$'}U --bind filterName:s:${'$'}F --bind version:s:${'$'}V --bind isOpen:i:1 --bind xml:s:"${'$'}(cat ${'$'}W.xml)"
+if content query --uri ${'$'}U --projection version --where "filterName='${'$'}F'" | grep -q "version=${'$'}V"; then
+  am broadcast -a oplus.intent.action.ROM_UPDATE_CONFIG_SUCCESS --esal ROM_UPDATE_CONFIG_LIST ${'$'}F >/dev/null 2>&1
+  clean; echo OLBYINE_LYRICS_OK; exit 0
+fi
+clean; echo OLBYINE_LYRICS_REJECTED; exit 6
+"""
+
+    /** 打开锁屏岛、锁屏歌词页的歌词入口。说明文字为空表示这个系统没有这项 */
+    suspend fun openLyrics(context: Context): LyricEntrance = withContext(Dispatchers.IO) {
+        if (!LyricOutputs.lockScreenLyricsSupported()) return@withContext LyricEntrance(false, "")
+        val b64 = Base64.encodeToString(lyricsScript(context.packageName).toByteArray(), Base64.NO_WRAP)
+        val file = "/data/local/tmp/.olbyine_lyrics.sh"
+        val out = su("echo '$b64' | base64 -d > $file; sh $file; rm -f $file", timeoutSec = 40)?.out.orEmpty()
+        when {
+            out.contains("OLBYINE_LYRICS_OK") -> LyricEntrance(true, "锁屏岛歌词：已打开。切到下一首后锁屏，点媒体卡片上的歌词按钮")
+            out.contains("NO_PROVIDER") -> LyricEntrance(false, "锁屏岛歌词：系统里没有云控组件（com.oplus.romupdate），改用下面的 LSPosed 模块")
+            out.contains("NO_CONFIG") || out.contains("LYRICS_BAD") -> LyricEntrance(false, "锁屏岛歌词：这个版本的系统界面里没找到歌词名单，改用 LSPosed 模块")
+            out.contains("REJECTED") -> LyricEntrance(false, "锁屏岛歌词：系统没接受新的名单，改用 LSPosed 模块")
+            else -> LyricEntrance(false, "锁屏岛歌词：没有成功 ${out.trim().take(80)}")
+        }
+    }
+
+    class LyricEntrance(val opened: Boolean, val note: String)
+
     private fun moduleFiles(pkg: String): Map<String, String> {
         val patch = """#!/system/bin/sh
 # 把 $pkg 加进 ColorOS 媒体流体云白名单（息屏卡片、锁屏媒体卡、状态栏胶囊）
@@ -225,29 +289,43 @@ MODDIR=${'$'}{0%/*}
 PIDF=/data/local/tmp/.olbyine_fluid.pid
 if [ -f ${'$'}PIDF ] && [ -d /proc/${'$'}(cat ${'$'}PIDF) ]; then exit 0; fi
 echo ${'$'}${'$'} > ${'$'}PIDF
+N=0
 if [ "${'$'}1" != "now" ]; then
   while [ "${'$'}(getprop sys.boot_completed)" != "1" ]; do sleep 2; done
   sleep 8
 fi
 while true; do
-  [ -d /data/user_de/0 ] && [ ! -d /data/user_de/0/$pkg ] && { rm -f ${'$'}PIDF; touch "${'$'}MODDIR/remove"; exit 0; }
+  [ -d /data/user_de/0 ] && [ ! -d /data/user_de/0/$pkg ] && { sh "${'$'}MODDIR/lyrics.sh" remove; rm -f ${'$'}PIDF; touch "${'$'}MODDIR/remove"; exit 0; }
   sh "${'$'}MODDIR/patch.sh"
+  # 云控配置很少变，半小时看一次
+  [ ${'$'}((N % 180)) = 0 ] && sh "${'$'}MODDIR/lyrics.sh" >/dev/null 2>&1
+  N=${'$'}((N + 1))
   sleep 10
 done
 """
         val prop = """id=olbyine_fluid_cloud
 name=Olbyine 媒体流体云白名单
-version=1
-versionCode=1
+version=2
+versionCode=2
 author=Olbyine
-description=开机时把 $pkg 加进 ColorOS 媒体白名单，让系统息屏、锁屏媒体卡、状态栏流体云显示 Olbyine；被云控覆盖会自动补回。卸载 Olbyine 后自动移除。
+description=开机时把 $pkg 加进 ColorOS 媒体白名单，让系统息屏、锁屏媒体卡、状态栏流体云、锁屏岛歌词显示 Olbyine；被云控覆盖会自动补回。卸载 Olbyine 后自动移除。
 """
         val uninstall = """#!/system/bin/sh
 PIDF=/data/local/tmp/.olbyine_fluid.pid
 [ -f ${'$'}PIDF ] && kill ${'$'}(cat ${'$'}PIDF) 2>/dev/null
 rm -f ${'$'}PIDF
+# 歌词名单存在系统的数据库里，要等开机完成才能改回去
+cp "${'$'}{0%/*}/lyrics.sh" /data/local/tmp/.olbyine_lyrics_remove.sh 2>/dev/null && (
+  while [ "${'$'}(getprop sys.boot_completed)" != "1" ]; do sleep 2; done
+  sleep 8
+  sh /data/local/tmp/.olbyine_lyrics_remove.sh remove
+  rm -f /data/local/tmp/.olbyine_lyrics_remove.sh
+) &
 """
-        return mapOf("module.prop" to prop, "patch.sh" to patch, "post-fs-data.sh" to postFs, "service.sh" to service, "uninstall.sh" to uninstall)
+        return mapOf(
+            "module.prop" to prop, "patch.sh" to patch, "lyrics.sh" to lyricsScript(pkg),
+            "post-fs-data.sh" to postFs, "service.sh" to service, "uninstall.sh" to uninstall,
+        )
     }
 
     /** 装一个 Root 模块（Magisk / KernelSU / APatch 都认 /data/adb/modules）：开机在 SystemUI 启动前写名单，之后每 10 秒检查一次。现在也立刻拉起守护。 */
@@ -287,6 +365,7 @@ rm -f ${'$'}PIDF
             echo "系统:$(getprop ro.build.version.oplusrom) Android $(getprop ro.build.version.release)"
             echo "SystemUI 进程:$(pidof com.android.systemui) 模块:$( [ -d $MODULE_DIR ] && echo 已装 || echo 未装) 守护:$( [ -f /data/local/tmp/.olbyine_fluid.pid ] && [ -d /proc/$(cat /data/local/tmp/.olbyine_fluid.pid) ] && echo 运行中 || echo 未运行)"
             echo "媒体会话:$(dumpsys media_session 2>/dev/null | grep -c 'package=$pkg')"
+            echo "歌词入口:$(content query --uri content://com.oplus.romupdate.provider.db/update_list --projection xml --where "filterName='app_systemui_oplus_media_controller_config'" 2>/dev/null | grep -c 'name="$pkg"[^>]*lyricEntrance')"
         """.trimIndent()
         su(script, timeoutSec = 15)?.out?.trim()?.ifBlank { null } ?: "诊断：Root 命令没有返回"
     }

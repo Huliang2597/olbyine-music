@@ -1,5 +1,10 @@
 package com.olbyine.music.ui
 
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.cancelAndJoin
+import java.util.concurrent.atomic.AtomicInteger
+import com.olbyine.music.data.SongLanguage
 import android.content.Context
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
@@ -14,7 +19,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -51,6 +55,8 @@ internal data class FilterSong(
     val lyrics: String = "",
     val playCount: Int = 0,
     val lastPlayedAt: Long = 0L,
+    /** 网易云给歌曲打的标记，不知道时是 0 */
+    val mark: Long = 0L,
     /** 网易云歌曲 id；本地歌为 null，读曲风时按歌名歌手去网易云搜。 */
     val ncmId: Long? = null,
 )
@@ -70,6 +76,7 @@ internal fun NeteaseSong.filterSong(): FilterSong = FilterSong(
     key = "ncm:$id",
     title = title,
     artists = artists.filter { it.isNotBlank() },
+    mark = mark,
     ncmId = id,
 )
 
@@ -120,45 +127,56 @@ internal object PlaylistFilter {
         raw.split(" / ", "/", "、", ";", "&", "，", ",", " feat. ", " ft. ")
             .map { it.trim() }.filter { it.isNotBlank() && it != "未知艺术家" }
 
-    /** 按歌名、歌手里的文字粗略判断语种（粤语分不出来时算国语）。 */
-    fun language(song: FilterSong): String {
-        if (song.instrumental) return "纯音乐"
-        val text = song.title + " " + song.artists.joinToString(" ")
-        var han = 0
-        var kana = 0
-        var hangul = 0
-        var latin = 0
-        var cyrillic = 0
-        for (c in text) {
-            when (Character.UnicodeBlock.of(c)) {
-                Character.UnicodeBlock.HIRAGANA, Character.UnicodeBlock.KATAKANA, Character.UnicodeBlock.KATAKANA_PHONETIC_EXTENSIONS -> kana++
-                Character.UnicodeBlock.HANGUL_SYLLABLES, Character.UnicodeBlock.HANGUL_JAMO, Character.UnicodeBlock.HANGUL_COMPATIBILITY_JAMO -> hangul++
-                Character.UnicodeBlock.CYRILLIC -> cyrillic++
-                Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS, Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A -> han++
-                Character.UnicodeBlock.BASIC_LATIN, Character.UnicodeBlock.LATIN_1_SUPPLEMENT -> if (c.isLetter()) latin++
-                else -> Unit
-            }
-        }
-        return when {
-            kana > 0 -> "日语"
-            hangul > 0 -> "韩语"
-            cyrillic > 0 -> "俄语"
-            han > 0 && CANTONESE.any { it in song.lyrics } -> "粤语"
-            han > 0 -> "国语"
-            latin > 0 -> "英语"
-            else -> "其他"
-        }
+    /** 语种：网易云百科核对过的按百科，没核对过的先猜 */
+    fun language(song: FilterSong): String = SongLanguages.of(song.key)?.let(SongLanguage::pick) ?: guess(song).name
+
+    // 从歌词里判断要逐字数，同一份歌词只算一次
+    private val fromLyrics = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, SongLanguage.Guess>>()
+
+    fun guess(song: FilterSong): SongLanguage.Guess {
+        if (song.lyrics.isBlank()) return SongLanguage.guess(song.title, song.artists, "", song.mark, song.instrumental)
+        val stamp = 31 * song.lyrics.hashCode() + song.title.hashCode() + if (song.instrumental) 1 else 0
+        fromLyrics[song.key]?.takeIf { it.first == stamp }?.let { return it.second }
+        return SongLanguage.guess(song.title, song.artists, song.lyrics, song.mark, song.instrumental).also { fromLyrics[song.key] = stamp to it }
     }
 
-    // 粤语歌词里常见、普通话里很少用的字
-    private val CANTONESE = listOf("佢", "嘅", "咗", "唔", "冇", "喺", "嚟", "啲", "乜", "咁", "睇", "攰")
+    /** 还说不准语种、要到百科核对的歌；给了语种就只挑可能是它的，看着最像的排前面 */
+    fun unchecked(songs: List<FilterSong>, language: String? = null): List<FilterSong> {
+        val open = SongLanguages.missing(songs).map { it to guess(it) }
+            .filter { (_, guess) -> guess.sure != SongLanguage.Sure.CERTAIN && (language == null || guess.couldBe(language)) }
+        return open.sortedBy { (_, guess) -> guess.name != language }.map { it.first }
+    }
 }
 
+/** 曲风或语种读到新的就会变；带着筛选条件重新打开页面时，把存下来的先读进来 */
+@Composable
+internal fun rememberFilterRevision(filter: String?): Int {
+    val context = LocalContext.current
+    remember(context, filter != null) {
+        if (filter != null) {
+            SongGenres.init(context)
+            SongLanguages.init(context)
+        }
+    }
+    return SongGenres.revision + SongLanguages.revision
+}
+
+/** 曲风，比如「流行」「摇滚」 */
+internal object SongGenres : SongWikiStore("song_genres.json", 25, { client, id -> client.songGenres(id) })
+
+/** 百科里标的语种 */
+internal object SongLanguages : SongWikiStore("song_languages.json", 10, { client, id -> client.songLanguages(id) })
+
 /**
- * 曲风：从网易云音乐百科读取，存在本地文件里，读过的歌下次直接用。
+ * 从网易云音乐百科逐首读取的信息，存在本地文件里，读过的歌下次直接用。
  * 本地歌先按「歌名 + 歌手」在网易云搜到对应歌曲再读。
  */
-internal object SongGenres {
+internal abstract class SongWikiStore(
+    private val fileName: String,
+    /** 每读几首让界面更新一次 */
+    private val batch: Int,
+    private val read: suspend (com.olbyine.music.data.NeteaseClient, Long) -> List<String>,
+) {
     private var cache: MutableMap<String, List<String>>? = null
     private var file: File? = null
     private var job: Job? = null
@@ -174,7 +192,7 @@ internal object SongGenres {
     @Synchronized
     fun init(context: Context) {
         if (cache != null) return
-        val target = File(context.applicationContext.filesDir, "song_genres.json")
+        val target = File(context.applicationContext.filesDir, fileName)
         file = target
         val loaded = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
         runCatching {
@@ -205,14 +223,19 @@ internal object SongGenres {
         job?.cancel()
     }
 
-    fun fetch(context: Context, songs: List<FilterSong>) {
+    /** [restart]：正在读的停下来，改读这一批 */
+    fun fetch(context: Context, songs: List<FilterSong>, restart: Boolean = false) {
         init(context)
-        if (running()) return
+        if (running() && !restart) return
         val app = context.applicationContext as? com.olbyine.music.OlbyineApplication ?: return
         val todo = missing(songs)
         if (todo.isEmpty()) return
+        val previous = job
         job = app.appScope.launch {
-            var done = 0
+            previous?.cancelAndJoin()
+            val done = AtomicInteger()
+            // 一直失败多半是断网了，别把剩下的都试一遍
+            val failures = AtomicInteger()
             progress = 0 to todo.size
             try {
                 val gate = Semaphore(3)
@@ -220,12 +243,17 @@ internal object SongGenres {
                     todo.forEach { song ->
                         launch {
                             gate.withPermit {
-                                val genres = runCatching { resolve(app.netease, song) }.getOrNull()
-                                // 读失败（网络问题）的不记，下次还会再读；确实没有曲风的记成空
-                                if (genres != null) cache?.set(song.key, genres)
-                                done++
-                                progress = done to todo.size
-                                if (done % 25 == 0) {
+                                if (failures.get() >= MAX_FAILURES) return@withPermit
+                                val found = runCatching { resolve(app.netease, song) }.getOrNull()
+                                coroutineContext.ensureActive()
+                                // 读失败（网络问题）的不记，下次还会再读；百科里确实没有的记成空
+                                if (found != null) {
+                                    failures.set(0)
+                                    cache?.set(song.key, found)
+                                } else failures.incrementAndGet()
+                                val count = done.incrementAndGet()
+                                progress = count to todo.size
+                                if (count % batch == 0) {
                                     save()
                                     revision++
                                 }
@@ -251,7 +279,7 @@ internal object SongGenres {
                 ?: found.firstOrNull { norm(it.title) == norm(song.title) }?.id
                 ?: return emptyList()
         }
-        return client.songGenres(id)
+        return read(client, id)
     }
 
     private suspend fun save() {
@@ -267,6 +295,10 @@ internal object SongGenres {
             }
         }
     }
+
+    private companion object {
+        const val MAX_FAILURES = 8
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -278,15 +310,24 @@ internal fun PlaylistFilterSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    remember(context) { SongGenres.init(context) }
+    remember(context) {
+        SongGenres.init(context)
+        SongLanguages.init(context)
+    }
     val artists = remember(songs) {
         songs.flatMap { it.artists }.groupingBy { it }.eachCount()
             .entries.sortedByDescending { it.value }.map { it.key }
     }
-    val languages = remember(songs) {
+    val languageRevision = SongLanguages.revision
+    val languages = remember(songs, languageRevision) {
         val present = songs.map(PlaylistFilter::language).groupingBy { it }.eachCount()
-        PlaylistFilter.Languages.filter { (present[it] ?: 0) > 0 }
+        // 百科里还有法语、西班牙语这些，有就跟在常见的后面
+        val rare = (present.keys - PlaylistFilter.Languages.toSet()).sortedByDescending { present[it] }
+        val (last, common) = PlaylistFilter.Languages.partition { it == SongLanguage.INSTRUMENTAL || it == SongLanguage.OTHER }
+        (common + rare + last).filter { (present[it] ?: 0) > 0 }
     }
+    val unchecked = remember(songs, languageRevision) { PlaylistFilter.unchecked(songs).size }
+    val checking = SongLanguages.progress
     val revision = SongGenres.revision
     val genres = remember(songs, revision) {
         songs.flatMap { SongGenres.of(it.key).orEmpty() }.groupingBy { it }.eachCount()
@@ -300,10 +341,10 @@ internal fun PlaylistFilterSheet(
     val pick: (String) -> Unit = { value -> onPick(if (value == current) null else value) }
     GlassBottomSheet(onDismissRequest = onDismiss, protectContentScroll = true) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).navigationBarsPadding(),
+            Modifier.fillMaxWidth().pageVerticalScroll(rememberScrollState()).padding(horizontal = 20.dp).navigationBarsPadding(),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("筛选歌曲", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("筛选歌曲", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.Bold))
                 if (current != null) GlassTextButton(onClick = { onPick(null) }) { Text("清除筛选") }
             }
             if (artists.isNotEmpty()) {
@@ -314,8 +355,31 @@ internal fun PlaylistFilterSheet(
                 }
             }
             if (languages.isNotEmpty()) {
-                FilterSection("语种") {
-                    languages.forEach { lang -> PickerChip(lang, current == "lang:$lang") { pick("lang:$lang") } }
+                FilterSection(
+                    "语种",
+                    note = when {
+                        checking != null -> "正在核对语种 ${checking.first} / ${checking.second}，列表会跟着更新"
+                        unchecked > 0 -> "有 $unchecked 首的语种还没核对，选中后会按网易云百科的标注核对"
+                        else -> null
+                    },
+                ) {
+                    languages.forEach { lang ->
+                        PickerChip(lang, current == "lang:$lang") {
+                            if (current != "lang:$lang") {
+                                val todo = PlaylistFilter.unchecked(songs, lang)
+                                if (todo.isNotEmpty()) {
+                                    SongLanguages.fetch(context, todo, restart = true)
+                                    notice(context, "正在核对 ${todo.size} 首歌的语种，列表会跟着更新")
+                                }
+                            }
+                            pick("lang:$lang")
+                        }
+                    }
+                    if (checking != null) {
+                        PickerChip("停止核对", false) { SongLanguages.stop() }
+                    } else if (unchecked > 0) {
+                        PickerChip("核对语种（$unchecked 首）", false) { SongLanguages.fetch(context, PlaylistFilter.unchecked(songs)) }
+                    }
                 }
             }
             if (songs.isNotEmpty()) {

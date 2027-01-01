@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -80,7 +81,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -140,6 +140,8 @@ internal fun LyricsPage(
     onMvStyle: ((MvStyle?) -> Unit)? = null,
     alignPosition: Float = .5f,
     artworkColors: List<Int> = emptyList(),
+    /** 平板横屏全屏封面：左边已有封面、歌名和收藏，顶栏只留歌词自己的按钮 */
+    plainTopBar: Boolean = false,
 ) {
     var mvMenu by remember { mutableStateOf(false) }
     var lyricPicker by remember(track.id) { mutableStateOf(false) }
@@ -216,6 +218,10 @@ internal fun LyricsPage(
         // 手机横屏：左侧固定一栏放封面、标题、进度和播控，右侧整列都给歌词，顶栏只留图标
         val landscape = !split && maxWidth > maxHeight && maxHeight < 500.dp
         val mvOn = mvStyle != null && hasLyrics && document.isSynchronized && document.lines.isNotEmpty()
+        DisposableEffect(visible, mvOn, mvStyle) {
+            FrameScene.lyrics = if (!visible) "" else if (mvOn) "/歌词MV-${mvStyle?.id}" else "/歌词"
+            onDispose { FrameScene.lyrics = "" }
+        }
         // MV 歌词的横屏：不要左边那栏，画面固定成 16:9（1920×1080 的比例）居中，两边留黑，播控点一下才浮出来
         val mvWide = landscape && mvOn
         val panelWidth = if (landscape && !mvWide) minOf(maxWidth * .40f, 380.dp) else 0.dp
@@ -264,10 +270,11 @@ internal fun LyricsPage(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PillButton("导入本地", onImportLyrics, icon = Icons.Rounded.UploadFile, style = PillStyle.TONAL)
                     PillButton(
-                        if (onlineSearching) "搜索中…" else "在线匹配",
+                        "在线匹配",
                         { onSearchLyrics(LyricsSearchSource.ALL) },
                         icon = Icons.Rounded.CloudDownload,
                         enabled = !onlineSearching,
+                        busyText = "搜索中…".takeIf { onlineSearching },
                     )
                 }
             }
@@ -345,6 +352,8 @@ internal fun LyricsPage(
             ) {
                 LyricsTopBar(
                     compact = landscape,
+                    plain = plainTopBar,
+                    split = split,
                     track = track,
                     lyricKind = lyricKind,
                     onBack = onBack,
@@ -355,9 +364,10 @@ internal fun LyricsPage(
                     queueAvailable = queue.isNotEmpty(),
                     onQueue = { revealControls(); openQueue?.invoke() ?: run { queueVisible = true } },
                     lyricTools = !listening,
+                    glass = glassButtons,
                     subToggles = {
                         if (onMvStyle != null && document.isSynchronized && document.lines.isNotEmpty()) {
-                            LyricSubToggle("MV", "控制", mvStyle != null) { revealControls(); mvMenu = true }
+                            LyricSubToggle("MV", "控制", mvStyle != null, glassButtons) { revealControls(); mvMenu = true }
                         }
                     },
                 )
@@ -392,8 +402,7 @@ internal fun LyricsPage(
                 Box {
                     val subActive = (hasTranslation && showTranslation) || (hasRoman && showRoman)
                     Box(
-                        Modifier.size(34.dp).clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.onBackground.copy(alpha = if (subActive) .16f else .07f))
+                        Modifier.size(34.dp).glassPlate(MaterialTheme.colorScheme.onBackground.copy(alpha = if (subActive) .16f else .07f), shape = CircleShape)
                             .pressable(label = "翻译与罗马音") { revealControls(); subMenu = true },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -555,6 +564,9 @@ private fun LandscapeLyricsPanel(
 @Composable
 private fun LyricsTopBar(
     compact: Boolean = false,
+    plain: Boolean = false,
+    /** 平板分屏：播放页就在旁边，左上角的键改为收起整个播放页 */
+    split: Boolean = false,
     track: Track?,
     lyricKind: String?,
     onBack: () -> Unit,
@@ -565,6 +577,7 @@ private fun LyricsTopBar(
     queueAvailable: Boolean,
     onQueue: () -> Unit,
     lyricTools: Boolean,
+    glass: Boolean = false,
     subToggles: @Composable () -> Unit = {},
 ) {
     val ink = MaterialTheme.colorScheme.onBackground
@@ -572,12 +585,21 @@ private fun LyricsTopBar(
         Modifier.fillMaxSize().padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GhostIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "返回播放页", onBack, size = 46.dp, iconSize = 32.dp, tint = ink)
-        if (track != null && compact) {
+        GhostIconButton(
+            if (split) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+            if (split) "收起播放页" else "返回播放页",
+            onBack, size = 46.dp, iconSize = 32.dp, tint = ink, glass = glass,
+        )
+        if (track != null && plain) {
+            Spacer(Modifier.weight(1f))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { subToggles() }
+            Spacer(Modifier.width(4.dp))
+        } else if (track != null && compact) {
             // 横屏左栏已经显示封面和歌名，这里只留按钮
             Spacer(Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { subToggles() }
-            if (onFavorite != null) FavoriteButton(track.favorite, onFavorite, tint = ink, size = 44.dp)
+            if (onFavorite != null) FavoriteButton(track.favorite, onFavorite, tint = ink, size = 44.dp, glass = glass)
+            if (glass && LocalGlasmio.current) Spacer(Modifier.width(8.dp))
         } else if (track != null) {
             TrackArtwork(track, Modifier.size(42.dp), OlbyineTokens.Corner.thumb)
             Spacer(Modifier.width(12.dp))
@@ -599,7 +621,8 @@ private fun LyricsTopBar(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { subToggles() }
-            if (onFavorite != null) FavoriteButton(track.favorite, onFavorite, tint = ink, size = 44.dp)
+            if (onFavorite != null) FavoriteButton(track.favorite, onFavorite, tint = ink, size = 44.dp, glass = glass)
+            if (glass && LocalGlasmio.current) Spacer(Modifier.width(8.dp))
         } else {
             Spacer(Modifier.weight(1f))
         }
@@ -610,6 +633,8 @@ private fun LyricsTopBar(
             onImportLyrics = onImportLyrics,
             searching = onlineSearching,
             showLyricTools = lyricTools,
+            lyricTrackId = track?.id,
+            glass = glass,
         ) { close ->
             GlassMenuItem("播放队列", { close(); onQueue() }, icon = Icons.AutoMirrored.Rounded.QueueMusic, enabled = queueAvailable)
         }
@@ -617,7 +642,8 @@ private fun LyricsTopBar(
 }
 
 @Composable
-private fun LyricSubToggle(glyph: String, label: String, on: Boolean, onClick: () -> Unit) {
+private fun LyricSubToggle(glyph: String, label: String, on: Boolean, glass: Boolean = false, onClick: () -> Unit) {
+    val liquid = glass && LocalGlasmio.current
     val ink = MaterialTheme.colorScheme.onBackground
     val fill by androidx.compose.animation.core.animateFloatAsState(
         if (on) 1f else 0f, androidx.compose.animation.core.spring(dampingRatio = .7f, stiffness = 520f), label = "sub-toggle",
@@ -625,14 +651,14 @@ private fun LyricSubToggle(glyph: String, label: String, on: Boolean, onClick: (
     val haptics = rememberHaptics()
     Box(
         Modifier
-            .size(32.dp)
-            .clip(CircleShape)
+            .size(if (glass && LocalGlasmio.current) 44.dp else 32.dp)
+            .then(if (glass && LocalGlasmio.current) Modifier.glassPlate(Color.White.copy(alpha = .14f)) else Modifier.clip(CircleShape))
             .pressable(label = if (on) "隐藏$label" else "显示$label") {
                 haptics.tick(com.olbyine.music.data.HapticArea.LYRICS)
                 onClick()
             }
             .drawBehind {
-                drawCircle(ink.copy(alpha = .28f * (1f - fill)), radius = size.minDimension / 2f - 1.dp.toPx(), style = androidx.compose.ui.graphics.drawscope.Stroke(1.2.dp.toPx()))
+                if (!liquid) drawCircle(ink.copy(alpha = .28f * (1f - fill)), radius = size.minDimension / 2f - 1.dp.toPx(), style = androidx.compose.ui.graphics.drawscope.Stroke(1.2.dp.toPx()))
                 if (fill > 0f) drawCircle(ink.copy(alpha = .92f), radius = size.minDimension / 2f * fill.coerceIn(0f, 1.05f))
             },
         contentAlignment = Alignment.Center,
@@ -749,7 +775,7 @@ internal fun OnlineLyricsSheet(
         state.message?.let { message ->
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 10.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(softCorner(16.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -759,6 +785,7 @@ internal fun OnlineLyricsSheet(
             }
         }
         LazyColumn(
+            overscrollEffect = pageOverscroll(),
             modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -774,13 +801,12 @@ internal fun OnlineLyricsSheet(
 private fun CandidateRow(candidate: LyricsCandidate, enabled: Boolean, onClick: () -> Unit) {
     val confidence = (candidate.confidence * 100).roundToLong().coerceIn(0, 100)
     val strong = confidence >= 80
-    Row(
+    LibraryListRow(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .clickable(enabled = enabled, onClick = onClick),
+        PaddingValues(horizontal = 10.dp, vertical = 11.dp),
     ) {
         Box(
             Modifier.size(46.dp).clip(CircleShape)
@@ -797,7 +823,7 @@ private fun CandidateRow(candidate: LyricsCandidate, enabled: Boolean, onClick: 
         Column(Modifier.weight(1f)) {
             Text(
                 candidate.title.ifBlank { "未知歌曲" },
-                style = MaterialTheme.typography.titleSmall,
+                style = libraryTitleStyle(),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -806,7 +832,7 @@ private fun CandidateRow(candidate: LyricsCandidate, enabled: Boolean, onClick: 
                     .ifBlank { "未提供元数据" },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodySmall,
+                style = librarySummaryStyle(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(5.dp))
@@ -820,7 +846,7 @@ private fun CandidateRow(candidate: LyricsCandidate, enabled: Boolean, onClick: 
     }
 }
 
-private fun candidateSourceLabel(source: String): String = when (source) {
+internal fun candidateSourceLabel(source: String): String = when (source) {
     "lrclib" -> "LRCLIB"
     "netease" -> "网易云"
     "qqmusic" -> "QQ 音乐"

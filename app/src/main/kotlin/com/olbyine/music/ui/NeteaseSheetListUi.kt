@@ -34,7 +34,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -104,17 +103,15 @@ internal fun NeteaseSheetListScreen(
                     ) {
                         items(instruments) { name ->
                             val selected = name == filter
-                            Text(
+                            if (vendorSettings()) VendorChip(name, selected) { filter = name }
+                            else Text(
                                 name,
-                                Modifier.clip(RoundedCornerShape(50))
-                                    .background(
-                                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .92f)
-                                        else MaterialTheme.colorScheme.onSurface.copy(alpha = .07f),
-                                    )
+                                Modifier.glassPlate(if (selected) controlAccent().copy(alpha = .92f)
+                                        else MaterialTheme.colorScheme.onSurface.copy(alpha = .07f), shape = RoundedCornerShape(50), live = false)
                                     .clickable { filter = name }
                                     .padding(horizontal = 14.dp, vertical = 7.dp),
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = .8f),
+                                color = if (selected) onControlAccent() else MaterialTheme.colorScheme.onSurface.copy(alpha = .8f),
                             )
                         }
                     }
@@ -122,6 +119,7 @@ internal fun NeteaseSheetListScreen(
                 androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().weight(1f)) {
                 val columns = (maxWidth / 232.dp).toInt().coerceIn(2, 5)
                 LazyVerticalGrid(
+                    overscrollEffect = pageOverscroll(),
                     columns = GridCells.Fixed(columns),
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 28.dp + LocalOverlayMiniInset.current),
@@ -139,13 +137,12 @@ internal fun NeteaseSheetListScreen(
 @Composable
 private fun SheetCard(sheet: NeteaseSheet, onClick: () -> Unit) {
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .55f))
+        Modifier.fillMaxWidth().cardSurface(16.dp, MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .55f))
             .clickable(onClick = onClick)
             .padding(8.dp),
     ) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(3f / 4f).clip(RoundedCornerShape(12.dp))
+            Modifier.fillMaxWidth().aspectRatio(3f / 4f).clip(softCorner(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .5f)),
         ) {
             UrlImage(

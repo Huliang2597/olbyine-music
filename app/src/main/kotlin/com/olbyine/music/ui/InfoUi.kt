@@ -1,5 +1,6 @@
 package com.olbyine.music.ui
 
+import androidx.compose.foundation.layout.PaddingValues
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -35,7 +36,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -50,7 +50,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -68,7 +67,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -146,7 +144,7 @@ internal fun ArtistAlbumPage(
     }
     // 头像、名字、作曲、资料来源
     val header: @Composable () -> Unit = {
-            Overline("歌手", color = ink.copy(alpha = .6f), modifier = Modifier.rise(progress, 0))
+            Overline("歌手", color = ink.copy(alpha = .6f), eyebrow = true, modifier = Modifier.rise(progress, 0))
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                 if (roster.size > 1) {
@@ -262,7 +260,7 @@ internal fun ArtistAlbumPage(
             }
 
             Spacer(Modifier.height(30.dp))
-            Overline("专辑", color = ink.copy(alpha = .6f), modifier = Modifier.rise(progress, 4))
+            Overline("专辑", color = ink.copy(alpha = .6f), eyebrow = true, modifier = Modifier.rise(progress, 4))
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth().rise(progress, 5), verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -351,7 +349,7 @@ internal fun ArtistAlbumPage(
             Column(
                 Modifier
                     .fillMaxSize()
-                    .verticalScroll(scroll)
+                    .pageVerticalScroll(scroll)
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(horizontal = 26.dp),
@@ -376,13 +374,13 @@ internal fun ArtistAlbumPage(
                 Row(Modifier.fillMaxWidth().weight(1f)) {
                     Box(Modifier.weight(.4f).fillMaxHeight(), contentAlignment = Alignment.Center) {
                         Column(
-                            Modifier.verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+                            Modifier.pageVerticalScroll(rememberScrollState()).padding(vertical = 12.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) { header() }
                     }
                     Spacer(Modifier.width(28.dp))
                     Column(
-                        Modifier.weight(.6f).fillMaxHeight().verticalScroll(scroll),
+                        Modifier.weight(.6f).fillMaxHeight().pageVerticalScroll(scroll),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Spacer(Modifier.height(4.dp))
@@ -439,9 +437,9 @@ internal fun InfoCard(modifier: Modifier = Modifier, content: @Composable () -> 
     Column(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(softCorner(20.dp))
             .background(Color.White.copy(alpha = .08f))
-            .border(0.7.dp, Color.White.copy(alpha = .1f), RoundedCornerShape(20.dp))
+            .border(0.7.dp, Color.White.copy(alpha = .1f), softCorner(20.dp))
             .padding(16.dp),
     ) { content() }
 }
@@ -474,17 +472,20 @@ internal fun ExpandableText(text: String, collapsedLines: Int, muted: Boolean) {
 
 @Composable
 internal fun SmallChip(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    if (miuixStyle() || couiStyle()) {
+        VendorChip(text, false, icon = icon, onClick = onClick)
+        return
+    }
     val ink = MaterialTheme.colorScheme.onBackground
     Row(
         Modifier
             .height(32.dp)
-            .clip(CircleShape)
-            .background(ink.copy(alpha = .1f))
+            .glassPlate(ink.copy(alpha = .1f), shape = CircleShape)
             .pressable(label = text, onClick = onClick)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, Modifier.size(15.dp), tint = ink.copy(alpha = .85f))
+        StyledIcon(icon, null, Modifier.size(15.dp), tint = ink.copy(alpha = .85f))
         Spacer(Modifier.width(5.dp))
         Text(text, style = MaterialTheme.typography.labelMedium, color = ink.copy(alpha = .85f))
     }
@@ -507,7 +508,7 @@ private fun EditInfoDialog(
         confirmButton = { GlassTextButton(onClick = { onSave(values.toList(), image) }) { Text("保存") } },
         dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消") } },
     ) {
-        Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.heightIn(max = 380.dp).pageVerticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             PillButton(
                 if (image != null) "已选择图片" else imageLabel,
                 { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -534,13 +535,22 @@ internal fun MetadataMatchSheet(
     var title by remember(state.trackId) { mutableStateOf(state.queryTitle) }
     var artist by remember(state.trackId) { mutableStateOf(state.queryArtist) }
     var applyCover by rememberSaveable { mutableStateOf(true) }
+    var ownCover by remember(state.trackId) { mutableStateOf(false) }
+    LaunchedEffect(state.trackId) {
+        val library = com.olbyine.music.OlbyineApplication.instance?.musicLibrary ?: return@LaunchedEffect
+        val track = library.tracks.value.firstOrNull { it.id == state.trackId } ?: return@LaunchedEffect
+        if (library.hasOwnCover(track)) {
+            ownCover = true
+            applyCover = false
+        }
+    }
     var applyText by rememberSaveable { mutableStateOf(false) }
     var applyDetails by rememberSaveable { mutableStateOf(true) }
     GlassBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-            Text("匹配封面与信息", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text("匹配封面与信息", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold))
             Text(
-                "同时搜索网易云音乐、QQ 音乐和 Apple Music",
+                if (ownCover) "音频里已有封面，要换成匹配到的请勾选「封面」" else "同时搜索网易云音乐、QQ 音乐和 Apple Music",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -556,11 +566,12 @@ internal fun MetadataMatchSheet(
                 OptionCheck("歌手与专辑资料", applyDetails) { applyDetails = it }
             }
             PillButton(
-                if (state.searching) "搜索中…" else "重新搜索",
+                "重新搜索",
                 { onSearch(title, artist) },
                 icon = Icons.Rounded.Search,
                 style = PillStyle.TONAL,
                 enabled = !state.searching && !state.applying && title.isNotBlank(),
+                busyText = "搜索中…".takeIf { state.searching },
             )
             Spacer(Modifier.height(8.dp))
         }
@@ -574,16 +585,15 @@ internal fun MetadataMatchSheet(
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
+            else -> LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
                 itemsIndexed(state.candidates, key = { index, it -> "$index:${it.source}:${it.title}" }) { _, candidate ->
-                    Row(
+                    LibraryListRow(
                         itemMotion()
                             .fillMaxWidth()
                             .clickable(enabled = applyCover || applyText || applyDetails) {
                                 onApply(candidate, applyCover, applyText, applyDetails)
-                            }
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            },
+                        PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                     ) {
                         UrlImage(
                             candidate.coverUrl,
@@ -593,10 +603,10 @@ internal fun MetadataMatchSheet(
                         }
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(candidate.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(candidate.title, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 listOf(candidate.artist, candidate.album).filter(String::isNotBlank).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall,
+                                style = librarySummaryStyle(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -657,7 +667,7 @@ internal fun PlaylistImportSheet(
     val spotify = state.source == PlaylistSource.SPOTIFY
     GlassBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-            Text("导入歌单", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text("导入歌单", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold))
             Text(
                 "用本地曲库里已有的歌曲重建一个同名歌单。只读取歌单信息，不下载、不串流音频。",
                 style = MaterialTheme.typography.bodySmall,
@@ -687,11 +697,12 @@ internal fun PlaylistImportSheet(
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton(
-                        if (state.loading) "读取中…" else "读取歌单",
+                        "读取歌单",
                         { onFetch(input) },
                         icon = Icons.Rounded.Search,
                         style = PillStyle.TONAL,
                         enabled = !state.loading && input.isNotBlank(),
+                        busyText = "读取中…".takeIf { state.loading },
                     )
                     if (spotify) PillButton("断开 Spotify", onSpotifyLogout, style = PillStyle.OUTLINED)
                 }
@@ -713,17 +724,17 @@ internal fun PlaylistImportSheet(
                     0 -> Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) { OlbyineSpinner() }
                     1 -> {
                         Overline("我的歌单", Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
-                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                        LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
                             itemsIndexed(state.spotifyPlaylists, key = { index, it -> "$index:${it.id}" }) { _, item ->
-                                Row(
-                                    itemMotion().fillMaxWidth().clickable { onFetch(item.id) }.padding(horizontal = 20.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                LibraryListRow(
+                                    itemMotion().fillMaxWidth().clickable { onFetch(item.id) },
+                                    PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                                 ) {
                                     UrlImage(item.imageUrl, Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest))
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text(item.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${item.owner} · ${item.trackCount} 首", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(item.name, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${item.owner} · ${item.trackCount} 首", style = librarySummaryStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                             }
@@ -743,7 +754,7 @@ internal fun PlaylistImportSheet(
                                 )
                             }
                         }
-                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                        LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                             itemsIndexed(playlist.songs, key = { index, it -> "$index:${it.id}" }) { _, song ->
                                 val matched = state.matches.containsKey(song.id)
                                 Row(itemMotion().fillMaxWidth().padding(horizontal = 20.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {

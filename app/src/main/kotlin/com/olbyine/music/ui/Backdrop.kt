@@ -1,5 +1,10 @@
 package com.olbyine.music.ui
 
+import io.github.neoruaa.glasmio.glass.GlassRest
+import io.github.neoruaa.glasmio.glass.LocalGlassRest
+import io.github.neoruaa.glasmio.glass.render.Backdrop
+import io.github.neoruaa.glasmio.glass.render.ShaderPrograms
+import io.github.neoruaa.glasmio.glass.render.backdrops.RoutedBackdrop
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.RuntimeShader
 import android.graphics.Shader
@@ -9,11 +14,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -26,6 +31,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -33,7 +39,9 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -41,9 +49,20 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import com.olbyine.music.diagnostics.VerboseLog
+import io.github.neoruaa.glasmio.glass.render.backdrops.LayerBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 
 internal object GlassMotion {
+    init {
+        // 播放页拖动、翻页时玻璃相对背景在动。只让玻璃重新取景，滤镜参数没变就不重建
+        io.github.neoruaa.glasmio.glass.render.BackdropMotion.observe = { frame; readDrivers() }
+    }
+
     var frame by mutableIntStateOf(0)
         private set
 
@@ -73,37 +92,145 @@ internal class BackdropSource {
     internal var layer: GraphicsLayer? = null
     internal var coordinates: LayoutCoordinates? = null
     internal var placement by mutableIntStateOf(0)
+
+    /** 同一张截图层给 Glasmio 用的入口，没开 Glasmio 时是空的 */
+    internal var glasmio: LayerBackdrop? = null
+
+    /** 这一层透明的地方要接着往下透的背景 */
+    internal var under: BackdropSource? = null
+
+    /** 自己不录画面，转去读别的几层，见 [BarSources] */
+    internal var routed: RoutedBackdrop? = null
+    internal var route by mutableStateOf<List<BackdropSource>>(emptyList())
+
+    /** 交给 Glasmio 取样的入口 */
+    internal val glass: Backdrop? get() = routed ?: glasmio
+
+    /** 真正录了画面的那几层，从下到上 */
+    internal val recorded: List<BackdropSource> get() = route.ifEmpty { listOf(this) }
+
+    private var placedSize = androidx.compose.ui.unit.IntSize.Zero
+    private var placedStart = Offset.Unspecified
+    private var placedEnd = Offset.Unspecified
+
+    /** 取景源挂在滚动列表上时，每滚一帧都会收到一次位置回调，其实它自己没动。真的挪了才让玻璃重新取景 */
+    internal fun placed(at: LayoutCoordinates) {
+        val size = at.size
+        val start = if (at.isAttached) at.localToScreen(Offset.Zero) else Offset.Unspecified
+        val end = if (at.isAttached) at.localToScreen(Offset(size.width.toFloat(), size.height.toFloat())) else Offset.Unspecified
+        if (at === coordinates && at.isAttached && size == placedSize && start == placedStart && end == placedEnd) return
+        coordinates = at
+        placedSize = size
+        placedStart = start
+        placedEnd = end
+        placement++
+    }
+
+    /** 自己画的那几种玻璃，以及各自取景几次。Glasmio 的由它自己数。所在的页面看不见时不算 */
+    internal val readers = androidx.compose.runtime.mutableStateListOf<BackdropReader>()
+    internal val readerCount: Int
+        get() = readers.sumOf { if (it.rest?.resting == true) 0 else it.times } + (glasmio?.consumerCount ?: 0)
 }
+
+internal class BackdropReader(val times: Int, val rest: GlassRest?)
+
+/** 只对页面自己那个窗口里的玻璃有效，从页面里弹出来的窗口照常画 */
+@Composable
+internal fun currentGlassRest(): GlassRest? {
+    val view = LocalView.current
+    return LocalGlassRest.current?.takeIf { it.view === view }
+}
+
+private class HiddenPageRest(
+    override val view: android.view.View,
+    private val parent: GlassRest?,
+    hidden: androidx.compose.runtime.State<() -> Boolean>,
+) : GlassRest {
+    val hidden by androidx.compose.runtime.derivedStateOf { hidden.value() }
+    var settled by mutableStateOf(false)
+    override val resting: Boolean get() = (settled && hidden) || parent?.resting == true
+}
+
+/**
+ * 页面被别的页整个盖住、透明度已经是 0 时，系统仍会把它里面每块玻璃的滤镜照常算一遍：底下的流光背景每帧都在动，
+ * 看不见的那一页就和看得见的一样费。[hidden] 之后让这一页的玻璃歇着，要露出来的那一帧就画回来，看到的画面不变。
+ * 刚盖住的一小会儿照常画：来回划时不用反复重建，提前备好的页面也有机会先把玻璃准备好。
+ */
+@Composable
+internal fun RestHiddenGlass(hidden: () -> Boolean, content: @Composable () -> Unit) {
+    val view = LocalView.current
+    val parent = currentGlassRest()
+    val current = androidx.compose.runtime.rememberUpdatedState(hidden)
+    val rest = remember(view, parent) { HiddenPageRest(view, parent, current) }
+    androidx.compose.runtime.LaunchedEffect(rest) {
+        androidx.compose.runtime.snapshotFlow { rest.hidden }.collectLatest { covered ->
+            rest.settled = false
+            if (covered) {
+                delay(700)
+                rest.settled = true
+            }
+        }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalGlassRest provides rest, content = content)
+}
+
+/** 登记从 [readFrom] 取景的次数 */
+@Composable
+internal fun CountBackdropReaders(readFrom: List<BackdropSource>, times: Int = 1) {
+    val rest = currentGlassRest()
+    val sources = readFrom.flatMap { it.recorded }
+    androidx.compose.runtime.DisposableEffect(sources, times, rest) {
+        val reader = BackdropReader(times, rest)
+        sources.forEach { it.readers += reader }
+        onDispose { sources.forEach { it.readers -= reader } }
+    }
+}
+
+/**
+ * 被多块玻璃取景的整页内容，每帧按原尺寸只画一次，屏幕和每块玻璃都用这一张图。
+ * 不这样做的话，每块玻璃、每档模糊都要把整页从头重画一遍，全排在同一条渲染线程上，CPU 和 GPU 都闲着也会掉帧。
+ * 分辨率、刷新时机和效果都不变。放在取景修饰符的最里面；只给铺满自己范围、内容不会溢出去的页面用。
+ *
+ * [coui]：外面已经有 [couiDockSource] 时传 true。COUI 的取景源自己就会先把整页画成一张图，这里再离屏一次等于整屏多画一遍，
+ * 所以只留一个普通图层：页面内容变化时只重录这一层，不惊动取景源。
+ */
+internal fun Modifier.sharedRaster(source: BackdropSource?, coui: Boolean = false, hold: () -> Boolean = { false }): Modifier =
+    if ((source == null && !coui) || Build.VERSION.SDK_INT < 31) this
+    else graphicsLayer {
+        compositingStrategy = if (!coui && ((source != null && source.readerCount >= 2) || hold())) {
+            androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+        } else {
+            androidx.compose.ui.graphics.CompositingStrategy.Auto
+        }
+    }
 
 @Composable
 internal fun rememberBackdropSource(): BackdropSource {
     val layer = rememberGraphicsLayer()
-    return remember(layer) { BackdropSource().also { it.layer = layer } }
+    val glasmio = if (LocalGlasmio.current) rememberLayerBackdrop(layer) else null
+    return remember(layer, glasmio) { BackdropSource().also { it.layer = layer; it.glasmio = glasmio } }
 }
 
 internal fun Modifier.hiddenBackdropSource(source: BackdropSource): Modifier = this
-    .onGloballyPositioned {
-        source.coordinates = it
-        source.placement++
-    }
+    .onGloballyPositioned(source::placed)
     .drawWithContent {
         source.layer?.record { this@drawWithContent.drawContent() }
     }
 
 internal fun Modifier.backdropSource(source: BackdropSource): Modifier = this
-    .onGloballyPositioned {
-        source.coordinates = it
-        source.placement++
-    }
-    .drawWithContent {
-        val layer = source.layer
-        if (layer == null) {
-            drawContent()
-        } else {
-            layer.record { this@drawWithContent.drawContent() }
-            drawLayer(layer)
-        }
-    }
+    .onGloballyPositioned(source::placed)
+    .then(
+        // 菜单、弹窗开在别的窗口里，要靠登记的位置才知道背景在屏幕哪里，漏了就取不到背景
+        source.glasmio?.let { Modifier.layerBackdrop(it, reuseContent = true).trackBackdropPosition(it) } ?: Modifier.drawWithContent {
+            val layer = source.layer
+            if (layer == null) {
+                drawContent()
+            } else {
+                layer.record { this@drawWithContent.drawContent() }
+                drawLayer(layer)
+            }
+        },
+    )
 
 @Stable
 internal data class GlassStyle(
@@ -125,6 +252,10 @@ internal data class GlassStyle(
     val tintFalloff: Boolean = false,
     val depthEffect: Boolean = false,
     val contrast: Float = 1f,
+    /** 采不到背景时（安卓 11 及以下、背景还没量好）保持半透明，而不是铺成实色。给浮在封面上的小控件用 */
+    val seeThrough: Boolean = false,
+    /** 染色玻璃的颜色（主按钮），Glasmio 用它而不是 [tint] */
+    val accent: Color? = null,
 )
 
 internal class GlassDynamics(
@@ -142,9 +273,13 @@ internal fun Modifier.glass(
     dynamics: GlassDynamics? = null,
     sharpSources: List<BackdropSource> = emptyList(),
 ): Modifier = composed {
+    if (LocalGlasmio.current && style.fitsGlasmio(dynamics, sharpSources.isNotEmpty())) {
+        glasmioBackdrop(source, extraSources)?.let { return@composed this.glasmioGlass(it, style, dynamics) }
+    }
     val style = style.tuned(LocalGlassTuning.current, androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < .5f)
+    CountBackdropReaders(listOfNotNull(source) + extraSources + sharpSources, if (style.progressiveEdge > 0.dp) 3 else 1)
     val effectLayer = rememberGraphicsLayer()
-    val sharpLayer = rememberGraphicsLayer()
+    val sharpLayer = if (sharpSources.isEmpty()) null else rememberGraphicsLayer()
     val edgeLayers = if (style.progressiveEdge > 0.dp) {
         listOf(rememberGraphicsLayer(), rememberGraphicsLayer())
     } else {
@@ -159,13 +294,16 @@ internal fun Modifier.glass(
                 .getOrNull()
         } else null
     }
+    val rest = currentGlassRest()
+    // 半透明的底下垫阴影会透出一圈脏边
+    val shadow = if (style.seeThrough && (style.blur <= 0.dp || Build.VERSION.SDK_INT < 31)) 0.dp else style.shadow
     val dynamicRadius = dynamics?.cornerRadius
     val shapeModifier = if (dynamicRadius != null) {
         Modifier.graphicsLayer {
             shape = RoundedCornerShape(dynamicRadius().coerceAtLeast(0f))
             clip = true
-            if (style.shadow > 0.dp) {
-                shadowElevation = style.shadow.toPx() * (dynamics.materialize?.invoke()?.coerceIn(0f, 1f) ?: 1f)
+            if (shadow > 0.dp) {
+                shadowElevation = shadow.toPx() * (dynamics.materialize?.invoke()?.coerceIn(0f, 1f) ?: 1f)
                 ambientShadowColor = Color.Black.copy(alpha = .35f)
                 spotShadowColor = Color.Black.copy(alpha = .35f)
             }
@@ -173,7 +311,7 @@ internal fun Modifier.glass(
     } else {
         val shape = RoundedCornerShape(style.cornerRadius)
         Modifier
-            .then(if (style.shadow > 0.dp) Modifier.shadow(style.shadow, shape, clip = false,
+            .then(if (shadow > 0.dp) Modifier.shadow(shadow, shape, clip = false,
                 ambientColor = Color.Black.copy(alpha = .35f), spotColor = Color.Black.copy(alpha = .35f)) else Modifier)
             .clip(shape)
     }
@@ -184,10 +322,14 @@ internal fun Modifier.glass(
             placement++
         }
         .drawWithContent {
+            if (rest?.resting == true) {
+                drawContent()
+                return@drawWithContent
+            }
             placement
             GlassMotion.frame
             GlassMotion.readDrivers()
-            source?.placement
+            source?.recorded?.forEach { it.placement }
             extraSources.forEach { it.placement }
             sharpSources.forEach { it.placement }
             val alpha = dynamics?.materialAlpha?.invoke()?.coerceIn(0f, 1f) ?: 1f
@@ -235,9 +377,10 @@ internal fun Modifier.glass(
                     } else if (sampled) {
                         drawRect(style.tint.copy(alpha = style.tint.alpha * materialize))
                     } else {
-                        drawRect(style.fallback.copy(alpha = maxOf(style.fallback.alpha, .97f) * materialize))
+                        val solid = if (style.seeThrough) style.fallback.alpha else maxOf(style.fallback.alpha, .97f)
+                        drawRect(style.fallback.copy(alpha = solid * materialize))
                     }
-                    if (sharpSources.isNotEmpty()) {
+                    if (sharpLayer != null) {
                         drawSources(sharpLayer, null, sharpSources, own, style.copy(blur = 0.dp, saturation = 1f), progress, shaders,
                             region = full, blurScale = 1f, radius = radius)
                     }
@@ -299,11 +442,16 @@ internal fun Modifier.gradualBlur(
     tint: Color = Color.Transparent,
     reveal: (() -> Float)? = null,
     solid: Dp = 0.dp,
+    /** 不带过渡的那一段临时缩短多少像素 */
+    trim: (() -> Float)? = null,
 ): Modifier = composed {
-    val levels = List(layers) { rememberGraphicsLayer() }
+    val blurred = rememberGraphicsLayer()
+    val cache = remember { GradualEffectCache() }
+    CountBackdropReaders(listOf(source))
     val coordinates = remember { arrayOfNulls<LayoutCoordinates>(1) }
     var placement by remember { mutableIntStateOf(0) }
     val style = remember(strength) { GlassStyle(cornerRadius = 0.dp, blur = strength, tint = Color.Transparent, saturation = 1.08f) }
+    val rest = currentGlassRest()
     this
         .onGloballyPositioned {
             coordinates[0] = it
@@ -311,33 +459,33 @@ internal fun Modifier.gradualBlur(
         }
         .drawWithContent {
             drawContent()
+            if (rest?.resting == true) return@drawWithContent
             placement
             GlassMotion.frame
             GlassMotion.readDrivers()
-            source.placement
+            source.recorded.forEach { it.placement }
             val shown = (reveal?.invoke() ?: 1f).coerceIn(0f, 1f)
             if (shown <= .01f || size.height < 1f) return@drawWithContent
             val full = androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height)
             val h = size.height
-            val ramp = (h - solid.toPx()).coerceIn(1f, h)
+            val ramp = (h - solid.toPx() + (trim?.invoke() ?: 0f)).coerceIn(1f, h)
             fun yAt(u: Float) = if (edge == BlurEdge.BOTTOM) u * ramp else h - u * ramp
-            if (Build.VERSION.SDK_INT >= 31) {
-                for (i in 0 until layers) {
+            val progressive = if (Build.VERSION.SDK_INT >= 33) cache.progressive(style.blur.toPx()) else null
+            if (progressive != null) clipRect(0f, 0f, size.width, size.height) {
+                drawSources(blurred, source, emptyList(), coordinates[0], style, 0f, null, region = full,
+                    blurScale = shown, radius = 0f, effectScale = ProgressiveBlur.Scale, effect = {
+                        progressive.effect(size, yAt(0f), yAt(1f), style.blur.toPx() * shown, layers, style.saturation)
+                    })
+            } else if (Build.VERSION.SDK_INT >= 31) {
+                val bands = (0 until layers).mapNotNull { i ->
                     val t = (i + 1f) / layers
                     val level = (Math.pow(2.0, 4.0 * t).toFloat() - 1f) / 15f * shown
-                    if (style.blur.toPx() * level < .5f) continue
-                    drawContext.canvas.saveLayer(full, androidx.compose.ui.graphics.Paint())
-                    drawSources(levels[i], source, emptyList(), coordinates[0], style, 0f, null, region = full, blurScale = level, radius = 0f)
-                    drawRect(
-                        brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            1f to Color.Black,
-                            startY = yAt(i.toFloat() / layers),
-                            endY = yAt(t),
-                        ),
-                        blendMode = BlendMode.DstIn,
-                    )
-                    drawContext.canvas.restore()
+                    val blur = style.blur.toPx() * level
+                    if (blur < .5f) null else GradualBand(kotlin.math.round(blur * 4f) / 4f, yAt(i.toFloat() / layers), yAt(t))
+                }
+                if (bands.isNotEmpty()) clipRect(0f, 0f, size.width, size.height) {
+                    drawSources(blurred, source, emptyList(), coordinates[0], style, 0f, null, region = full,
+                        blurScale = shown, radius = 0f, effect = { padding -> cache.effect(bands, style, padding) })
                 }
             }
             if (tint.alpha > 0f) {
@@ -351,6 +499,52 @@ internal fun Modifier.gradualBlur(
                 )
             }
         }
+}
+
+private data class GradualBand(val blur: Float, val from: Float, val to: Float)
+
+/**
+ * 每一档模糊都从同一张取景图算，按各自的过渡带叠好，一次画完。
+ * 系统每帧会把取景的页面按引用次数从头走一遍，一档引用一次的话，页面里再套玻璃就会成倍地慢下去。
+ */
+private class GradualEffectCache {
+    private var blur: ProgressiveBlur? = null
+    private var unavailable = false
+
+    /** 着色器编不出来的机型退回逐档叠加的画法 */
+    @androidx.annotation.RequiresApi(33)
+    fun progressive(strengthPx: Float): ProgressiveBlur? {
+        if (unavailable) return null
+        val reach = ProgressiveBlur.reach(strengthPx)
+        blur?.let { if (it.limit == reach) return it }
+        return runCatching { ProgressiveBlur(reach) }
+            .onFailure { unavailable = true; VerboseLog.w("OlbyineGlass", "Progressive blur unavailable", it) }
+            .getOrNull().also { blur = it }
+    }
+
+    private var key: Triple<List<GradualBand>, GlassStyle, Int>? = null
+    private var value: androidx.compose.ui.graphics.RenderEffect? = null
+
+    @androidx.annotation.RequiresApi(31)
+    fun effect(bands: List<GradualBand>, style: GlassStyle, padding: Int): androidx.compose.ui.graphics.RenderEffect {
+        val next = Triple(bands, style, padding)
+        value?.let { if (key == next) return it }
+        val color = android.graphics.RenderEffect.createColorFilterEffect(
+            ColorMatrixColorFilter(saturationMatrix(style.saturation, style.contrast)),
+        )
+        val stops = intArrayOf(0, 0xff000000.toInt())
+        return bands.map { band ->
+            val filtered = if (band.blur < 1f) color else {
+                android.graphics.RenderEffect.createBlurEffect(band.blur, band.blur, color, Shader.TileMode.CLAMP)
+            }
+            val mask = android.graphics.RenderEffect.createShaderEffect(
+                android.graphics.LinearGradient(0f, band.from + padding, 0f, band.to + padding, stops, null, Shader.TileMode.CLAMP),
+            )
+            android.graphics.RenderEffect.createBlendModeEffect(filtered, mask, android.graphics.BlendMode.DST_IN)
+        }.reduce { below, above ->
+            android.graphics.RenderEffect.createBlendModeEffect(below, above, android.graphics.BlendMode.SRC_OVER)
+        }.asComposeRenderEffect().also { key = next; value = it }
+    }
 }
 
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawProgressive(
@@ -378,6 +572,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawProgressive(
         val region = androidx.compose.ui.geometry.Rect(0f, spec[1], size.width, spec[2])
         if (region.height < 0.5f) return@forEachIndexed
         drawContext.canvas.saveLayer(region, androidx.compose.ui.graphics.Paint())
+        // 滤镜需要越界采样，但卷积留白不能覆盖下一档或可见栏下方的列表。
+        drawContext.canvas.clipRect(region)
         val sampled = drawSources(levels[index], source, extraSources, own, style, 0f, shaders,
             region = region, blurScale = spec[0], radius = 0f)
         sampledAny = sampledAny || sampled
@@ -425,28 +621,37 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSources(
     region: androidx.compose.ui.geometry.Rect,
     blurScale: Float,
     radius: Float,
+    /** 取景图自带的整套滤镜，收到的是图四周留白的宽度 */
+    effect: ((padding: Int) -> androidx.compose.ui.graphics.RenderEffect)? = null,
+    /** [effect] 自己会处理图的边缘、不用留白时，取景图可以录得小一些 */
+    effectScale: Float = 1f,
 ): Boolean {
     if (own == null || !own.isAttached) return false
     if (Build.VERSION.SDK_INT < 31) return false
-    val layers = (listOfNotNull(source) + extraSources).mapNotNull { candidate ->
+    val layers = (source?.recorded.orEmpty() + extraSources).mapNotNull { candidate ->
         val layer = candidate.layer
         val coordinates = candidate.coordinates
-        if (layer != null && coordinates != null && coordinates.isAttached) {
-            val origin = coordinates.localPositionOf(own, Offset.Zero)
-            val scaleX = (coordinates.localPositionOf(own, Offset(1f, 0f)).x - origin.x).takeIf { it > 0.01f } ?: 1f
-            val scaleY = (coordinates.localPositionOf(own, Offset(0f, 1f)).y - origin.y).takeIf { it > 0.01f } ?: 1f
+        if (layer != null && !layer.isReleased && coordinates != null && coordinates.isAttached) {
+            val sameWindow = coordinates.findRootCoordinates() === own.findRootCoordinates()
+            fun position(point: Offset): Offset = if (sameWindow) coordinates.localPositionOf(own, point)
+                else coordinates.screenToLocal(own.localToScreen(point))
+            val origin = position(Offset.Zero)
+            if (!origin.x.isFinite() || !origin.y.isFinite()) return@mapNotNull null
+            val scaleX = (position(Offset(1f, 0f)).x - origin.x).takeIf { it.isFinite() && it > 0.01f } ?: 1f
+            val scaleY = (position(Offset(0f, 1f)).y - origin.y).takeIf { it.isFinite() && it > 0.01f } ?: 1f
             SampledLayer(layer, origin, scaleX, scaleY)
         } else null
     }
     if (layers.isEmpty()) return false
     val blurPx = style.blur.toPx() * blurScale
-    val padding = ceil(maxOf(blurPx * 2f, 2f)).toInt()
+    val padding = if (effectScale < 1f) 0 else ceil(maxOf(blurPx * 2f, 2f)).toInt()
     val left = region.left.toInt()
     val top = region.top.toInt()
     val width = ceil(region.width).toInt().coerceAtLeast(1)
     val height = ceil(region.height).toInt().coerceAtLeast(1)
     val lensActive = Build.VERSION.SDK_INT >= 33 && style.lens && shaders?.lens != null && progress > 0.01f
     val down = when {
+        effect != null -> effectScale
         lensActive -> 1f
         blurPx >= 24f -> .25f
         blurPx >= 10f -> .5f
@@ -455,7 +660,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSources(
     if (down < 1f) {
         val scaledWidth = ceil((width + padding * 2) * down).toInt().coerceAtLeast(1)
         val scaledHeight = ceil((height + padding * 2) * down).toInt().coerceAtLeast(1)
-        effectLayer.renderEffect = cachedEffect(effectLayer, style, blurPx * down)
+        effectLayer.renderEffect = effect?.invoke(padding) ?: cachedEffect(effectLayer, style, blurPx * down)
         effectLayer.topLeft = IntOffset.Zero
         effectLayer.record(size = IntSize(scaledWidth, scaledHeight)) {
             scale(down, down, pivot = Offset.Zero) {
@@ -473,7 +678,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSources(
         }
         return true
     }
-    effectLayer.renderEffect = if (lensActive) {
+    effectLayer.renderEffect = if (effect != null) effect(padding) else if (lensActive) {
         cachedGlassEffect(effectLayer, style, blurPx, left - padding, top - padding, shaders, progress, radius)
     } else {
         cachedEffect(effectLayer, style, blurPx)
@@ -494,19 +699,19 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSources(
 
 private val effectCache = java.util.WeakHashMap<GraphicsLayer, CachedEffect>()
 
-private class CachedEffect(val blur: Float, val saturation: Float, val effect: androidx.compose.ui.graphics.RenderEffect)
+private class CachedEffect(val blur: Float, val saturation: Float, val contrast: Float, val effect: androidx.compose.ui.graphics.RenderEffect)
 
 @androidx.annotation.RequiresApi(31)
 private fun cachedEffect(layer: GraphicsLayer, style: GlassStyle, blurPx: Float): androidx.compose.ui.graphics.RenderEffect {
     val rounded = kotlin.math.round(blurPx * 4f) / 4f
-    effectCache[layer]?.let { if (it.blur == rounded && it.saturation == style.saturation) return it.effect }
+    effectCache[layer]?.let { if (it.blur == rounded && it.saturation == style.saturation && it.contrast == style.contrast) return it.effect }
     var effect: android.graphics.RenderEffect = android.graphics.RenderEffect.createColorFilterEffect(
         ColorMatrixColorFilter(saturationMatrix(style.saturation, style.contrast)),
     )
     if (rounded >= 1f) {
         effect = android.graphics.RenderEffect.createBlurEffect(rounded, rounded, effect, Shader.TileMode.CLAMP)
     }
-    return effect.asComposeRenderEffect().also { effectCache[layer] = CachedEffect(rounded, style.saturation, it) }
+    return effect.asComposeRenderEffect().also { effectCache[layer] = CachedEffect(rounded, style.saturation, style.contrast, it) }
 }
 
 private data class LensKey(
@@ -599,8 +804,8 @@ private val LIGHT_Y = sin(Math.toRadians(45.0)).toFloat()
 
 @androidx.annotation.RequiresApi(33)
 private class GlassShaders(lens: Boolean, dispersion: Boolean, highlight: Boolean) {
-    val lens: RuntimeShader? = if (lens) RuntimeShader(if (dispersion) LENS_DISPERSION_AGSL else LENS_AGSL) else null
-    val highlight: RuntimeShader? = if (highlight) RuntimeShader(HIGHLIGHT_AGSL) else null
+    val lens: RuntimeShader? = if (lens) ShaderPrograms.create(if (dispersion) LENS_DISPERSION_AGSL else LENS_AGSL) else null
+    val highlight: RuntimeShader? = if (highlight) ShaderPrograms.create(HIGHLIGHT_AGSL) else null
 }
 
 private const val ROUNDED_RECT_SDF = """

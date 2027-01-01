@@ -128,7 +128,7 @@ internal fun TvPlayer(
     val queue by store.queue.collectAsStateWithLifecycle()
     val settings by store.settings.collectAsStateWithLifecycle()
     val prefs by store.prefs.collectAsStateWithLifecycle()
-    val cover = rememberTvBitmap(now.artwork ?: now.track?.let { TvArt.Local(it).source() }, 720)
+    val cover = rememberTvBitmap(now.artwork ?: now.track?.let { TvArt.Local(it).source() }, 720, keepPrevious = true)
     val hasLyrics = lyrics.lines.isNotEmpty()
     val fromPhone = now.fromPhone
     val shownQueue = if (fromPhone) emptyList() else queue

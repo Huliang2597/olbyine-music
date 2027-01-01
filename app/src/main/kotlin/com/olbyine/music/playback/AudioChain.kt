@@ -5,6 +5,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/** 正在播的 DSD 怎么出去的。[obstacle] 是没能直通的原因，直通时为 null。 */
+data class DsdChain(val rate: Int, val direct: Boolean, val obstacle: String?)
+
 data class AudioChainState(
     val sampleRate: Int = 0,
     val channels: Int = 0,
@@ -25,6 +28,8 @@ data class AudioChainState(
     val decoderInitMs: Long = 0L,
     /** 本次输出以来的缓冲欠载次数（卡顿） */
     val underruns: Int = 0,
+    /** 播的是 DSD 时才有 */
+    val dsd: DsdChain? = null,
 )
 
 object AudioChainRuntime {
@@ -41,6 +46,7 @@ object AudioChainRuntime {
         sessionId: Int = 0,
         offload: Boolean = false,
         tunneling: Boolean = false,
+        encodingLabel: String? = null,
     ) {
         val frameBytes = channels.coerceAtLeast(1) * when (encoding) {
             C.ENCODING_PCM_16BIT -> 2
@@ -52,7 +58,7 @@ object AudioChainRuntime {
         mutableState.value = current.copy(
             sampleRate = sampleRate,
             channels = channels,
-            encoding = encodingName(encoding),
+            encoding = encodingLabel ?: encodingName(encoding),
             direct = direct,
             deviceName = deviceName,
             bufferBytes = bufferBytes.coerceAtLeast(0),
@@ -62,6 +68,10 @@ object AudioChainRuntime {
             tunneling = tunneling,
             underruns = 0,
         )
+    }
+
+    internal fun dsd(value: DsdChain?) {
+        if (mutableState.value.dsd != value) mutableState.value = mutableState.value.copy(dsd = value)
     }
 
     internal fun pipeline(float: Boolean, resampleHz: Int) {

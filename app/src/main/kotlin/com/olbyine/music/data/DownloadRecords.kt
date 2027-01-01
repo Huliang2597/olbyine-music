@@ -19,6 +19,8 @@ data class DownloadRecord(
     val at: Long,
     val tagged: Boolean = false,
     val coverEmbedded: Boolean = false,
+    /** 存在自选位置时，这首歌单独的子文件夹 */
+    val folderUri: String? = null,
 )
 
 class DownloadRecords(context: Context) {
@@ -31,7 +33,8 @@ class DownloadRecords(context: Context) {
             (0 until rows.length()).mapNotNull { index ->
                 val row = rows.optJSONObject(index) ?: return@mapNotNull null
                 val id = row.optLong("songId", 0L)
-                if (id <= 0L) return@mapNotNull null
+                // 洛雪（酷我）的歌用的是负数编号，只有 0 才是没存好的
+                if (id == 0L) return@mapNotNull null
                 DownloadRecord(
                     songId = id,
                     title = row.optString("title"),
@@ -47,6 +50,7 @@ class DownloadRecords(context: Context) {
                     at = row.optLong("at"),
                     tagged = row.optBoolean("tagged"),
                     coverEmbedded = row.optBoolean("coverEmbedded"),
+                    folderUri = row.optString("folderUri").takeIf(String::isNotBlank),
                 )
             }.sortedByDescending { it.at }
         }.getOrDefault(emptyList())
@@ -70,14 +74,18 @@ class DownloadRecords(context: Context) {
                     .put("coverUri", record.coverUri.orEmpty())
                     .put("at", record.at)
                     .put("tagged", record.tagged)
-                    .put("coverEmbedded", record.coverEmbedded),
+                    .put("coverEmbedded", record.coverEmbedded)
+                    .put("folderUri", record.folderUri.orEmpty()),
             )
         }
         preferences.edit().putString(KEY, rows.toString()).apply()
     }
 
-    fun add(record: DownloadRecord) {
-        save((all().filterNot { it.songId == record.songId }) + record)
+    fun add(record: DownloadRecord) = addAll(listOf(record))
+
+    fun addAll(records: List<DownloadRecord>) {
+        val ids = records.mapTo(HashSet()) { it.songId }
+        save(all().filterNot { it.songId in ids } + records)
     }
 
     fun remove(songId: Long) {

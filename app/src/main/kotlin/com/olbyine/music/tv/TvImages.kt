@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.SystemClock
 import android.util.LruCache
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -20,7 +21,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,20 +68,22 @@ internal object TvImages {
     private val memory = object : LruCache<String, Bitmap>(36 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
+    private const val RETRY_MS = 30_000L
     private val gate = Semaphore(3)
-    private val misses = java.util.Collections.synchronizedSet(HashSet<String>())
+    /** 没取到的记一会儿，免得反复试；过了这段时间再试，网络断一下不会让封面一直空着 */
+    private val misses = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     fun cached(source: String, edge: Int): Bitmap? = memory.get("$edge|$source")
 
     suspend fun load(context: Context, source: String, edge: Int): Bitmap? {
         val key = "$edge|$source"
         memory.get(key)?.let { return it }
-        if (key in misses) return null
+        if (misses[key]?.let { SystemClock.elapsedRealtime() - it < RETRY_MS } == true) return null
         return withContext(Dispatchers.IO) {
             gate.withPermit {
                 memory.get(key) ?: runCatching { decode(context, source, edge) }.getOrNull()
-                    ?.also { memory.put(key, it) }
-                    ?: run { misses += key; null }
+                    ?.also { memory.put(key, it); misses -= key }
+                    ?: run { misses[key] = SystemClock.elapsedRealtime(); null }
             }
         }
     }
@@ -96,7 +99,7 @@ internal object TvImages {
         val dir = File(context.cacheDir, "tv-art").apply { mkdirs() }
         val name = MessageDigest.getInstance("MD5").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }
         val file = File(dir, name)
-        if (file.length() > 0) return file
+        if (file.length() > 0) return file.also(com.olbyine.music.data.CacheLimit::used)
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 6_000
         connection.readTimeout = 10_000
@@ -105,6 +108,7 @@ internal object TvImages {
             val temp = File(dir, "$name.part")
             connection.inputStream.use { input -> temp.outputStream().use { input.copyTo(it) } }
             temp.renameTo(file)
+            com.olbyine.music.data.CacheLimit.wrote(file.length())
         } finally {
             connection.disconnect()
         }
@@ -112,6 +116,7 @@ internal object TvImages {
     }
 
     private fun embedded(context: Context, uri: String): ByteArray? {
+        if (com.olbyine.music.data.RemoteCovers.handles(uri)) return com.olbyine.music.data.RemoteCovers.bytes(uri)
         val retriever = MediaMetadataRetriever()
         return try {
             if (uri.startsWith("/")) retriever.setDataSource(uri) else retriever.setDataSource(context, Uri.parse(uri))
@@ -145,12 +150,12 @@ internal object TvImages {
 }
 
 @Composable
-internal fun rememberTvBitmap(source: String?, edge: Int): Bitmap? {
+internal fun rememberTvBitmap(source: String?, edge: Int, keepPrevious: Boolean = false): Bitmap? {
     val context = LocalContext.current.applicationContext
-    val bitmap by produceState(source?.let { TvImages.cached(it, edge) }, source, edge) {
-        if (value == null && source != null) value = TvImages.load(context, source, edge)
-    }
-    return bitmap
+    // 换了来源一定要重新取：以前这里「已经有图就不加载」，播放页切歌后封面和背景一直停在第一首（#53）
+    val shown = remember(if (keepPrevious) Unit else source, edge) { mutableStateOf(source?.let { TvImages.cached(it, edge) }) }
+    LaunchedEffect(source, edge) { shown.value = source?.let { TvImages.cached(it, edge) ?: TvImages.load(context, it, edge) } }
+    return shown.value
 }
 
 /** 封面方块：没加载好时是灰底加音符，加载好后淡入。 */

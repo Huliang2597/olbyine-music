@@ -1,5 +1,6 @@
 package com.olbyine.music.ui
 
+import io.github.neoruaa.glasmio.glass.render.ShaderPrograms
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -84,8 +85,8 @@ internal fun FlowingBackground(
         update = { view ->
             texture?.let(view::setTexture)
             view.beatReactive = beatReactive
-            view.iosStyle = style == "ios"
-            view.still = reduceMotion
+            view.style = style
+            view.still = reduceMotion || style == "still"
             view.setWindowActive(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !paused)
         },
         modifier = modifier,
@@ -225,7 +226,7 @@ private class FlowingBackgroundView(context: Context) : View(context), Choreogra
     private val choreographer = Choreographer.getInstance()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val runtimeShader = if (Build.VERSION.SDK_INT >= 33) {
-        runCatching { RuntimeShader(FLOW_AGSL) }.onFailure { VerboseLog.w("OlbyineBackground", "Flow shader unavailable", it) }.getOrNull()
+        runCatching { ShaderPrograms.create(FLOW_AGSL) }.onFailure { VerboseLog.w("OlbyineBackground", "Flow shader unavailable", it) }.getOrNull()
     } else null
     private var shaderFailed = false
     private var current: AlbumTexture? = null
@@ -251,20 +252,33 @@ private class FlowingBackgroundView(context: Context) : View(context), Choreogra
                 scheduleFrame()
             }
         }
-    var iosStyle = true
+    var style = "ios"
         set(value) {
             if (field != value) {
                 field = value
                 invalidate()
             }
         }
+    private val iosStyle get() = style == "ios" || style == "still"
+    /** 用到哪一套才编译哪一套；编译不过的记成 null，改用 AMLL 流体 */
+    private val presets = HashMap<String, RuntimeShader?>(2)
+
+    private fun presetProgram(): RuntimeShader? {
+        val source = FLOW_PRESETS[style] ?: return null
+        if (Build.VERSION.SDK_INT < 33) return null
+        if (style !in presets) {
+            presets[style] = runCatching { ShaderPrograms.create(source) }
+                .onFailure { VerboseLog.w("OlbyineBackground", "Background $style unavailable", it) }.getOrNull()
+        }
+        return presets[style]
+    }
     private var pulse = 0f
     private var energy = 0f
     private val iosNode = if (Build.VERSION.SDK_INT >= 31) android.graphics.RenderNode("olbyine-ios-bg").apply {
         setUseCompositingLayer(true, Paint(Paint.FILTER_BITMAP_FLAG))
     } else null
     private val iosMaterial = if (Build.VERSION.SDK_INT >= 33) {
-        runCatching { RuntimeShader(IOS_MATERIAL_AGSL) }.onFailure { VerboseLog.w("OlbyineBackground", "iOS material unavailable", it) }.getOrNull()
+        runCatching { ShaderPrograms.create(IOS_MATERIAL_AGSL) }.onFailure { VerboseLog.w("OlbyineBackground", "iOS material unavailable", it) }.getOrNull()
     } else null
     private val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private var iosEffect: android.graphics.RenderEffect? = null
@@ -376,7 +390,7 @@ private class FlowingBackgroundView(context: Context) : View(context), Choreogra
         if (fadeIn >= 1f) fadeInStart = 0L
         paint.alpha = (fadeIn * 255).toInt()
         if (iosStyle && canvas.isHardwareAccelerated && iosNode != null && drawIos(canvas, texture, mix, fadeIn)) return
-        val shader = runtimeShader
+        val shader = presetProgram() ?: runtimeShader
         if (Build.VERSION.SDK_INT >= 33 && shader != null && !shaderFailed) {
             val rendered = runCatching {
                 val newShader = currentShader!!
@@ -405,10 +419,12 @@ private class FlowingBackgroundView(context: Context) : View(context), Choreogra
                 shader.setFloatUniform("time", flowSeconds)
                 shader.setFloatUniform("mixT", mix)
                 shader.setFloatUniform("pulse", pulse)
-                shader.setFloatUniform("warpA", oldWarp[0], oldWarp[1], oldWarp[2], oldWarp[3])
-                shader.setFloatUniform("warpA2", oldWarp[4], oldWarp[5], oldWarp[6], oldWarp[7])
-                shader.setFloatUniform("warpB", texture.warp[0], texture.warp[1], texture.warp[2], texture.warp[3])
-                shader.setFloatUniform("warpB2", texture.warp[4], texture.warp[5], texture.warp[6], texture.warp[7])
+                if (shader === runtimeShader) {
+                    shader.setFloatUniform("warpA", oldWarp[0], oldWarp[1], oldWarp[2], oldWarp[3])
+                    shader.setFloatUniform("warpA2", oldWarp[4], oldWarp[5], oldWarp[6], oldWarp[7])
+                    shader.setFloatUniform("warpB", texture.warp[0], texture.warp[1], texture.warp[2], texture.warp[3])
+                    shader.setFloatUniform("warpB2", texture.warp[4], texture.warp[5], texture.warp[6], texture.warp[7])
+                }
                 shader.setInputShader("imageA", oldShader)
                 shader.setInputShader("imageB", newShader)
                 paint.shader = shader

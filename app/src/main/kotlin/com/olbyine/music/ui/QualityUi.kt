@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
@@ -97,7 +95,24 @@ internal fun QualityBadge(track: Track, shine: Modifier, extras: AudioInfoExtras
             .padding(horizontal = 4.dp, vertical = 8.dp),
     ) {
         Badge(label, shine)
-        if (picker != null) {
+        if (picker != null && couiStyle()) {
+            val levels = if (ncmId == null) com.olbyine.music.data.KuwoClient.QUALITIES else NeteaseClient.QUALITIES
+            val hint = if (ncmId == null) "无损 / Hi-Res 需要自定义源支持，内置直链最高 320k"
+                else streams[ncmId]?.let { "正在播放 " + NeteaseClient.qualityBadge(it.level) + (it.bitrate.takeIf { br -> br > 0 }?.let { br -> " · ${br / 1000} kbps" } ?: "") }
+                    ?: "账号不支持的音质会自动降级"
+            val backdrop = if (LocalPopupBlur.current) com.itos.coui.menu.rememberCouiWindowBackdrop() else null
+            com.itos.coui.menu.ProvideCouiMenuBackdrop(backdrop = backdrop) {
+                com.itos.coui.menu.Menu(
+                    modifier = Modifier.couiPanelMask(com.itos.coui.menu.CouiMenuDefaults.shape, outerClip = true),
+                    expanded = open, onDismissRequest = { open = false }, headerText = hint,
+                    items = levels.map { (id, title) -> com.itos.coui.menu.CouiMenuItem(id, title, selected = id == picker.first) },
+                    onItemClick = { option ->
+                        open = false
+                        if (option.value != picker.first) picker.second(option.value)
+                    },
+                )
+            }
+        } else if (picker != null) {
             OlbyineDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 if (ncmId == null) {
                     KuwoQualityMenu(current = picker.first, onPick = { level ->

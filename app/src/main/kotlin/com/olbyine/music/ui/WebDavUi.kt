@@ -1,5 +1,6 @@
 package com.olbyine.music.ui
 
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
@@ -41,7 +42,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -61,7 +61,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -80,7 +79,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -120,6 +118,7 @@ internal fun WebDavScreen(
     onDismiss: () -> Unit,
     onImport: (WebDavServer, String) -> Unit,
     onPlay: (WebDavServer, List<WebDavEntry>, Int) -> Unit,
+    currentUri: String? = null,
 ) {
     val progress = remember { Animatable(0f) }
     LaunchedEffect(visible) {
@@ -146,6 +145,10 @@ internal fun WebDavScreen(
 
     val colors = MaterialTheme.colorScheme
     val source = rememberBackdropSource()
+    val couiHeader = if (couiStyle()) com.itos.coui.backdrop.rememberCouiBackdrop {
+        drawRect(colors.background)
+        drawContent()
+    } else null
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides colors.onBackground) {
     BoxWithConstraints(
         Modifier
@@ -161,7 +164,14 @@ internal fun WebDavScreen(
         val barHeight = 64.dp + if (location != null) 46.dp else 0.dp
         val topPadding = statusTop + barHeight + 8.dp
 
-        Box(Modifier.fillMaxSize().backdropSource(source)) {
+        val scrollEdge = couiHeader == null && scrollEdgeBar()
+        val underHeader = rememberUnderHeader(location?.url ?: "servers")
+        Box(
+            Modifier.fillMaxSize().then(if (scrollEdge) Modifier.nestedScroll(underHeader.connection) else Modifier)
+                .backdropSource(source).couiDockSource(couiHeader).sharedRaster(source, couiHeader != null)
+                .then(if (scrollEdge) Modifier.background(colors.background) else Modifier),
+        ) {
+            BounceUnder(underHeader.bounce) {
             AnimatedContent(
                 targetState = location,
                 transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
@@ -182,13 +192,18 @@ internal fun WebDavScreen(
                     )
                 } else {
                     val result = listings[here.url]
+                    var fetching by remember(here.url) { mutableStateOf(false) }
                     LaunchedEffect(here.url, reload) {
                         if (listings[here.url] == null || reload > 0) {
+                            fetching = true
                             listings[here.url] = runCatching { repository.list(here.server, here.url) }
+                            fetching = false
                         }
                     }
+                    PullRefresh(fetching, { reload++ }, topPadding) {
                     FolderPage(
                         result = result,
+                        currentUri = currentUri,
                         contentPadding = PaddingValues(top = topPadding, bottom = navBottom + 104.dp),
                         onFolder = { entry ->
                             haptics.tick(HapticArea.MENUS)
@@ -197,11 +212,18 @@ internal fun WebDavScreen(
                         onPlay = { audio, index -> haptics.click(HapticArea.PLAYBACK); onPlay(here.server, audio, index) },
                         onRetry = { listings.remove(here.url); reload++ },
                     )
+                    }
                 }
+            }
             }
         }
 
-        Column(Modifier.fillMaxWidth().glass(source, frostedBarStyle())) {
+        if (couiHeader != null) {
+            CouiTopFrost(couiHeader, Modifier.fillMaxWidth().height(statusTop + barHeight + BarEdge))
+        }
+        if (scrollEdge) ScrollEdge(source, statusTop + barHeight, statusTop, rememberHeaderReveal(underHeader.covered))
+        GlassFrom(source) {
+        Column(Modifier.fillMaxWidth().then(if (couiHeader == null && !scrollEdge) Modifier.glass(source, frostedBarStyle()) else Modifier)) {
             Row(
                 Modifier.fillMaxWidth().statusBarsPadding().height(64.dp).padding(start = 6.dp, end = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -213,7 +235,7 @@ internal fun WebDavScreen(
                         current.trail.size > 1 -> location = current.copy(trail = current.trail.dropLast(1))
                         else -> location = null
                     }
-                })
+                }, glass = true)
                 Spacer(Modifier.width(4.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -234,9 +256,9 @@ internal fun WebDavScreen(
                 val here = location
                 if (here == null) {
                     OlbyineIconButton(Icons.Rounded.Add, "添加服务器", { editor = null; editorOpen = true },
-                        container = colors.primary, tint = colors.onPrimary, iconSize = 22.dp)
+                        container = if (iosLook()) null else colors.primary, tint = if (iosLook()) colors.onSurface else colors.onPrimary, iconSize = 22.dp)
                 } else {
-                    GhostIconButton(Icons.Rounded.Refresh, "刷新", { listings.remove(here.url); reload++ })
+                    GhostIconButton(Icons.Rounded.Refresh, "刷新", { listings.remove(here.url); reload++ }, glass = true)
                 }
             }
             location?.let { here ->
@@ -247,6 +269,7 @@ internal fun WebDavScreen(
             }
             Spacer(Modifier.height(BarEdge))
         }
+        }
 
         val here = location
         if (here != null) {
@@ -255,6 +278,7 @@ internal fun WebDavScreen(
             val folders = entries.orEmpty().count { it.directory }
             ActionBar(
                 source = source,
+                couiSource = couiHeader,
                 audioCount = audio.size,
                 folderCount = folders,
                 importing = importing,
@@ -302,7 +326,8 @@ private fun ServerList(
     onAdd: () -> Unit,
 ) {
     LazyColumn(
-        Modifier.fillMaxSize(),
+        overscrollEffect = pageOverscroll(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -347,7 +372,7 @@ private fun DavHero(modifier: Modifier = Modifier) {
     Box(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(LocalStyleSpec.current.cardCorner))
+            .clip(cardShape())
             .background(
                 Brush.linearGradient(
                     listOf(colors.primary.copy(alpha = if (dark) .34f else .22f), colors.tertiary.copy(alpha = if (dark) .20f else .12f)),
@@ -363,7 +388,7 @@ private fun DavHero(modifier: Modifier = Modifier) {
                 StyledIcon(Icons.Rounded.Dns, null, Modifier.size(24.dp), tint = colors.onPrimary)
             }
             Spacer(Modifier.height(14.dp))
-            Text("把 NAS 和网盘里的音乐带进 Olbyine", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("把 NAS 和网盘里的音乐带进 Olbyine", style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.Bold))
             Spacer(Modifier.height(4.dp))
             Text(
                 "支持 Alist、群晖、Nextcloud、坚果云等 WebDAV 服务。歌曲直接在线播放、不占手机空间，也能整个文件夹导入音乐库，同名歌词一并带上。",
@@ -382,8 +407,7 @@ private fun ServerCard(server: WebDavServer, locked: Boolean, onClick: () -> Uni
     Row(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(LocalStyleSpec.current.cardCorner))
-            .background(colors.surfaceContainer)
+            .cardSurface(LocalStyleSpec.current.cardCorner, colors.surfaceContainer)
             .clickable(onClick = onClick)
             .padding(start = 14.dp, top = 14.dp, bottom = 14.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -398,7 +422,7 @@ private fun ServerCard(server: WebDavServer, locked: Boolean, onClick: () -> Uni
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(server.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(server.name, style = MaterialTheme.typography.titleSmall, fontWeight = titleWeight(FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (locked) {
                     StyledIcon(Icons.Rounded.Lock, "已加密保存密码", Modifier.size(12.dp), tint = colors.onSurfaceVariant)
@@ -427,11 +451,11 @@ private fun Breadcrumbs(trail: List<Pair<String, String>>, onSelect: (Int) -> Un
             if (index > 0) {
                 StyledIcon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
             }
-            Row(
+            if (vendorSettings()) VendorChip(name, last, icon = Icons.Rounded.Home.takeIf { index == 0 }, subtle = true) { if (!last) onSelect(index) }
+            else Row(
                 Modifier
                     .height(32.dp)
-                    .clip(CircleShape)
-                    .background(if (last) MaterialTheme.colorScheme.onSurface.copy(alpha = .10f) else Color.Transparent)
+                    .then(if (last) Modifier.glassPlate(MaterialTheme.colorScheme.onSurface.copy(alpha = .10f)) else Modifier.clip(CircleShape))
                     .clickable(enabled = !last) { onSelect(index) }
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -455,6 +479,7 @@ private fun Breadcrumbs(trail: List<Pair<String, String>>, onSelect: (Int) -> Un
 @Composable
 private fun FolderPage(
     result: Result<List<WebDavEntry>>?,
+    currentUri: String?,
     contentPadding: PaddingValues,
     onFolder: (WebDavEntry) -> Unit,
     onPlay: (List<WebDavEntry>, Int) -> Unit,
@@ -487,8 +512,16 @@ private fun FolderPage(
                     )
                 }
             } else {
+                val listState = rememberLazyListState()
+                val playingAt = if (currentUri == null) -1 else audio.indexOfFirst { it.url == currentUri }
+                LocatableList(
+                    listState, if (playingAt < 0) -1 else playingAt + 1 + (if (folders.isEmpty()) 0 else folders.size + 1),
+                    contentPadding.calculateBottomPadding(),
+                ) {
                 LazyColumn(
-                    Modifier.fillMaxSize(),
+                    overscrollEffect = pageOverscroll(),
+                    modifier = Modifier.fillMaxSize(),
+                    state = listState,
                     contentPadding = PaddingValues(
                         start = 10.dp,
                         end = 10.dp,
@@ -503,7 +536,7 @@ private fun FolderPage(
                     }
                     if (audio.isNotEmpty()) {
                         item(key = "songs") { SectionLabel("歌曲 · ${audio.size}") }
-                        itemsIndexed(audio, key = { _, it -> "f:" + it.url }) { index, entry -> MotionItem { EntryRow(entry, folder = false) { onPlay(audio, index) } } }
+                        itemsIndexed(audio, key = { _, it -> "f:" + it.url }) { index, entry -> MotionItem { EntryRow(entry, folder = false, current = entry.url == currentUri) { onPlay(audio, index) } } }
                     }
                     if (others > 0) {
                         item(key = "others") {
@@ -517,6 +550,7 @@ private fun FolderPage(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -528,15 +562,15 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
-private fun EntryRow(entry: WebDavEntry, folder: Boolean, onClick: () -> Unit) {
+private fun EntryRow(entry: WebDavEntry, folder: Boolean, current: Boolean = false, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Row(
+    LibraryListRow(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(if (current) colors.primary.copy(alpha = .09f) else androidx.compose.ui.graphics.Color.Transparent)
+            .clickable(onClick = onClick),
+        PaddingValues(horizontal = 10.dp, vertical = 9.dp),
     ) {
         Box(
             Modifier
@@ -545,7 +579,7 @@ private fun EntryRow(entry: WebDavEntry, folder: Boolean, onClick: () -> Unit) {
                 .background(if (folder) colors.primary.copy(alpha = .16f) else colors.surfaceContainerHigh),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
+            StyledIcon(
                 if (folder) Icons.Rounded.Folder else Icons.Rounded.MusicNote,
                 null,
                 Modifier.size(22.dp),
@@ -556,8 +590,9 @@ private fun EntryRow(entry: WebDavEntry, folder: Boolean, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(
                 if (folder) entry.name else entry.name.substringBeforeLast('.'),
-                style = MaterialTheme.typography.titleSmall,
+                style = libraryTitleStyle(),
                 fontWeight = FontWeight.Medium,
+                color = if (current) colors.primary else colors.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -567,10 +602,10 @@ private fun EntryRow(entry: WebDavEntry, folder: Boolean, onClick: () -> Unit) {
                 if (entry.modified > 0) add(java.text.SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(java.util.Date(entry.modified)))
             }.filter(String::isNotBlank)
             if (details.isNotEmpty()) {
-                Text(details.joinToString("  ·  "), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1)
+                Text(details.joinToString("  ·  "), style = librarySummaryStyle(), color = colors.onSurfaceVariant, maxLines = 1)
             }
         }
-        Icon(
+        StyledIcon(
             if (folder) Icons.AutoMirrored.Rounded.KeyboardArrowRight else Icons.Rounded.PlayArrow,
             null,
             Modifier.size(22.dp),
@@ -589,6 +624,7 @@ private fun formatBytes(bytes: Long): String = when {
 @Composable
 private fun ActionBar(
     source: BackdropSource,
+    couiSource: com.itos.coui.backdrop.CouiBackdrop?,
     audioCount: Int,
     folderCount: Int,
     importing: Boolean,
@@ -614,10 +650,8 @@ private fun ActionBar(
         shadow = 18.dp,
         fallback = colors.surfaceContainerHigh,
     )
-    Row(
-        modifier.fillMaxWidth().height(64.dp).glass(source, style).padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalOnGlass provides (LocalOnGlass.current || LocalGlasmio.current)) {
+    val actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
         if (importing) {
             OlbyineSpinner(Modifier.padding(start = 12.dp).size(22.dp), strokeWidth = 2.5.dp, color = colors.primary)
             Spacer(Modifier.width(14.dp))
@@ -650,6 +684,22 @@ private fun ActionBar(
                 height = 48.dp,
             )
         }
+    }
+    if (couiSource != null) {
+        val motion = rememberCouiBarMotion()
+        androidx.compose.runtime.CompositionLocalProvider(LocalCouiDockSource provides couiSource) {
+            Row(
+                modifier.fillMaxWidth().height(64.dp).couiBarInput(motion)
+                    .miniBackground(source, style, motion).couiBarLight().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, content = actions,
+            )
+        }
+    } else if (miuixStyle()) VendorToolbar(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, content = actions)
+    } else Row(
+        modifier.fillMaxWidth().height(64.dp).glass(source, style).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, content = actions,
+    )
     }
 }
 
@@ -685,10 +735,14 @@ private fun ServerEditor(
         dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消") } },
     ) {
         // 弹窗外壳本身可滚动，里面再套竖向滚动必须限高，否则同向嵌套无限高度会直接崩溃
-        Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.heightIn(max = 460.dp).pageVerticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 WebDavRepository.PRESETS.forEach { (preset, template) ->
-                    Box(
+                    if (vendorSettings()) VendorChip(preset, false) {
+                        url = template
+                        if (name.isBlank()) name = preset
+                    }
+                    else Box(
                         Modifier
                             .height(30.dp)
                             .clip(CircleShape)
@@ -739,7 +793,7 @@ private fun ServerEditor(
                 )
                 Spacer(Modifier.width(10.dp))
                 status?.let { (ok, text) ->
-                    Icon(
+                    StyledIcon(
                         if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
                         null,
                         Modifier.size(18.dp),

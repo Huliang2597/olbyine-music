@@ -1,5 +1,6 @@
 package com.olbyine.music.playback
 
+import com.olbyine.music.ui.notice
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,13 +12,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Paint
 import java.io.File
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -25,10 +27,17 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.widget.RemoteViews
 import androidx.annotation.OptIn
+import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.core.app.NotificationCompat
+import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaNotification
+import androidx.media3.session.MediaSession
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.ListenableFuture
 import com.olbyine.music.OlbyineApplication
 import com.olbyine.music.MainActivity
 import com.olbyine.music.R
@@ -39,6 +48,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
@@ -57,17 +69,40 @@ internal class LyricNotificationProvider(context: Context) : DefaultMediaNotific
             ?: metadata.extras?.getString(EXTRA_ARTIST)
             ?: super.getNotificationContentText(metadata)
 
+    /** media3 不给通知标类别；有的系统（红魔）要标成播放控制才当音乐放进控制中心和岛 */
+    override fun addNotificationActions(
+        mediaSession: MediaSession,
+        mediaButtons: ImmutableList<CommandButton>,
+        builder: NotificationCompat.Builder,
+        actionFactory: MediaNotification.ActionFactory,
+    ): IntArray {
+        builder.setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+        return super.addNotificationActions(mediaSession, mediaButtons, builder, actionFactory)
+    }
+
     companion object {
         const val EXTRA_TITLE = "olbyine.title"
         const val EXTRA_ARTIST = "olbyine.artist"
     }
 }
 
+/** 车机、通知栏上用歌词顶替的歌名和歌手。只盖在对外的媒体信息上，播放列表里的歌不动 */
+internal data class LyricMetadata(
+    val mediaId: String,
+    val title: String,
+    val artist: String,
+    val originalTitle: String,
+    val originalArtist: String,
+)
+
 @OptIn(UnstableApi::class)
 internal class LyricOutputs(
     private val context: Context,
     private val notificationProvider: LyricNotificationProvider,
     private val refreshNotification: () -> Unit,
+    private val showMetadata: (LyricMetadata?) -> Unit,
+    private val showLockScreen: (LockScreenLyricInfo?) -> Unit,
+    private val loadCover: (Uri) -> ListenableFuture<Bitmap>,
     private val player: () -> Player?,
 ) {
     private val app = context.applicationContext as OlbyineApplication
@@ -81,13 +116,22 @@ internal class LyricOutputs(
     private var widgetUpdatedAt = 0L
     @Volatile private var widgetPlaylists: List<WidgetPlaylistEntry> = emptyList()
     private val widgets = LyricsWidgetRenderer(context)
+    private var scope: CoroutineScope? = null
+    private var live: Live? = null
     private var liveShown = false
-    private var liveChip: String? = null
     private var livePostedAt = 0L
-    private var liveLineKey: String? = null
-    private var lyricTitledId: String? = null
+    private var island: LyricIsland? = null
+    private var islandAsked = false
+    private var coverKey: String? = null
+    private var cover: Bitmap? = null
+    private val lockScreenSupported by lazy { lockScreenLyricsSupported() }
+    private var lockKey: LockKey? = null
+    private var lockTrack: String? = null
+    private var lockGeneration = 0
+    private var lockJob: Job? = null
     private var running = false
     private val floating = FloatingLyrics(context, player)
+    private val lyricon = LyriconOutput(context)
 
     private val tick = object : Runnable {
         override fun run() {
@@ -99,6 +143,7 @@ internal class LyricOutputs(
 
     fun start(scope: CoroutineScope) {
         active = this
+        this.scope = scope
         FloatingLyrics.active = floating
         floating.onModeChanged = { app.settings.setFloatingLyricsMode(it) }
         floating.onLockChanged = { app.settings.setFloatingLyricsLocked(it) }
@@ -128,7 +173,6 @@ internal class LyricOutputs(
                 settings = it
                 if (before.lyricWordByWord != it.lyricWordByWord) widgets.setDocument(document, it.lyricWordByWord)
                 if (before.statusBarLyricsEnabled && !it.statusBarLyricsEnabled) cancelLive()
-                if ((before.bluetoothLyrics || before.notificationLyrics) && !it.bluetoothLyrics && !it.notificationLyrics) restoreMetadata()
                 floating.apply(it.floatingLyrics, it.floatingLyricsMode, it.floatingLyricsLocked, it.lyricOffsetMs, it.lyricTranslation, it.floatingLyricsColor)
                 update(force = true)
             }
@@ -144,10 +188,17 @@ internal class LyricOutputs(
         }
     }
 
+    /** 从头再连一次词幕 */
+    fun reconnectLyricon() {
+        lyricon.stop()
+        update(force = true)
+    }
+
     fun stop() {
         if (active === this) active = null
         if (FloatingLyrics.active === floating) FloatingLyrics.active = null
         floating.release()
+        lyricon.stop()
         widgets.release()
         handler.removeCallbacks(tick)
         running = false
@@ -156,6 +207,8 @@ internal class LyricOutputs(
 
     private fun update(force: Boolean) {
         val player = player() ?: return
+        lyricon.sync(player, document, settings)
+        if (force) syncLockScreen(player)
         val item = player.currentMediaItem
         val id = item?.mediaId
         val playing = player.isPlaying
@@ -178,53 +231,25 @@ internal class LyricOutputs(
                 refreshNotification()
             }
             if (settings.statusBarLyricsEnabled && playing && line != null) {
-                if (liveLineKey != key) {
-                    liveLineKey = key
-                    showLive(line, position, next?.text, item?.mediaMetadata)
-                }
-            } else {
-                liveLineKey = null
-                cancelLive()
-            }
-            val titled = lyricTitledId
-            if (titled != null && titled != id) {
-                restoreItem(player, titled)
-                lyricTitledId = null
-            }
-            if (settings.bluetoothLyrics) {
-                publishMetadata(player, text, line?.translation?.takeIf { settings.lyricTranslation })
-                lyricTitledId = id
-            } else if (settings.notificationLyrics) {
-                publishMetadata(player, if (playing) text else null, null, asTitle = false)
-                lyricTitledId = id
-            }
+                val liveKey = "$key|${settings.lyricTranslation}|${line.text}"
+                if (live?.key != liveKey) live = liveFor(liveKey, line, next?.text, item)
+                postLive(position)
+            } else cancelLive()
+            showMetadata(
+                when {
+                    settings.bluetoothLyrics -> lyricMetadata(item, text, line?.translation?.takeIf { settings.lyricTranslation }, asTitle = true)
+                    settings.notificationLyrics -> lyricMetadata(item, if (playing) text else null, null, asTitle = false)
+                    else -> null
+                },
+            )
             renderWidget(player, full = true)
             return
         }
+        if (playing) postLive(position)
         // 小组件的逐帧刷新由渲染线程自己驱动；这里每秒补一次播放位置采样，顺便在亮屏后把循环唤醒
         if (playing && hasWidgets && SystemClock.uptimeMillis() - widgetUpdatedAt >= WIDGET_SAMPLE_MS) {
             renderWidget(player, full = false)
         }
-    }
-
-    private fun sungCharacters(line: LyricLine?, position: Long): Int {
-        line ?: return 0
-        if (line.words.isEmpty()) return if (position >= line.startMs) line.text.length else 0
-        var cursor = 0
-        var sung = 0
-        for (word in line.words) {
-            val token = word.text.trim()
-            val start = line.text.indexOf(token, cursor).takeIf { it >= 0 && token.isNotEmpty() } ?: cursor
-            val end = (start + token.length).coerceAtMost(line.text.length)
-            cursor = end
-            if (position >= word.endMs) sung = end
-            else if (position >= word.startMs) {
-                val fraction = (position - word.startMs).toFloat() / (word.endMs - word.startMs).coerceAtLeast(1)
-                sung = start + ((end - start) * fraction).toInt()
-                break
-            } else break
-        }
-        return sung.coerceIn(0, line.text.length)
     }
 
     private fun ensureChannel() {
@@ -239,189 +264,175 @@ internal class LyricOutputs(
         )
     }
 
-    private fun showLive(line: LyricLine, position: Long, next: String?, metadata: MediaMetadata?) {
-        val text = line.text.trim()
-        val chip = chipWindow(line, position)
-        liveChip = chip
+    /** 状态栏胶囊、流体云、超级岛正在显示的这一句 */
+    private class Live(val key: String, val line: LyricLine, val text: String, val lyric: IslandLyric, val artwork: Uri?) {
+        var island: LyricIsland? = null
+        var pieces: List<IslandPiece> = emptyList()
+        var shown = -1
+    }
+
+    private fun liveFor(key: String, line: LyricLine, next: String?, item: MediaItem?): Live {
+        // 前面的空白去掉，唱到第几个字才对得上
+        val text = line.text.replace('\n', ' ').trim()
+        val metadata = item?.mediaMetadata
+        val translation = line.translation?.takeIf { settings.lyricTranslation && it.isNotBlank() }
+        return Live(
+            key, line, text,
+            IslandLyric(
+                line = text,
+                below = (translation ?: next)?.replace('\n', ' ')?.trim(),
+                title = metadata?.extras?.getString(LyricNotificationProvider.EXTRA_TITLE) ?: metadata?.title?.toString().orEmpty(),
+                artist = metadata?.extras?.getString(LyricNotificationProvider.EXTRA_ARTIST) ?: metadata?.artist?.toString().orEmpty(),
+            ),
+            metadata?.artworkUri,
+        )
+    }
+
+    /** 长句放不下时按唱到的位置一段一段换。只有换段、换句、封面到了才发通知 */
+    private fun postLive(position: Long, force: Boolean = false) {
+        val current = live ?: return
+        val kind = island ?: return resolveIsland()
+        if (current.island != kind) {
+            current.island = kind
+            current.pieces = IslandText.pieces(current.text, kind.left, kind.right)
+            current.shown = -1
+        }
+        if (current.pieces.isEmpty()) return
+        val sung = IslandText.sungCharacters(current.line, current.text, position)
+        val index = current.pieces.indexOfLast { it.start <= sung }.coerceAtLeast(0)
+        if (!force && index == current.shown) return
+        // 同一句里换段不要太密，系统会丢掉发得太快的通知
+        if (!force && current.shown >= 0 && SystemClock.uptimeMillis() - livePostedAt < LIVE_MIN_INTERVAL_MS) return
+        current.shown = index
         livePostedAt = SystemClock.uptimeMillis()
-        val title = metadata?.extras?.getString(LyricNotificationProvider.EXTRA_TITLE) ?: metadata?.title?.toString().orEmpty()
+        ensureCover(current.artwork)
+        showLive(current, kind, current.pieces[index], sung)
+    }
+
+    private fun showLive(live: Live, kind: LyricIsland, piece: IslandPiece, sung: Int) {
+        val lyric = live.lyric
+        val art = cover
         val builder = Notification.Builder(context, CHANNEL)
             .setSmallIcon(if (Build.VERSION.SDK_INT >= 36) R.drawable.ic_stat_olbyine_live else R.drawable.ic_stat_olbyine)
-            .setContentTitle(text)
-            .setContentText(next ?: title)
-            .setTicker(text)
+            .setContentTitle(lyric.line)
+            .setContentText(lyric.below ?: lyric.song)
+            .setSubText(lyric.song.takeIf { lyric.below != null && it.isNotBlank() })
+            .setTicker(lyric.line)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_STATUS)
             .setContentIntent(openApp())
         if (Build.VERSION.SDK_INT >= 36) {
-            builder.setShortCriticalText(chip)
+            // 标准胶囊只有右侧能放字；两侧都能放的系统认不出模板时也会退回到这里
+            val chip = if (kind == LyricIsland.STANDARD) piece else {
+                IslandText.pieces(live.text, 0, LyricIsland.STANDARD.right).let { all -> all.lastOrNull { it.start <= sung } ?: all.first() }
+            }
+            builder.setShortCriticalText(chip.right)
             builder.extras.putBoolean("android.requestPromotedOngoing", true)
+            if (art != null) builder.setLargeIcon(art)
         }
-        if (isXiaomi) addFocusParams(builder, text, chip, title, metadata)
+        when (kind) {
+            LyricIsland.STANDARD -> Unit
+            LyricIsland.FLUID_CLOUD -> FluidCloudTemplate.attach(
+                builder, lyric, piece,
+                if (art != null) Icon.createWithBitmap(art) else Icon.createWithResource(context, R.drawable.ic_stat_olbyine_live),
+            )
+            LyricIsland.SUPER_ISLAND -> SuperIslandTemplate.attach(builder, lyric, piece, art)
+        }
         val notification = builder.build()
         notification.flags = notification.flags or FLYME_ALWAYS_SHOW_TICKER or FLYME_ONLY_UPDATE_TICKER
         runCatching { notifications.notify(LIVE_ID, notification) }
         liveShown = true
     }
 
-    private val isXiaomi = Build.MANUFACTURER.lowercase().let { it == "xiaomi" || it == "redmi" || it == "poco" }
-    private var focusCoverKey: String? = null
-    private var focusCover: Bitmap? = null
+    /** 这台手机用哪种岛。要跨进程问系统，放后台；每次重新开始显示时再问一次，用户可能刚改过权限 */
+    private fun resolveIsland() {
+        if (islandAsked) return
+        islandAsked = true
+        scope?.launch {
+            val kind = withContext(Dispatchers.Default) { LyricIsland.current(context) }
+            island = kind
+            player()?.let { postLive(it.currentPosition + settings.lyricOffsetMs) }
+        }
+    }
 
-    private fun addFocusParams(builder: Notification.Builder, line: String, chip: String, title: String, metadata: MediaMetadata?) {
-        val key = metadata?.artworkUri?.toString()
-        if (key != focusCoverKey) {
-            focusCoverKey = key
-            focusCover = coverFromUri(metadata?.artworkUri)
+    private fun ensureCover(uri: Uri?) {
+        val key = uri?.toString()
+        if (key == coverKey) return
+        coverKey = key
+        cover = null
+        uri ?: return
+        scope?.launch {
+            val small = withContext(Dispatchers.IO) { runCatching { roundedCover(loadCover(uri).get()) }.getOrNull() } ?: return@launch
+            if (coverKey != key) return@launch
+            cover = small
+            if (liveShown) player()?.let { postLive(it.currentPosition + settings.lyricOffsetMs, force = true) }
         }
-        val cover = focusCover
-        val picKey = "miui.focus.pic_cover"
-        val pic = if (cover != null) org.json.JSONObject().put("type", 1).put("pic", picKey) else null
-        val island = org.json.JSONObject().put("islandProperty", 1)
-            .put(
-                "bigIslandArea",
-                org.json.JSONObject().put(
-                    "imageTextInfoLeft",
-                    org.json.JSONObject().put("type", 1).apply { if (pic != null) put("picInfo", pic) }
-                        .put("textInfo", org.json.JSONObject().put("title", chip)),
-                ),
-            )
-            .put("smallIslandArea", org.json.JSONObject().apply { if (pic != null) put("picInfo", pic) })
-        val params = org.json.JSONObject()
-            .put("protocol", 1)
-            .put("business", "music")
-            .put("enableFloat", false)
-            .put("updatable", true)
-            .put("ticker", line)
-            .put("aodTitle", line)
-            .put("baseInfo", org.json.JSONObject().put("type", 2).put("title", line).put("content", title))
-            .put("param_island", island)
-        if (pic != null) {
-            params.put("tickerPic", picKey).put("aodPic", picKey).put("picInfo", pic)
-            builder.extras.putBundle("miui.focus.pics", android.os.Bundle().apply {
-                putParcelable(picKey, android.graphics.drawable.Icon.createWithBitmap(cover))
-            })
-        }
-        builder.extras.putString("miui.focus.param", org.json.JSONObject().put("param_v2", params).toString())
     }
 
     private fun cancelLive() {
+        live = null
         if (!liveShown) return
         notifications.cancel(LIVE_ID)
         liveShown = false
-        liveChip = null
-        liveLineKey = null
+        island = null
+        islandAsked = false
     }
 
-    private fun chipWindow(line: LyricLine, position: Long): String {
-        val raw = line.text
-        val lead = raw.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
-        val text = raw.trim()
-        if (chipWidth(text) <= LIVE_CHIP_WIDTH) return text
-        val sung = if (line.words.isNotEmpty()) {
-            sungCharacters(line, position) - lead
-        } else {
-            val end = if (line.endMs > line.startMs) line.endMs else line.startMs + 4_000L
-            ((position - line.startMs).toFloat() / (end - line.startMs) * text.length).toInt()
-        }.coerceIn(0, text.length - 1)
-        val pieces = chipPieces(text)
-        val piece = pieces.lastOrNull { it.first <= sung } ?: pieces.first()
-        return text.substring(piece.first, piece.second).trim()
+    private class LockKey(val item: MediaItem, val document: LyricsDocument, val offset: Long, val translation: Boolean, val words: Boolean) {
+        fun same(other: LockKey?): Boolean = other != null && other.item.mediaId == item.mediaId && other.document === document &&
+            other.item.mediaMetadata == item.mediaMetadata && other.offset == offset && other.translation == translation && other.words == words
     }
 
-    private fun chipPieces(text: String): List<Pair<Int, Int>> {
-        val tokens = ArrayList<Pair<Int, Int>>()
-        var i = 0
-        while (i < text.length) {
-            val start = i
-            if (charWidth(text[i]) == 2) {
-                i++
-                while (i < text.length && text[i].isWhitespace()) i++
-            } else {
-                while (i < text.length && !text[i].isWhitespace() && charWidth(text[i]) == 1) i++
-                while (i < text.length && text[i].isWhitespace()) i++
+    /** ColorOS 的锁屏岛和锁屏歌词页。换歌、歌词到了、相关设置变了才重新发，整首歌一次发完 */
+    private fun syncLockScreen(player: Player) {
+        val item = player.currentMediaItem
+        if (item?.mediaId != lockTrack) {
+            lockTrack = item?.mediaId
+            lockGeneration++
+        }
+        val key = item?.takeIf { settings.lockScreenLyrics && lockScreenSupported && document.trackId == it.mediaId && document.lines.isNotEmpty() }
+            ?.let { LockKey(it, document, settings.lyricOffsetMs, settings.lyricTranslation, settings.lyricWordByWord) }
+        if (key == null) {
+            if (lockKey != null) showLockScreen(null)
+            lockKey = null
+            lockJob?.cancel()
+            return
+        }
+        if (key.same(lockKey)) return
+        lockKey = key
+        lockJob?.cancel()
+        val metadata = key.item.mediaMetadata
+        val song = LockScreenLyrics.Song(
+            key.item.mediaId,
+            metadata.extras?.getString(LyricNotificationProvider.EXTRA_TITLE) ?: metadata.title?.toString().orEmpty(),
+            metadata.extras?.getString(LyricNotificationProvider.EXTRA_ARTIST) ?: metadata.artist?.toString().orEmpty(),
+            metadata.albumTitle?.toString().orEmpty(),
+            player.duration.takeIf { it > 0 } ?: metadata.durationMs ?: 0L,
+        )
+        val generation = lockGeneration
+        lockJob = scope?.launch {
+            val info = withContext(Dispatchers.Default) {
+                LockScreenLyrics.build(song, key.document, key.offset, key.translation, key.words, generation, context.packageName)
             }
-            if (i == start) i++
-            tokens += start to i
+            showLockScreen(info)
         }
-        val pieces = ArrayList<Pair<Int, Int>>()
-        var pieceStart = -1
-        var pieceEnd = -1
-        fun flush() {
-            if (pieceStart >= 0) pieces += pieceStart to pieceEnd
-            pieceStart = -1
-        }
-        for ((start, end) in tokens) {
-            val word = text.substring(start, end).trimEnd()
-            if (chipWidth(word) > LIVE_CHIP_WIDTH) {
-                flush()
-                var cut = start
-                while (cut < end) {
-                    var stop = cut
-                    var width = 0
-                    while (stop < end && width + charWidth(text[stop]) <= LIVE_CHIP_WIDTH) width += charWidth(text[stop++])
-                    if (stop == cut) stop++
-                    pieces += cut to stop
-                    cut = stop
-                }
-                continue
-            }
-            if (pieceStart >= 0 && chipWidth(text.substring(pieceStart, start) + word) > LIVE_CHIP_WIDTH) flush()
-            if (pieceStart < 0) pieceStart = start
-            pieceEnd = end
-        }
-        flush()
-        return pieces.ifEmpty { listOf(0 to text.length) }
     }
 
-    private fun chipWidth(text: String): Int = text.sumOf { charWidth(it) }
-
-    private fun charWidth(c: Char): Int = when (c.code) {
-        in 0x1100..0x115F, in 0x2E80..0xA4CF, in 0xAC00..0xD7A3, in 0xF900..0xFAFF,
-        in 0xFE30..0xFE4F, in 0xFF00..0xFF60, in 0xFFE0..0xFFE6 -> 2
-        else -> 1
-    }
-
-    private fun publishMetadata(player: Player, lyric: String?, translation: String?, asTitle: Boolean = true) {
-        val index = player.currentMediaItemIndex
-        val item = player.currentMediaItem ?: return
+    /** 这一句该顶替成什么；没有歌词时为空，显示原来的歌名和歌手 */
+    private fun lyricMetadata(item: MediaItem?, lyric: String?, translation: String?, asTitle: Boolean): LyricMetadata? {
+        if (item == null || lyric.isNullOrBlank()) return null
         val metadata = item.mediaMetadata
-        val originalTitle = metadata.extras?.getString(LyricNotificationProvider.EXTRA_TITLE) ?: metadata.title?.toString().orEmpty()
-        val originalArtist = metadata.extras?.getString(LyricNotificationProvider.EXTRA_ARTIST) ?: metadata.artist?.toString().orEmpty()
-        val title = if (asTitle) lyric?.takeIf(String::isNotBlank) ?: originalTitle else originalTitle
-        val artist = when {
-            lyric.isNullOrBlank() -> originalArtist
-            !asTitle -> lyric
-            else -> translation?.takeIf(String::isNotBlank) ?: "$originalTitle · $originalArtist"
-        }
-        if (metadata.title?.toString() == title && metadata.artist?.toString() == artist) return
-        val extras = android.os.Bundle(metadata.extras ?: android.os.Bundle.EMPTY).apply {
-            putString(LyricNotificationProvider.EXTRA_TITLE, originalTitle)
-            putString(LyricNotificationProvider.EXTRA_ARTIST, originalArtist)
-        }
-        val duration = player.duration.takeIf { it > 0 && it != androidx.media3.common.C.TIME_UNSET }
-        val updated = metadata.buildUpon().setTitle(title).setDisplayTitle(title).setArtist(artist).setExtras(extras)
-            .apply { if (duration != null) setDurationMs(duration) }.build()
-        runCatching { player.replaceMediaItem(index, item.buildUpon().setMediaMetadata(updated).build()) }
-    }
-
-    private fun restoreMetadata() {
-        val player = player() ?: return
-        player.currentMediaItem?.mediaId?.let { restoreItem(player, it) }
-        lyricTitledId = null
-    }
-
-    private fun restoreItem(player: Player, mediaId: String) {
-        val index = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == mediaId } ?: return
-        val item = player.getMediaItemAt(index)
-        val extras = item.mediaMetadata.extras ?: return
-        val title = extras.getString(LyricNotificationProvider.EXTRA_TITLE) ?: return
-        val artist = extras.getString(LyricNotificationProvider.EXTRA_ARTIST)
-        if (item.mediaMetadata.title?.toString() == title) return
-        val restored = item.mediaMetadata.buildUpon().setTitle(title).setDisplayTitle(title).setArtist(artist).build()
-        runCatching { player.replaceMediaItem(index, item.buildUpon().setMediaMetadata(restored).build()) }
+        val title = metadata.title?.toString().orEmpty()
+        val artist = metadata.artist?.toString().orEmpty()
+        return LyricMetadata(
+            mediaId = item.mediaId,
+            title = if (asTitle) lyric else title,
+            artist = if (asTitle) translation?.takeIf(String::isNotBlank) ?: "$title · $artist" else lyric,
+            originalTitle = title,
+            originalArtist = artist,
+        )
     }
 
     private var hasWidgets = true
@@ -497,42 +508,19 @@ internal class LyricOutputs(
         }
     }
 
-    private fun coverFromUri(uri: android.net.Uri?): Bitmap? {
-        if (uri == null) return null
-        return when (uri.scheme) {
-            "file" -> uri.path?.let(::roundedCover)
-            "content" -> runCatching {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            }.getOrNull()?.let(::roundedCoverBytes)
-            else -> null
-        }
-    }
-
-    private fun roundedCover(path: String): Bitmap? = runCatching {
-        val file = File(path)
-        if (!file.exists()) return null
-        roundedCoverBytes(file.readBytes())
-    }.getOrNull()
-
-    private fun roundedCoverBytes(bytes: ByteArray): Bitmap? = runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        var sample = 1
-        while (bounds.outWidth / (sample * 2) >= COVER_PX && bounds.outHeight / (sample * 2) >= COVER_PX) sample *= 2
-        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    private fun roundedCover(source: Bitmap): Bitmap {
         val output = Bitmap.createBitmap(COVER_PX, COVER_PX, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(output)
-        val scale = COVER_PX.toFloat() / minOf(decoded.width, decoded.height)
-        val shader = BitmapShader(decoded, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+        val scale = COVER_PX.toFloat() / minOf(source.width, source.height)
+        val shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
             setLocalMatrix(android.graphics.Matrix().apply {
                 setScale(scale, scale)
-                postTranslate((COVER_PX - decoded.width * scale) / 2f, (COVER_PX - decoded.height * scale) / 2f)
+                postTranslate((COVER_PX - source.width * scale) / 2f, (COVER_PX - source.height * scale) / 2f)
             })
         }
-        canvas.drawRoundRect(RectF(0f, 0f, COVER_PX.toFloat(), COVER_PX.toFloat()), COVER_PX * .2f, COVER_PX * .2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.shader = shader })
-        decoded.recycle()
-        output
-    }.getOrNull()
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { this.shader = shader }
+        Canvas(output).drawRoundRect(RectF(0f, 0f, COVER_PX.toFloat(), COVER_PX.toFloat()), COVER_PX * .2f, COVER_PX * .2f, paint)
+        return output
+    }
 
     private fun openApp(): PendingIntent = MainActivity.openPlayerIntent(context)
 
@@ -542,9 +530,12 @@ internal class LyricOutputs(
         private const val LIVE_ID = 0x4C59
         private const val TICK_MS = 120L
         private const val WIDGET_SAMPLE_MS = 1_000L
-        private const val LIVE_CHIP_WIDTH = 12
         private const val LIVE_MIN_INTERVAL_MS = 450L
         private const val COVER_PX = 160
+
+        /** 锁屏岛、锁屏歌词页从 ColorOS 16 开始有 */
+        internal fun lockScreenLyricsSupported(): Boolean = Build.VERSION.SDK_INT >= 36 && ColorOsMediaWhitelist.isColorOs()
+
         private const val FLYME_ALWAYS_SHOW_TICKER = 0x1000000
         private const val FLYME_ONLY_UPDATE_TICKER = 0x2000000
     }
@@ -597,7 +588,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == PINNED) {
             pinnedAt = SystemClock.uptimeMillis()
-            android.widget.Toast.makeText(context, "已添加歌词小组件", android.widget.Toast.LENGTH_SHORT).show()
+            notice(context, "已添加歌词小组件")
             LyricOutputs.active?.refreshWidgets()
             return
         }
@@ -686,5 +677,5 @@ private fun trackArtworkUri(track: com.olbyine.music.data.Track, packageName: St
     track.coverPath?.let { return android.net.Uri.fromFile(File(it)) }
     track.artworkUrl?.let { return android.net.Uri.parse(it) }
     val media = track.uri.substringBefore("#cue=")
-    return if (media.startsWith("content://") || media.startsWith("file://")) EmbeddedArtworkProvider.uriFor(packageName, media) else null
+    return if (media.startsWith("content://") || media.startsWith("file://") || com.olbyine.music.data.RemoteCovers.handles(media)) EmbeddedArtworkProvider.uriFor(packageName, media) else null
 }

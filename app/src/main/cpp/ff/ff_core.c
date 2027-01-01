@@ -562,8 +562,11 @@ static void append_tag(char **buf, size_t *len, size_t *cap, const char *key, co
     }
     int written = snprintf(*buf + *len, *cap - *len, "%s=", key);
     *len += (size_t)written;
-    // 值里的换行换成空格，免得拆行时错位
-    for (const char *p = value; *p; p++) (*buf)[(*len)++] = (*p == '\n' || *p == '\r') ? ' ' : *p;
+    // 值里的换行换成 0x1E，免得拆行时错位；歌词要靠它还原
+    for (const char *p = value; *p; p++) {
+        if (*p == '\r' && p[1] == '\n') continue;
+        (*buf)[(*len)++] = (*p == '\n' || *p == '\r') ? 0x1E : *p;
+    }
     (*buf)[(*len)++] = '\n';
     (*buf)[*len] = 0;
 }

@@ -6,6 +6,7 @@
 // 生成好之前不画墨染。Android 13+ 用 AGSL 照搬上游的阈值 + 描边 + 斑驳；更早的系统用颜色矩阵做阈值（没有斑驳与描边）。
 package com.olbyine.music.ui.lyricfx
 
+import io.github.neoruaa.glasmio.glass.render.ShaderPrograms
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
@@ -274,7 +275,7 @@ internal class TemperaInkFlash(private val density: Float) {
 
     private fun drawAgsl(c: Canvas, width: Double, height: Double, ink: Int) {
         if (Build.VERSION.SDK_INT < 33) return
-        val rs = (runtime as? RuntimeShader) ?: RuntimeShader(AGSL_INK).also { runtime = it }
+        val rs = (runtime as? RuntimeShader) ?: ShaderPrograms.create(AGSL_INK).also { runtime = it }
         rs.setInputShader("uStain", shaderFor(0))
         rs.setInputShader("uFlashA", shaderFor(1))
         rs.setInputShader("uFlashB", shaderFor(2))

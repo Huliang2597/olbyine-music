@@ -27,6 +27,10 @@ import kotlin.math.roundToInt
 private const val CLICK_CONFIRM_TIMEOUT_MS = 8_000L
 private const val DETACHED_JUMP_MS = 1_500L
 private const val CLICK_CONFIRM_EARLY_MS = 80L
+private const val MAX_SPARE_ROWS = 24
+private const val DEFAULT_ROW_CACHE = 2
+private const val ROWS_BEFORE_FOCUS = 6
+private const val ROWS_AFTER_FOCUS = 12
 private const val AMLL_ROW_TRANSITION_MS = 400f
 private const val AMLL_MAX_BLUR = 5f
 private const val PRESENTATION_EMPHASIZED = 1 shl 0
@@ -243,6 +247,11 @@ open class NativeLyricsView @JvmOverloads constructor(
     }
     private val ink = InkAdapter()
     private val glyphInk = LyricGlyphInk.Cache.forLyrics(resources.displayMetrics)
+    private val rowStore = LyricRowStore(context, theme, glyphInk)
+
+    /** Detached rendering runs on the host's own thread and measures its few rows there. */
+    private val canMeasureAhead: Boolean
+        get() = isAttachedToWindow && isHardwareAccelerated && layoutDirection == LAYOUT_DIRECTION_LTR
     private val clock = LyricPlaybackClock()
     private val captured = LongSparseArray<RowPosition>()
     private var frameWork: MutableFrameWorkCounters? = null
@@ -320,6 +329,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (typographyChanged) {
             gapDismissal = null
             ink.notifyItemRangeChanged(0, rows.size, TypographyChange)
+            measureAhead()
         }
         scheduleFrame()
     }
@@ -332,6 +342,53 @@ open class NativeLyricsView @JvmOverloads constructor(
     private var generation = 0
     private var credits = ""
     private var attribution = ""
+
+    private var fadeLayerDrawn = false
+
+    /**
+     * Set while the host shows something else in place of this view. Rows then wait for the glyph workers
+     * instead of drawing every glyph at once on the calling thread.
+     */
+    var concealed: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value) showWaitingRows()
+        }
+
+    /** Whether the host window shows extended-range (HDR) color. */
+    var extendedRange: Boolean
+        get() = glyphInk.extendedRange
+        set(value) {
+            if (glyphInk.extendedRange == value) return
+            glyphInk.extendedRange = value
+            // Rows put aside keep their recorded drawing. Let them be bound again.
+            setItemViewCacheSize(0)
+            setItemViewCacheSize(DEFAULT_ROW_CACHE)
+            for (i in 0 until childCount) getChildAt(i).invalidate()
+        }
+
+    private fun outOfSight(row: LyricInkView): Boolean {
+        if (!isAttachedToWindow) return false
+        if (concealed) return true
+        val outset = row.drawingOutsetPx
+        val top = row.top + row.translationY - outset
+        val bottom = row.bottom + row.translationY + outset
+        return bottom <= 0f || top >= height
+    }
+
+    /** A row that moved into sight before its glyphs arrived is drawn with this frame. */
+    private fun showWaitingRows() {
+        for (i in 0 until childCount) {
+            val row = getChildAt(i) as? LyricInkView ?: continue
+            if (row.inkWaiting && !outOfSight(row)) row.finishInk()
+        }
+    }
+
+    /** The side fades need an offscreen pass only while something really reaches them. */
+    private fun refreshFadeLayer() {
+        if (verticalFade.shader != null && fadeOverlapsVisibleContent() != fadeLayerDrawn) invalidate()
+    }
 
     /** The callback delegates a freshly previewed seek to the host. */
     var onSeek: ((Long) -> Unit)? = null
@@ -367,6 +424,8 @@ open class NativeLyricsView @JvmOverloads constructor(
 
     init {
         layoutManager = layout
+        // A new song or a reflow takes every row off the screen at once. Keep them all for the next pass.
+        recycledViewPool.setMaxRecycledViews(0, MAX_SPARE_ROWS)
         adapter = ink
         itemAnimator = null
         setHasFixedSize(true)
@@ -386,6 +445,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             }
 
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                showWaitingRows()
                 refreshScrollBar()
                 scheduleFrame()
             }
@@ -436,6 +496,61 @@ open class NativeLyricsView @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Measures the rows [value] shows around [positionMs] on a worker and then calls [ready] on the main thread.
+     * Installing the song afterwards finds them finished.
+     */
+    fun measureAhead(value: PreparedSong, positionMs: Long, ready: () -> Unit) {
+        val width = width - paddingLeft - paddingRight
+        if (!canMeasureAhead || width <= 0 || value.rows.isEmpty()) {
+            ready()
+            return
+        }
+        val focus = value.document.lines.indexOfLast { it.begin <= positionMs }.coerceAtLeast(0)
+        val requests = rowRequests(value.document, value.timeline, value.rows, value.credits, value.attribution, focus, width,
+            towardsFocus = false)
+        rowStore.measure(requests, first = minOf(requests.size, ROWS_BEFORE_FOCUS + ROWS_AFTER_FOCUS), ready = ready)
+    }
+
+    /** Measures every row of the current song for its next use, beginning with those around the focus. */
+    private fun measureAhead() {
+        val song = document ?: return
+        val times = timeline ?: return
+        val width = width - paddingLeft - paddingRight
+        if (!canMeasureAhead || width <= 0 || rows.isEmpty()) return
+        val focus = rows.getOrNull(installedFocusPosition)?.line
+            ?: song.lines.indexOfLast { it.begin <= position }.coerceAtLeast(0)
+        rowStore.measure(rowRequests(song, times, rows, credits, attribution, focus, width))
+    }
+
+    private fun rowRequests(
+        song: LyricSong, times: LyricTimeline, rows: List<Row>, credits: String, attribution: String,
+        focus: Int, width: Int, towardsFocus: Boolean = true,
+    ): List<LyricRowStore.Request> {
+        val lines = song.lines
+        val near = (focus - ROWS_BEFORE_FOCUS).coerceAtLeast(0) until (focus + ROWS_AFTER_FOCUS).coerceAtMost(lines.size)
+        // The list fills itself downwards from the focus. Coming the other way, the worker meets it halfway.
+        val first = if (towardsFocus) near.reversed() else near.filter { it >= focus } + near.filter { it < focus }.reversed()
+        val order = first + (near.last + 1 until lines.size) + (0 until near.first).reversed()
+        fun request(index: Int?) = LyricRowStore.Request(
+            line = index?.let(lines::get),
+            timing = song.timing,
+            credits = if (index == null) credits else "",
+            attribution = if (index == null) attribution else "",
+            translation = translation,
+            pronunciation = pronunciation,
+            fontWeight = lyricFontWeight,
+            backgroundAbove = index?.let { times.lines.getOrNull(it)?.backgroundAbove } == true,
+            typography = requestedTypography,
+            typefaceRevision = typefaceRevision,
+            width = width,
+        )
+        return buildList(rows.size) {
+            order.forEach { add(request(it)) }
+            if (rows.any { it.line == null && it.gap == null }) add(request(null))
+        }
+    }
+
     /** Replaces annotations or timing for the same track, retaining a pending seek and browse position. */
     fun replaceSong(value: LyricSong) {
         val next = displayedSong(value)
@@ -473,6 +588,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         for (i in 0 until childCount) {
             (getChildAt(i) as? LyricInkView)?.refreshTypeface(typefaceRevision)
         }
+        measureAhead()
         requestLayout()
         invalidate()
     }
@@ -566,6 +682,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             val view = getChildAt(i) as? LyricInkView ?: continue
             if (view.setAnnotations(translation, pronunciation)) changed = true
         }
+        measureAhead()
         if (!changed) return
         if (timing != null && timing != "None" && animate && !touched && isLaidOut) {
             captured.clear()
@@ -579,6 +696,7 @@ open class NativeLyricsView @JvmOverloads constructor(
     private fun rebindLayout(payload: Any) {
         alignAfterReflow(browsingAnchorForReflow())
         ink.notifyItemRangeChanged(0, rows.size, payload)
+        measureAhead()
     }
 
     private fun browsingAnchorForReflow(): View? {
@@ -721,6 +839,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         gapDismissal = null
         replaceRows(value?.rows.orEmpty())
         ink.notifyDataSetChanged()
+        measureAhead()
     }
 
     private fun setGap(gap: LyricTimeline.Interlude?, dismiss: Boolean, now: Long) {
@@ -896,6 +1015,8 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (!anyMoving) movingLayoutSpace = null
         if (!isLayoutRequested) snapInk = false
         refreshScrollBar()
+        showWaitingRows()
+        refreshFadeLayer()
         val timed = engine != null && document?.timing != "None"
         if ((timed && playing && seekPreview == null && snapshot?.isEndOfSong != true) ||
             anyMoving || blurring || fading) scheduleFrame()
@@ -1129,6 +1250,8 @@ open class NativeLyricsView @JvmOverloads constructor(
         val pending = move
         if (pending == null) {
             rebaseActiveSprings(now)
+            showWaitingRows()
+            refreshFadeLayer()
             return
         }
         startMove(pending, now)
@@ -1137,6 +1260,8 @@ open class NativeLyricsView @JvmOverloads constructor(
             val row = rows.getOrNull(getChildAdapterPosition(child)) ?: continue
             render(getChildViewHolder(child) as InkHolder, row, snap = false, now = now)
         }
+        showWaitingRows()
+        refreshFadeLayer()
         scheduleFrame()
     }
 
@@ -1343,6 +1468,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         val anchor = browsingAnchorForReflow()
         updateViewport()
         alignAfterReflow(anchor)
+        if (w != oldw) measureAhead()
     }
 
     private fun updateViewport() {
@@ -1394,7 +1520,8 @@ open class NativeLyricsView @JvmOverloads constructor(
     }
 
     private fun dispatchDrawBody(canvas: Canvas, bottom: Float) {
-        if (verticalFade.shader == null || !fadeOverlapsVisibleContent()) {
+        fadeLayerDrawn = verticalFade.shader != null && fadeOverlapsVisibleContent()
+        if (!fadeLayerDrawn) {
             drawRowsAndDots(canvas)
             return
         }
@@ -1431,15 +1558,18 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (childCount == 0) return false
         // The RecyclerView scrollbar is part of the masked layer while it is shown.
         if (isVerticalScrollBarEnabled) return true
+        val now = SystemClock.uptimeMillis()
         for (i in 0 until childCount) {
             val child = getChildAt(i)
-            val outset = (child as? LyricInkView)?.drawingOutsetPx ?: 0
+            val row = child as? LyricInkView
+            val outset = row?.drawingOutsetPx ?: 0
             val top = child.top + child.translationY - outset
             val bottom = child.bottom + child.translationY + outset
             if (bottom <= 0f || top >= clipBottom) continue
             if (horizontalFadeWidth == 0f) {
                 if (top < topFadeEnd) return true
-            } else if (child.left < horizontalFadeWidth || child.right > width - horizontalFadeWidth) {
+            } else if (if (row == null) child.left < horizontalFadeWidth || child.right > width - horizontalFadeWidth
+                else row.reachesBeyond(horizontalFadeWidth - child.left, width - horizontalFadeWidth - child.left, now)) {
                 return true
             }
         }
@@ -1650,6 +1780,8 @@ open class NativeLyricsView @JvmOverloads constructor(
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): InkHolder {
             val view = if (viewType == 1) LyricInterludeView(parent.context) else LyricInkView(parent.context, theme, glyphInk).apply {
                 onContentLayoutChanged = ::prepareInkResize
+                outOfSight = { row -> this@NativeLyricsView.outOfSight(row) }
+                onReachChanged = { refreshFadeLayer() }
             }
             view.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
             return InkHolder(view)
@@ -1674,6 +1806,10 @@ open class NativeLyricsView @JvmOverloads constructor(
             val position = holder.bindingAdapterPosition
             if (position in rows.indices) applyRowTypography(holder.itemView, position)
             (holder.itemView as? LyricInkView)?.setAnnotations(translation, pronunciation)
+        }
+
+        override fun onViewRecycled(holder: InkHolder) {
+            (holder.itemView as? LyricInkView)?.recycle()
         }
 
         override fun onBindViewHolder(holder: InkHolder, position: Int) = bind(holder, position, keepMotion = false)
@@ -1753,9 +1889,11 @@ open class NativeLyricsView @JvmOverloads constructor(
                 val timed = document?.timing ?: "None"
                 val isCredit = index == null
                 val serial = generation
+                view.measuredRows = rowStore.takeIf { canMeasureAhead }
                 view.bind(line, timed, if (isCredit) credits else "", if (isCredit) attribution else "", false,
                     translation, pronunciation, lyricFontWeight,
                     backgroundAbove = index?.let { timeline?.lines?.getOrNull(it)?.backgroundAbove } == true)
+                view.canPrepareInk = this@NativeLyricsView.isAttachedToWindow && isHardwareAccelerated
                 if (line != null && timed != "None") {
                     view.setOnClickListener {
                         val callback = onSeek
@@ -1784,6 +1922,10 @@ open class NativeLyricsView @JvmOverloads constructor(
             // Binding may happen for an offscreen prefetch or before a row is measured.
             // Only positioned children can enter the distance-blur transition.
             render(holder, row, snap = snapInk || !animate, now = time, positioned = false)
+            // RecyclerView binds the next row in the idle part of a scrolling frame. Complete it there.
+            if (view is LyricInkView && view.canPrepareInk && this@NativeLyricsView.layoutDirection == LAYOUT_DIRECTION_LTR) {
+                view.buildAhead(this@NativeLyricsView.width - paddingLeft - paddingRight)
+            }
         }
     }
 }

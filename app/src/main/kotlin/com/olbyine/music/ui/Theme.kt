@@ -61,6 +61,51 @@ private val OlbyineTypography = Typography().run {
     )
 }
 
+/** 澎湃 OS 的字号与字重取自 miuix 的文字规格：大标题用常规字重，分级靠字号 */
+private val HyperTypography = Typography().run {
+    copy(
+        displaySmall = displaySmall.copy(fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Normal, letterSpacing = 0.sp),
+        headlineMedium = headlineMedium.copy(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+        headlineSmall = headlineSmall.copy(fontSize = 24.sp, lineHeight = 31.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+        titleLarge = titleLarge.copy(fontSize = 20.sp, lineHeight = 27.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+        titleMedium = titleMedium.copy(fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+        titleSmall = titleSmall.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+        bodyLarge = bodyLarge.copy(fontSize = 16.sp, lineHeight = 22.sp, letterSpacing = 0.sp),
+        bodyMedium = bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.sp),
+        bodySmall = bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp, letterSpacing = 0.sp),
+        labelLarge = labelLarge.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+        labelMedium = labelMedium.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+        labelSmall = labelSmall.copy(fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+    )
+}
+
+/** ColorOS 的字号与字重取自 COUI：标题用 550 字重，正文和摘要差三号 */
+private val ColorTypography = Typography().run {
+    val strong = FontWeight(550)
+    copy(
+        displaySmall = displaySmall.copy(fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.sp),
+        headlineMedium = headlineMedium.copy(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.sp),
+        headlineSmall = headlineSmall.copy(fontSize = 24.sp, lineHeight = 31.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+        titleLarge = titleLarge.copy(fontSize = 20.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+        titleMedium = titleMedium.copy(fontSize = 17.sp, lineHeight = 23.sp, fontWeight = strong, letterSpacing = 0.sp),
+        titleSmall = titleSmall.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+        bodyLarge = bodyLarge.copy(fontSize = 16.sp, lineHeight = 22.sp, letterSpacing = 0.sp),
+        bodyMedium = bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.sp),
+        bodySmall = bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp, letterSpacing = 0.sp),
+        labelLarge = labelLarge.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+        labelMedium = labelMedium.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+        labelSmall = labelSmall.copy(fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+    )
+}
+
+/** 切回老版控件时，文字也回到 1.5.1 的那一套 */
+private fun typographyOf(style: com.olbyine.music.data.UiStyle, legacy: Boolean): Typography = when {
+    legacy -> OlbyineTypography
+    style == com.olbyine.music.data.UiStyle.HYPEROS -> HyperTypography
+    style == com.olbyine.music.data.UiStyle.COLOROS -> ColorTypography
+    else -> OlbyineTypography
+}
+
 internal val OverlineStyle = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.2.sp)
 
 @Composable
@@ -72,6 +117,7 @@ fun OlbyineTheme(
     animeTheme: String = "",
     themeAccent: Long = 0L,
     expressive: Boolean = false,
+    legacy: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     OlbyineTokens.expressive = expressive
@@ -132,7 +178,7 @@ fun OlbyineTheme(
             MaterialTheme(
                 colorScheme = finalScheme,
                 shapes = OlbyineShapes,
-                typography = OlbyineTypography,
+                typography = typographyOf(style, legacy),
                 content = content,
             )
         }
@@ -148,8 +194,7 @@ internal fun PlayerTheme(content: @Composable () -> Unit) {
         motionScheme = MaterialTheme.motionScheme,
         shapes = MaterialTheme.shapes,
         typography = MaterialTheme.typography,
-        content = content,
-    )
+    ) { VendorStyleRoot(content) }
 }
 
 internal fun setSystemBarsLight(view: android.view.View, light: Boolean) {
@@ -191,19 +236,38 @@ internal object StylePalettes {
             card = Color.White, high = Color(0xFFEEEEF0), highest = Color(0xFFE5E5EA), lowest = Color.White,
             outline = Color(0xFFC6C6C8), outlineVariant = Color(0xFFE5E5EA),
         )
-        com.olbyine.music.data.UiStyle.COLOROS -> if (dark) Tones(
-            accent = Color(0xFF4F8DFF), onAccent = Color.White, accentContainer = Color(0xFF16305C), onAccentContainer = Color(0xFFD8E5FF),
-            secondary = Color(0xFF8A8A8A), tertiary = Color(0xFF2FC28E),
-            background = Color(0xFF0B0B0C), ink = Color(0xFFF2F2F2), inkVariant = Color(0xFF8C8C8E),
-            card = Color(0xFF1B1B1D), high = Color(0xFF262628), highest = Color(0xFF313134), lowest = Color(0xFF0B0B0C),
-            outline = Color(0xFF3A3A3C), outlineVariant = Color(0xFF2A2A2C),
-        ) else Tones(
-            accent = Color(0xFF1F6BFF), onAccent = Color.White, accentContainer = Color(0xFFE1EBFF), onAccentContainer = Color(0xFF0A3A99),
-            secondary = Color(0xFF8C8C8C), tertiary = Color(0xFF19A974),
-            background = Color(0xFFF4F4F6), ink = Color(0xFF121212), inkVariant = Color(0xFF8A8A8E),
-            card = Color.White, high = Color(0xFFEBEBEE), highest = Color(0xFFE0E0E4), lowest = Color.White,
-            outline = Color(0xFFD5D5D8), outlineVariant = Color(0xFFE6E6E9),
-        )
+        com.olbyine.music.data.UiStyle.COLOROS -> {
+            val palette = if (dark) com.itos.coui.theme.CouiPresets.Dark else com.itos.coui.theme.CouiPresets.Light
+            val bg = palette.background
+            val surface = palette.card.compositeOverOpaque(bg)
+            val ink = palette.onSurface.compositeOverOpaque(surface)
+            Tones(
+                accent = palette.accent, onAccent = palette.onAccent,
+                accentContainer = palette.accent.copy(alpha = .16f).compositeOverOpaque(surface),
+                onAccentContainer = if (dark) Color(0xFFD8E5FF) else Color(0xFF0A3A99),
+                secondary = palette.onSurfaceVariant.compositeOverOpaque(surface),
+                tertiary = if (dark) Color(0xFF2FC28E) else Color(0xFF19A974),
+                background = bg, ink = ink, inkVariant = palette.onSurfaceVariant.compositeOverOpaque(surface),
+                card = surface, high = if (dark) palette.container else palette.onSurface.copy(alpha = .06f).compositeOverOpaque(surface),
+                highest = ink.copy(alpha = .12f).compositeOverOpaque(surface), lowest = if (dark) bg else surface,
+                outline = ink.copy(alpha = .22f).compositeOverOpaque(surface),
+                outlineVariant = palette.outlineVariant.compositeOverOpaque(surface),
+            )
+        }
+        com.olbyine.music.data.UiStyle.HYPEROS -> {
+            val palette = if (dark) top.yukonga.miuix.kmp.theme.darkColorScheme() else top.yukonga.miuix.kmp.theme.lightColorScheme()
+            Tones(
+                accent = palette.primary, onAccent = palette.onPrimary,
+                accentContainer = palette.primary.copy(alpha = .16f).compositeOverOpaque(palette.surfaceContainer),
+                onAccentContainer = if (dark) Color(0xFFD6E6FF) else Color(0xFF0B3D8F),
+                secondary = palette.onSurfaceContainerVariant, tertiary = if (dark) Color(0xFFFF8A3D) else Color(0xFFFF6A00),
+                background = palette.surface, ink = palette.onSurface,
+                inkVariant = palette.onSurfaceVariantSummary.compositeOverOpaque(palette.surfaceContainer),
+                card = palette.surfaceContainer, high = palette.surfaceContainerHigh, highest = palette.surfaceContainerHighest,
+                lowest = if (dark) palette.surface else palette.surfaceContainer,
+                outline = palette.outline, outlineVariant = palette.dividerLine,
+            )
+        }
         else -> if (dark) Tones(
             accent = Color(0xFF3E8BFF), onAccent = Color.White, accentContainer = Color(0xFF14315E), onAccentContainer = Color(0xFFD6E6FF),
             secondary = Color(0xFF8C8C8C), tertiary = Color(0xFFFF8A3D),

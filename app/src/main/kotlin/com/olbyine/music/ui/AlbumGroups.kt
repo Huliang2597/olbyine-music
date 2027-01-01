@@ -41,13 +41,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -57,6 +57,11 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import com.itos.coui.segmentbutton.CouiSegmentedControlDefaults
+import com.itos.coui.effect.couiButtonFeedback
+import top.yukonga.miuix.kmp.basic.TabRowDefaults
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -267,15 +272,45 @@ internal fun AlbumGroupTabs(
         }
     }
     val track = colors.surfaceContainerHigh
-    val ink = colors.onBackground
+    // 液态玻璃、miuix、COUI：整条是一块底板，选中的那格是里面滑动的亮块
+    val miuix = miuixStyle()
+    val coui = couiStyle()
+    val dark = colors.background.luminance() < .5f
+    val liquid = LocalGlasmio.current || miuix || coui
+    // 专辑拖入分组和长按管理需要每一项的实测位置，保留自定义布局与落点动画。
+    val plate = if (coui) CouiSegmentedControlDefaults.containerColor(dark) else track
+    val textStyle = when {
+        coui -> CouiSegmentedControlDefaults.textStyle()
+        miuix -> top.yukonga.miuix.kmp.theme.MiuixTheme.textStyles.body2
+        else -> MaterialTheme.typography.labelLarge
+    }
+    val tabHeight = when {
+        coui -> CouiSegmentedControlDefaults.smallHeight
+        miuix -> TabRowDefaults.TabRowWithContourHeight - 10.dp
+        liquid -> 32.dp
+        else -> 36.dp
+    }
+    val tabShape = when {
+        miuix -> SquircleShape(TabRowDefaults.TabRowWithContourCornerRadius)
+        coui -> com.itos.coui.shape.CouiCapsuleShape
+        else -> CircleShape
+    }
+    val ink = when {
+        miuix -> if (dark) Color.White.copy(alpha = .17f) else colors.surfaceContainerLowest
+        coui -> CouiSegmentedControlDefaults.indicatorColor(dark)
+        liquid -> colors.onBackground.copy(alpha = if (dark) .20f else .12f)
+        else -> colors.onBackground
+    }
     Row(
         modifier
             .onGloballyPositioned { drag.rowBounds = it.boundsInRoot() }
-            .horizontalScroll(scroll)
-            .padding(contentPadding)
+            .then(
+                if (liquid) Modifier.padding(contentPadding).glassPlate(plate).horizontalScroll(scroll).padding(4.dp)
+                else Modifier.horizontalScroll(scroll).padding(contentPadding),
+            )
             .drawBehind {
-                val radius = CornerRadius(size.height / 2f)
-                for (item in items) {
+                val radius = CornerRadius(if (miuix) TabRowDefaults.TabRowWithContourCornerRadius.toPx() else size.height / 2f)
+                if (!liquid) for (item in items) {
                     val (x, width) = bounds[item.id] ?: continue
                     drawRoundRect(track, topLeft = Offset(x, 0f), size = Size(width, size.height), cornerRadius = radius)
                 }
@@ -284,14 +319,14 @@ internal fun AlbumGroupTabs(
                     drawRoundRect(ink, topLeft = Offset(shown.first, 0f), size = Size(shown.second, size.height), cornerRadius = radius)
                 }
             },
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (liquid) 0.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         items.forEach { group ->
             val isSelected = group.id == selected
             val hovered = drag.hover == group.id
             val foreground by animateColorAsState(
-                if (isSelected) colors.background else if (hovered) colors.primary else colors.onSurfaceVariant,
+                if (isSelected) (if (liquid) colors.onBackground else colors.background) else if (hovered) colors.primary else colors.onSurfaceVariant,
                 tween(OlbyineTokens.Motion.standardMs, easing = OlbyineTokens.Motion.easeOut),
                 label = "group-fg",
             )
@@ -307,9 +342,11 @@ internal fun AlbumGroupTabs(
                     pulse.animateTo(0f, spring(dampingRatio = .38f, stiffness = 260f))
                 }
             }
+            val interaction = if (coui) remember { androidx.compose.foundation.interaction.MutableInteractionSource() } else null
             Box(
                 Modifier
-                    .height(36.dp)
+                    .height(tabHeight)
+                    .semantics { this.selected = isSelected }
                     .onPlaced { bounds[group.id] = it.positionInParent().x to it.size.width.toFloat() }
                     .onGloballyPositioned { drag.buttons[group.id] = it.boundsInRoot() }
                     .graphicsLayer {
@@ -317,9 +354,12 @@ internal fun AlbumGroupTabs(
                         scaleX = s
                         scaleY = s
                     }
-                    .clip(CircleShape)
+                    .clip(tabShape)
+                    .then(if (interaction != null) Modifier.couiButtonFeedback(dark, interaction) else Modifier)
                     .background(if (hovered && !isSelected) colors.primary.copy(alpha = .22f) else androidx.compose.ui.graphics.Color.Transparent)
                     .combinedClickable(
+                        interactionSource = interaction,
+                        indication = if (coui) null else androidx.compose.foundation.LocalIndication.current,
                         role = Role.Tab,
                         onLongClick = if (group.id == AlbumGroupStore.DEFAULT) null else ({ onManage(group) }),
                         onClick = { onSelect(group.id) },
@@ -327,19 +367,19 @@ internal fun AlbumGroupTabs(
                     .padding(horizontal = 16.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(group.name, style = MaterialTheme.typography.labelLarge, color = foreground, maxLines = 1)
+                Text(group.name, style = textStyle, color = foreground, maxLines = 1)
             }
         }
         Box(
             Modifier
-                .size(36.dp)
+                .size(tabHeight)
                 .onGloballyPositioned { drag.buttons[AlbumGroupDrag.ADD] = it.boundsInRoot() }
                 .clip(CircleShape)
-                .background(track)
+                .background(if (liquid) androidx.compose.ui.graphics.Color.Transparent else track)
                 .combinedClickable(role = Role.Button, onClick = onAdd),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.Add, contentDescription = "新建分组", tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            StyledIcon(Icons.Rounded.Add, contentDescription = "新建分组", tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
         }
     }
     // 分组被删掉后，别让旧按钮的位置留着参与判定

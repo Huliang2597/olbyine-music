@@ -183,6 +183,7 @@ internal class SpriteDrawer {
         val p = if (add) additive else normal
         p.color = color or 0xff000000.toInt()
         p.alpha = (255 * min(1.0, alpha)).roundToInt()
+        com.olbyine.music.ui.HdrInk.prepare(p)
         matrix.setTranslate(-bmp.width / 2f, -bmp.height / 2f)
         matrix.postScale((aw / bmp.width).toFloat(), (ah / bmp.height).toFloat())
         if (rotation != 0.0) matrix.postRotate(Math.toDegrees(rotation).toFloat())

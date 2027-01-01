@@ -69,7 +69,7 @@ class LyricsHub(
                 }
             } ?: LyricsDocument.Empty.copy(trackId = id)
             val resolved = if (document.lines.isEmpty()) {
-                matchFallback(runCatching { kuwo.song(songId)?.toTrack() }.getOrNull(), id) ?: document
+                matchFallback(kuwo.song(songId)?.toTrack() ?: library.streamedTracks.value.firstOrNull { it.id == id }, id) ?: document
             } else {
                 document
             }

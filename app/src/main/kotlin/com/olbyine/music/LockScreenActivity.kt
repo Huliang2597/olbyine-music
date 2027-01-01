@@ -18,6 +18,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.olbyine.music.ui.LockScreenPlayer
+import com.olbyine.music.ui.boostFrames
 
 /**
  * 锁屏播放界面：播放服务在熄屏时拉起，亮屏后盖在系统锁屏上面。
@@ -45,6 +46,7 @@ class LockScreenActivity : ComponentActivity() {
         requestedOrientation = if (expressive) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         setShowWhenLocked(true)
+        boostFrames()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),

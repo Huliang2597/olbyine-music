@@ -2,6 +2,7 @@ package com.olbyine.music.data
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -21,14 +22,18 @@ data class KuwoSong(
     val original: LxEntry? = null,
     val matchFailure: String = "",
     val source: String = "kw",
+    /** 酷狗、QQ 音乐、咪咕的歌交给脚本时要用的其他编号，见 [LxSongRef] */
+    val extra: String = "",
 ) {
     val isMatched: Boolean get() = id > 0L
     val mediaId: String get() = if (source == "wy") "ncm:$id" else trackId(id)
     val storageId: Long get() = if (source == "wy") -id else id
+    /** 下载记录用的编号：网易云的歌用正数、和网易云页面里下载的是同一条，酷我的用负数，两边不会撞号 */
+    val downloadId: Long get() = -storageId
 
     fun toTrack(): Track = Track(
         id = mediaId,
-        uri = if (source == "wy") "ncm://song/$id?lx=1" else "kw://song/$id",
+        uri = if (source == "wy") "ncm://song/$id?lx=1" else LxSongRef.uri(id, extra),
         title = title.ifBlank { "未知歌曲" },
         artist = artist.ifBlank { "未知艺术家" },
         album = album.ifBlank { "未知专辑" },
@@ -73,7 +78,11 @@ data class KuwoPlaylist(
     val creator: String,
     val tags: String,
     val description: String = "",
-)
+    val source: String = "kw",
+) {
+    /** 各平台的歌单编号会重复，合在一起显示时要带上平台 */
+    val key: String get() = "$source:$id"
+}
 
 data class KuwoCollection(
     val title: String,
@@ -134,10 +143,23 @@ class KuwoClient(private val context: Context) {
         }
     }
 
+    private val rowCovers = java.util.concurrent.ConcurrentHashMap<Long, String>()
+
+    /** 榜单和部分歌单的接口不带单曲封面，按歌曲 id 补查；查到的记住 */
+    suspend fun rowCover(id: Long): String? = if (LxSongRef.isForeign(id)) known[id]?.coverUrl else rowCovers[id] ?: withContext(Dispatchers.IO) {
+        runCatching { get("http://artistpicserver.kuwo.cn/pic.web?corp=kuwo&type=rid_pic&pictype=500&size=500&rid=$id").trim() }
+            .getOrNull()?.takeIf { it.startsWith("http") }?.also { rowCovers[id] = it }
+    }
+
     suspend fun coverFor(id: Long, title: String, artist: String): String? = withContext(Dispatchers.IO) {
         known[id]?.coverUrl?.takeIf { it.isNotBlank() }?.let { return@withContext it }
         runCatching {
             val results = search(listOf(title, artist).filter(String::isNotBlank).joinToString(" "), 0, 10)
+            if (LxSongRef.isForeign(id)) {
+                // 酷我没有别的平台的编号，只认同名的歌
+                val wanted = OnlineMetadataRepository.normalize(title)
+                return@runCatching results.firstOrNull { OnlineMetadataRepository.normalize(it.title) == wanted }?.coverUrl
+            }
             results.firstOrNull { it.id == id }?.coverUrl ?: results.firstOrNull()?.coverUrl
         }.getOrNull()
     }
@@ -254,27 +276,49 @@ class KuwoClient(private val context: Context) {
             }
         }
 
-    suspend fun board(bandId: String, page: Int = 0): KuwoCollection = withContext(Dispatchers.IO) {
-        val body = get("http://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&pn=$page&rn=100&type=bang&data=content&id=$bandId&show_copyright_off=0&pcmp4=1&isbang=1")
+    /** 榜单 / 歌单一页一页读，读到多少先给多少，直到读完 */
+    fun boardPages(bandId: String): kotlinx.coroutines.flow.Flow<KuwoCollection> = pages(BOARD_PAGE) { boardPage(bandId, it) }
+
+    fun playlistPages(id: Long): kotlinx.coroutines.flow.Flow<KuwoCollection> = pages(PLAYLIST_PAGE) { playlistPage(id, it) }
+
+    internal fun pages(limit: Int, load: (Int) -> Pair<KuwoCollection, Int>): kotlinx.coroutines.flow.Flow<KuwoCollection> = kotlinx.coroutines.flow.flow {
+        var (all, count) = load(0)
+        emit(all)
+        var page = 1
+        while (count >= limit && page < MAX_PAGES) {
+            // 后面的页读失败就停在已经读到的地方，不影响前面的
+            val (part, size) = runCatching { load(page) }.getOrNull() ?: break
+            val known = all.songs.mapTo(HashSet()) { it.id }
+            val fresh = part.songs.filter { known.add(it.id) }
+            if (fresh.isEmpty()) break
+            all = all.copy(songs = all.songs + fresh)
+            emit(all)
+            count = size
+            page++
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private fun boardPage(bandId: String, page: Int): Pair<KuwoCollection, Int> {
+        val body = get("http://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&pn=$page&rn=$BOARD_PAGE&type=bang&data=content&id=$bandId&show_copyright_off=0&pcmp4=1&isbang=1")
         val root = JSONObject(body)
         val songs = root.optJSONArray("musiclist").songs()
-        KuwoCollection(
+        return KuwoCollection(
             title = root.firstText("name", "leader").ifBlank { BOARDS.firstOrNull { it.id == bandId }?.name.orEmpty() },
             // v9_pic2 是 120px 缩略图，换成 500px 免得详情页封面发虚
             coverUrl = root.firstText("v9_pic2", "pic").takeIf { it.startsWith("http") }?.replace("/120/", "/500/"),
             songs = songs,
             description = root.firstText("info"),
-        )
+        ) to (root.optJSONArray("musiclist")?.length() ?: 0)
     }
 
-    suspend fun playlist(id: Long, page: Int = 0): KuwoCollection = withContext(Dispatchers.IO) {
+    private fun playlistPage(id: Long, page: Int): Pair<KuwoCollection, Int> {
         val body = get(
-            "http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=$id&pn=$page&rn=200&encode=utf8" +
+            "http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=$id&pn=$page&rn=$PLAYLIST_PAGE&encode=utf8" +
                 "&keyset=pl2012&identity=kuwo&pcmp4=1&vipver=MUSIC_9.0.5.0_W1&newver=1",
         )
         val root = JSONObject(body)
         val songs = root.optJSONArray("musiclist").songs()
-        KuwoCollection(
+        return KuwoCollection(
             title = root.firstText("title", "name").ifBlank { "歌单 $id" },
             coverUrl = root.firstText("pic").takeIf { it.startsWith("http") },
             songs = songs,
@@ -283,7 +327,7 @@ class KuwoClient(private val context: Context) {
                 root.firstText("tag").takeIf { it.isNotBlank() },
                 root.firstText("info").takeIf { it.isNotBlank() }?.take(80),
             ).joinToString(" · "),
-        )
+        ) to (root.optJSONArray("musiclist")?.length() ?: 0)
     }
 
     suspend fun playUrl(id: Long, quality: String = "320k"): String = withContext(Dispatchers.IO) { playUrlBlocking(id, quality) }
@@ -301,10 +345,20 @@ class KuwoClient(private val context: Context) {
                 },
             )
         }
+        if (isPromptAudio(body, known[id]?.durationMs ?: 0L)) error("酷我内置直链目前只返回提示音，取不到这首歌。请启用洛雪自定义源")
         return body
     }
 
+    private fun isPromptAudio(url: String, durationMs: Long): Boolean = runCatching {
+        client.newCall(Request.Builder().url(url).header("User-Agent", UA).header("Range", "bytes=0-1").build()).execute().use { response ->
+            response.isSuccessful && PromptAudio.matches(
+                PromptAudio.totalBytes(response.code, response.header("Content-Range"), response.header("Content-Length")), durationMs,
+            )
+        }
+    }.getOrDefault(false)
+
     suspend fun lyrics(id: Long): StoredLyrics? = withContext(Dispatchers.IO) {
+        if (LxSongRef.isForeign(id)) return@withContext null
         val raw = getBytes("http://mlyric.kuwo.cn/mobi.s?f=web&type=lyric&lrcx=1&rid=$id&encode=utf8")
             ?: return@withContext null
         val text = decodeLyric(raw) ?: return@withContext null
@@ -438,6 +492,11 @@ class KuwoClient(private val context: Context) {
 
     fun song(id: Long): KuwoSong? = known[id]
 
+    /** 记住别处读到的洛雪歌曲，播放和找歌词时能查到歌名、歌手 */
+    fun remember(songs: List<KuwoSong>) {
+        songs.forEach { if (it.isMatched && it.source != "wy") known[it.id] = it }
+    }
+
     /**
      * 酷我三个接口的字段名不一致：搜索返回大写（SONGNAME/DURATION），榜单和歌单返回小写（name/song_duration），
      * 所以这里按优先级逐个取，避免某一类列表整体解析成空。
@@ -525,6 +584,9 @@ class KuwoClient(private val context: Context) {
 
     companion object {
         private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
+        private const val BOARD_PAGE = 100
+        private const val PLAYLIST_PAGE = 200
+        private const val MAX_PAGES = 30
         private val LINE_STAMP = Regex("^\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?]")
         private val WORD_TAG = Regex("<(-?\\d+),(-?\\d+)(?:,-?\\d+)?>")
         private val KUWO_TAG = Regex("^\\[kuwo:(\\d+)]$")

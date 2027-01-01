@@ -17,6 +17,7 @@
 #include <linux/usb/ch9.h>
 #include <android/log.h>
 #include "olbyine_usb_diagnostics.h"
+#include "olbyine_dsd.h"
 
 #define TAG "OlbyineUsb"
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
@@ -25,8 +26,6 @@
 #define DATA_URBS 16
 #define FEEDBACK_URBS 2
 #define MAX_PACKETS_PER_URB 64
-
-enum { IN_S16 = 1, IN_S24 = 2, IN_S32 = 3, IN_FLOAT = 4 };
 
 typedef struct {
     struct usbdevfs_urb *urb;
@@ -59,6 +58,9 @@ typedef struct {
     int fb_microframes;
     int dither;
     uint32_t rng;
+    /* DSD_OFF / DSD_DOP / DSD_NATIVE；DoP 标记在送出前才盖上，静音和欠载时也不会断 */
+    int dsd;
+    unsigned int dop_phase;
 
     uint8_t *ring;
     size_t ring_frames;
@@ -141,31 +143,6 @@ static void diagnostic_snapshot(stream_t *s, long long values[USB_DIAG_VALUES]) 
 static void set_error(stream_t *s, const char *what, int err) {
     snprintf(s->error, sizeof(s->error), "%s: %s (%d)", what, strerror(err), err);
     LOGW("%s", s->error);
-}
-
-static inline int32_t read_sample(const uint8_t *p, int encoding) {
-    switch (encoding) {
-        case IN_S16: return (int32_t)((uint32_t)(uint16_t)(p[0] | (p[1] << 8)) << 16);
-        case IN_S24: return (int32_t)(((uint32_t)p[0] << 8) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 24));
-        case IN_S32: return (int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
-        case IN_FLOAT: {
-            float f;
-            memcpy(&f, p, 4);
-            double v = (double)f * 2147483648.0;
-            if (v >= 2147483647.0) return INT32_MAX;
-            if (v <= -2147483648.0) return INT32_MIN;
-            return (int32_t)lrint(v);
-        }
-        default: return 0;
-    }
-}
-
-static inline int in_bytes(int encoding) {
-    switch (encoding) {
-        case IN_S16: return 2;
-        case IN_S24: return 3;
-        default: return 4;
-    }
 }
 
 static inline int32_t apply_gain(int32_t v, float gain) {
@@ -271,7 +248,8 @@ static void fill_data_urb(stream_t *s, slot_t *slot) {
             available -= run;
         }
         if (copy < frames) {
-            memset(dst + copy * s->frame_bytes, 0, (size_t)(frames - copy) * s->frame_bytes);
+            /* 暂停、预缓冲和欠载时：PCM 送 0；DSD 要送 DSD 静音，送 0 会让 DAC 退出 DSD 模式并“啪”一声 */
+            memset(dst + copy * s->frame_bytes, s->dsd ? DSD_SILENCE : 0, (size_t)(frames - copy) * s->frame_bytes);
             /* 真正的欠载（在播且不是播放末尾）：记一次，并回到预缓冲状态，宁可短暂停顿也不碎响 */
             if (!paused && primed && !atomic_load(&s->draining)) {
                 atomic_fetch_add(&s->underruns, 1);
@@ -279,6 +257,7 @@ static void fill_data_urb(stream_t *s, slot_t *slot) {
                 primed = 0;
             }
         }
+        if (s->dsd == DSD_DOP) dop_stamp(dst, frames, s->dev_channels, s->dev_subslot, &s->dop_phase);
         real += copy;
         usb_diag_fill(&s->diagnostics, frames, copy, paused);
         urb->iso_frame_desc[i].length = (unsigned int)bytes;
@@ -482,11 +461,12 @@ JNIEXPORT jint JNICALL JNI(nativeReset)(JNIEnv *env, jclass clazz, jint fd) {
 JNIEXPORT jlong JNICALL JNI(nativeStart)(
     JNIEnv *env, jclass clazz, jint fd, jint endpoint, jint max_packet, jint packets_per_sec,
     jint subslot, jint bits, jint channels, jint rate, jint in_rate, jint fb_endpoint, jint fb_size,
-    jint fb_high_speed, jint fb_microframes, jint ring_ms, jint dither, jboolean diagnostics_enabled) {
+    jint fb_high_speed, jint fb_microframes, jint ring_ms, jint dither, jint dsd, jboolean diagnostics_enabled) {
     if (subslot < 2 || subslot > 4 || channels < 1 || channels > 8 || rate < 8000 || rate > 768000 ||
         packets_per_sec < 1000 || max_packet <= 0) {
         return 0;
     }
+    if ((dsd == DSD_DOP && (subslot < 3 || bits < 24)) || (dsd == DSD_NATIVE && subslot != 4)) return 0;
     stream_t *s = (stream_t *)calloc(1, sizeof(stream_t));
     if (!s) return 0;
     usb_diag_init(&s->diagnostics);
@@ -509,6 +489,7 @@ JNIEXPORT jlong JNICALL JNI(nativeStart)(
     s->fb_high_speed = fb_high_speed;
     s->fb_microframes = fb_microframes > 0 ? fb_microframes : 1;
     s->dither = dither ? 1 : 0;
+    s->dsd = dsd;
     s->rng = 0x9E3779B9u ^ (uint32_t)rate;
     s->nominal_fpp = (double)rate / (double)packets_per_sec;
     atomic_store(&s->feedback_fpp, 0.0);
@@ -567,6 +548,15 @@ JNIEXPORT jint JNICALL JNI(nativeWrite)(
     size_t write = atomic_load_explicit(&s->write_pos, memory_order_relaxed);
     size_t read = atomic_load_explicit(&s->read_pos, memory_order_acquire);
     size_t space = s->ring_frames - (write - read);
+    if (s->dsd) {
+        /* DSD：不重采样、不调音量、不加抖动，只搬运；gain 为 0 表示静音 */
+        size_t used = 0;
+        size_t out = dsd_write(s->ring, s->ring_frames, write, space, s->frame_bytes, s->dev_subslot, s->dev_channels,
+            s->dsd, base + offset, frames_in, in_channels, encoding, gain <= 0.0f, &used);
+        atomic_store_explicit(&s->write_pos, write + out, memory_order_release);
+        usb_diag_write(&s->diagnostics, (long long)used, (long long)out);
+        return (jint)(used * in_frame);
+    }
     if (s->in_rate != s->rate) {
         double step = (double)s->in_rate / (double)s->rate;
         size_t max_in = space > 2 ? (size_t)((double)(space - 2) * step) : 0;

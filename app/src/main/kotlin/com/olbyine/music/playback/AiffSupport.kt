@@ -68,6 +68,9 @@ internal data class AiffTags(
     val year: Int,
     val track: Int,
     val picture: ByteArray?,
+    val albumArtist: String? = null,
+    val composer: String? = null,
+    val disc: Int = 0,
 ) {
     companion object {
         fun read(input: InputStream): AiffTags? {
@@ -97,6 +100,9 @@ internal data class AiffTags(
                 year = ((id3?.get("TDRC") ?: id3?.get("TYER")) as? String)?.take(4)?.toIntOrNull() ?: 0,
                 track = (id3?.get("TRCK") as? String)?.substringBefore('/')?.trim()?.toIntOrNull() ?: 0,
                 picture = id3?.get("APIC") as? ByteArray,
+                albumArtist = (id3?.get("TPE2") as? String)?.takeIf(String::isNotBlank),
+                composer = (id3?.get("TCOM") as? String)?.takeIf(String::isNotBlank),
+                disc = (id3?.get("TPOS") as? String)?.substringBefore('/')?.trim()?.toIntOrNull() ?: 0,
             )
         }
     }

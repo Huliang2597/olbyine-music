@@ -99,7 +99,8 @@ class ExternalMediaMonitor(private val context: Context) {
 
     private fun pick(sessions: List<MediaController>) {
         val own = context.packageName
-        val candidates = sessions.filter { it.packageName != own && it.metadata != null }
+        // 锁屏歌词助手转出去的就是 Olbyine 自己在放的歌，包名却是别的播放器，不能当成外部播放
+        val candidates = sessions.filter { it.packageName != own && it.metadata != null && !LockCard.isHelper(context, it.packageName) }
         val chosen = candidates.sortedWith(
             compareByDescending<MediaController> { it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING }
                 .thenBy { KNOWN_PLAYERS.keys.indexOf(it.packageName).let { i -> if (i < 0) Int.MAX_VALUE else i } },

@@ -12,9 +12,9 @@ android {
     defaultConfig {
         applicationId 'com.olbyine.music'
         minSdk 29
-        targetSdk 36
-        versionCode 151
-        versionName '1.5.1'
+        targetSdk 37
+        versionCode 152
+        versionName '1.5.2'
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
         externalNativeBuild {
             cmake {
@@ -132,12 +132,69 @@ dependencies {
 
     implementation 'com.google.guava:guava:33.3.1-android'
     implementation 'com.google.zxing:core:3.5.3'
+    // 词幕（Lyricon）状态栏歌词。先停在这一版，和 0.1.85 的通信接口相同，没有必须升级的理由
+    implementation 'io.github.proify.lyricon:provider:0.1.70'
+    // iOS 27 液态玻璃（Glasmio）。图标包换成自己的 :glasmio-icons，原包带着 75 MB 的 Apple 图形
+    implementation 'io.github.neoruaa.glasmio:glasmio-ui:0.1.8'
+    // 澎湃风格的控件（miuix），安卓 7 起可用，全部支持的系统上都走它
+    implementation 'top.yukonga.miuix.kmp:miuix-ui-android:0.9.4'
+    implementation 'top.yukonga.miuix.kmp:miuix-icons-android:0.9.4'
+    // ColorOS 风格的控件（COUI-Kit），要求安卓 12，更低的系统继续用自己画的（见 CouiBridge.kt）
+    implementation 'io.github.itoseo:coui:17.0.3'
 
 
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
     // 只用于在电脑上离线画出 MV 歌词的画面做检查，不进 APK
     testImplementation 'org.robolectric:robolectric:4.14.1'
+}
+
+configurations.configureEach {
+    resolutionStrategy.dependencySubstitution {
+        substitute module('io.github.neoruaa.glasmio:glasmio-glass') using project(':glasmio-glass')
+        substitute module('io.github.neoruaa.glasmio:glasmio-icons') using project(':glasmio-icons')
+    }
+}
+
+// Glasmio 用安卓 37.1 编译，只多要求一个小版本的 SDK；它的渲染只用到安卓 13 的接口
+tasks.matching { it.name.startsWith('check') && it.name.endsWith('AarMetadata') }.configureEach { enabled = false }
+
+// 安卓 15 起，系统安装应用时会读包里的 assets/art-profile/baseline.prof，当场把清单里的代码编译好。
+// 构建工具只放了给旧系统用的 assets/dexopt 那份，要等手机闲着充电时才编译；这里把同一份清单按系统认的格式和位置再放一次。
+abstract class EmbedArtProfile extends DefaultTask {
+    @InputFiles @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getMetadata()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutput()
+
+    @TaskAction
+    void embed() {
+        def target = new File(output.get().asFile, 'art-profile/baseline.prof')
+        target.parentFile.mkdirs()
+        def header = 'pro\u0000015\u0000'.getBytes('ISO-8859-1')
+        def found = metadata.get().asFileTree.files.sort { it.path }.findResult { file ->
+            if (!file.name.endsWith('.dm')) return null
+            new java.util.zip.ZipFile(file).withCloseable { zip ->
+                def entry = zip.getEntry('primary.prof')
+                def bytes = entry == null ? null : zip.getInputStream(entry).bytes
+                bytes != null && bytes.length > 8 && Arrays.equals(Arrays.copyOf(bytes, 8), header) ? bytes : null
+            }
+        }
+        if (found == null) throw new GradleException('没有找到 015 格式的编译清单')
+        target.bytes = found
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType('release')) { variant ->
+        def compileProfile = 'compile' + variant.name.capitalize() + 'ArtProfile'
+        def embed = tasks.register('embed' + variant.name.capitalize() + 'ArtProfile', EmbedArtProfile) {
+            dependsOn(compileProfile)
+            metadata.set(project.provider { tasks.named(compileProfile).get() }.flatMap { it.dexMetadataDirectory })
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(embed) { it.output }
+    }
 }
 
 kotlin {

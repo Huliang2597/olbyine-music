@@ -40,6 +40,9 @@ class SettingsRepository(context: Context) {
 
     fun setStatusBarLyricsEnabled(value: Boolean) = update { it.copy(statusBarLyricsEnabled = value) }
 
+    fun setLyriconLyrics(value: Boolean) = update { it.copy(lyriconLyrics = value) }
+    fun setLockScreenLyrics(value: Boolean) = update { it.copy(lockScreenLyrics = value) }
+
     fun setAutomaticLyricsEnabled(value: Boolean) = update { it.copy(automaticLyricsEnabled = value) }
 
     fun setLyricPreviewEnabled(value: Boolean) = update { it.copy(showLyricPreview = value) }
@@ -60,11 +63,21 @@ class SettingsRepository(context: Context) {
 
     fun setLiquidGlassEnabled(value: Boolean) = update { it.copy(liquidGlassEnabled = value) }
 
+    fun setLegacyGlassRenderer(value: Boolean) = update { it.copy(legacyGlassRenderer = value) }
+
+    fun setDockMinimize(value: Boolean) = update { it.copy(dockMinimize = value) }
+
+    fun setScrollEdgeBar(value: Boolean) = update { it.copy(scrollEdgeBar = value) }
+
+    fun setHdrHighlights(value: Boolean) = update { it.copy(hdrHighlights = value) }
+
     fun setDynamicAccentEnabled(value: Boolean) = update { it.copy(dynamicAccentEnabled = value) }
 
     fun setPlayerGlassButtons(value: Boolean) = update { it.copy(playerGlassButtons = value) }
 
     fun setGlassPopups(value: Boolean) = update { it.copy(glassPopups = value) }
+
+    fun setPopupBlur(value: Boolean) = update { it.copy(popupBlur = value) }
 
     fun setGlassTuning(highlight: Float, blur: Float, opacity: Float, refraction: Float, gyro: Boolean) = update {
         it.copy(glassHighlight = highlight, glassBlur = blur, glassOpacity = opacity, glassRefraction = refraction, glassGyro = gyro)
@@ -116,7 +129,7 @@ class SettingsRepository(context: Context) {
     fun setShowSourceSwitch(value: Boolean) = update { it.copy(showSourceSwitch = value) }
 
 
-    fun setBackgroundStyle(value: String) = update { it.copy(backgroundStyle = when (value) { "amll", "off" -> value; else -> "ios" }) }
+    fun setBackgroundStyle(value: String) = update { it.copy(backgroundStyle = when (value) { "amll", "aurora", "silk", "water", "stars", "bokeh", "still", "off" -> value; else -> "ios" }) }
 
     fun setUiStyle(value: UiStyle) = update { it.copy(uiStyle = value) }
 
@@ -134,6 +147,7 @@ class SettingsRepository(context: Context) {
 
     fun setImportMinDuration(seconds: Int) = update { it.copy(importMinDurationSec = seconds.coerceIn(0, 600)) }
     fun setImportSkipDuplicates(value: Boolean) = update { it.copy(importSkipDuplicates = value) }
+    fun setAutoScanFolders(value: Boolean) = update { it.copy(autoScanFolders = value) }
     fun setAutoCompleteMetadata(value: Boolean) = update { it.copy(autoCompleteMetadata = value) }
     fun setHapticArea(area: Int, enabled: Boolean) = update {
         it.copy(hapticAreas = if (enabled) it.hapticAreas or area else it.hapticAreas and area.inv())
@@ -166,6 +180,11 @@ class SettingsRepository(context: Context) {
     fun setUsbDither(value: Boolean) = update { it.copy(usbDither = value) }
     fun setUsbBufferMs(value: Int) = update { it.copy(usbBufferMs = value.coerceIn(80, 1_000)) }
     fun setUsbVolumeMode(value: UsbVolumeMode) = update { it.copy(usbVolumeMode = value) }
+    fun setUsbDsdMode(value: com.olbyine.music.playback.usb.UsbDsdMode) = update { it.copy(usbDsdMode = value) }
+    fun setUsbVolumeSteps(value: Int) = update { it.copy(usbVolumeSteps = value) }
+
+    fun setUsbVolumeKeyStep(value: Int) = update { it.copy(usbVolumeKeyStep = value) }
+
     fun setUsbMaxVolume(value: Int) = update { it.copy(usbMaxVolume = value.coerceIn(10, 100)) }
     fun setNeteaseOnline(value: Boolean) = update { it.copy(neteaseOnline = value) }
 
@@ -179,11 +198,19 @@ class SettingsRepository(context: Context) {
 
     fun setDownloadAskDuplicates(value: Boolean) = update { it.copy(downloadAskDuplicates = value) }
 
+    fun setDownloadParallel(value: Int) = update { it.copy(downloadParallel = value) }
+    fun setCacheLimit(value: Int) = update { it.copy(cacheLimitMb = value) }
+
     fun setKuwoQualityWifi(value: String) = update { it.copy(kuwoQualityWifi = value) }
 
     fun setKuwoQualityMobile(value: String) = update { it.copy(kuwoQualityMobile = value) }
 
+    fun setLxPlaybackSource(value: String) = update { it.copy(lxPlaybackSource = LxPlaybackSource.normalize(value)) }
+
+    fun setLxSearchSource(value: String) = update { it.copy(lxSearchSource = LxSearchSource.normalize(value)) }
+
     fun setOpenPlayerOnPlay(value: Boolean) = update { it.copy(openPlayerOnPlay = value) }
+    fun setAutoPlayOnLaunch(value: Boolean) = update { it.copy(autoPlayOnLaunch = value) }
 
     fun setAutoUpdateCheck(value: Boolean) = update { it.copy(autoUpdateCheck = value) }
     fun setNeteaseQualityWifi(value: String) = update { it.copy(neteaseQualityWifi = value) }
@@ -217,6 +244,8 @@ class SettingsRepository(context: Context) {
             .putFloat(KEY_LYRIC_ALIGN, next.lyricAlignPosition)
             .putBoolean(KEY_HAPTICS, next.hapticsEnabled)
             .putBoolean(KEY_STATUS_BAR_LYRICS, next.statusBarLyricsEnabled)
+            .putBoolean(KEY_LYRICON_LYRICS, next.lyriconLyrics)
+            .putBoolean(KEY_LOCK_SCREEN_LYRICS, next.lockScreenLyrics)
             .putBoolean(KEY_AUTOMATIC_LYRICS, next.automaticLyricsEnabled)
             .putBoolean(KEY_LYRIC_PREVIEW, next.showLyricPreview)
             .putBoolean(KEY_FULL_SCREEN_COVER, next.fullScreenCover)
@@ -226,9 +255,14 @@ class SettingsRepository(context: Context) {
             .putString(KEY_LYRIC_FONT_PATH, next.lyricFontPath)
             .putBoolean(KEY_USB_BIT_PERFECT, next.usbBitPerfectEnabled)
             .putBoolean(KEY_LIQUID_GLASS, next.liquidGlassEnabled)
+            .putBoolean(KEY_LEGACY_GLASS_RENDERER, next.legacyGlassRenderer)
+            .putBoolean(KEY_DOCK_MINIMIZE, next.dockMinimize)
+            .putBoolean(KEY_SCROLL_EDGE_BAR, next.scrollEdgeBar)
+            .putBoolean(KEY_HDR_HIGHLIGHTS, next.hdrHighlights)
             .putBoolean(KEY_DYNAMIC_ACCENT, next.dynamicAccentEnabled)
             .putBoolean(KEY_PLAYER_GLASS_BUTTONS, next.playerGlassButtons)
             .putBoolean(KEY_GLASS_POPUPS, next.glassPopups)
+            .putBoolean(KEY_POPUP_BLUR, next.popupBlur)
             .putFloat("glass_highlight", next.glassHighlight)
             .putFloat("glass_blur", next.glassBlur)
             .putFloat("glass_opacity", next.glassOpacity)
@@ -274,6 +308,7 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_USB_DIRECT, next.usbDirectDriver)
             .putInt(KEY_IMPORT_MIN, next.importMinDurationSec)
             .putBoolean(KEY_IMPORT_DUPLICATES, next.importSkipDuplicates)
+            .putBoolean(KEY_AUTO_SCAN, next.autoScanFolders)
             .putBoolean(KEY_AUTO_METADATA, next.autoCompleteMetadata)
             .putInt(KEY_HAPTIC_AREAS, next.hapticAreas)
             .putBoolean(KEY_ARTWORK_BACKDROP, next.artworkBackdrop)
@@ -296,15 +331,23 @@ class SettingsRepository(context: Context) {
             .putInt(KEY_USB_BUFFER, next.usbBufferMs)
             .putString(KEY_USB_VOLUME_MODE, next.usbVolumeMode.name)
             .putInt(KEY_USB_MAX_VOLUME, next.usbMaxVolume)
+            .putInt(KEY_USB_VOLUME_STEPS, next.usbVolumeSteps)
+            .putInt(KEY_USB_VOLUME_KEY_STEP, next.usbVolumeKeyStep)
+            .putString(KEY_USB_DSD_MODE, next.usbDsdMode.name)
             .putBoolean(KEY_NETEASE_ONLINE, next.neteaseOnline)
             .putString(KEY_NETEASE_DOWNLOAD_QUALITY, next.neteaseDownloadQuality)
             .putBoolean(KEY_NETEASE_DOWNLOAD_LYRICS, next.neteaseDownloadLyrics)
             .putBoolean(KEY_NETEASE_DOWNLOAD_COVER, next.neteaseDownloadCover)
             .putBoolean(KEY_DOWNLOAD_SKIP_DUPLICATES, next.downloadSkipDuplicates)
             .putBoolean(KEY_DOWNLOAD_ASK_DUPLICATES, next.downloadAskDuplicates)
+            .putInt(KEY_DOWNLOAD_PARALLEL, next.downloadParallel)
+            .putInt(KEY_CACHE_LIMIT, next.cacheLimitMb)
             .putString(KEY_KUWO_QUALITY_WIFI, next.kuwoQualityWifi)
             .putString(KEY_KUWO_QUALITY_MOBILE, next.kuwoQualityMobile)
+            .putString(KEY_LX_PLAYBACK_SOURCE, next.lxPlaybackSource)
+            .putString(KEY_LX_SEARCH_SOURCE, next.lxSearchSource)
             .putBoolean(KEY_OPEN_PLAYER_ON_PLAY, next.openPlayerOnPlay)
+            .putBoolean(KEY_AUTO_PLAY, next.autoPlayOnLaunch)
             .putBoolean(KEY_AUTO_UPDATE, next.autoUpdateCheck)
             .putString(KEY_NETEASE_QUALITY_WIFI, next.neteaseQualityWifi)
             .putString(KEY_NETEASE_QUALITY_MOBILE, next.neteaseQualityMobile)
@@ -352,6 +395,8 @@ class SettingsRepository(context: Context) {
             lyricAlignPosition = f(KEY_LYRIC_ALIGN, .5f).coerceIn(.15f, .85f),
             hapticsEnabled = b(KEY_HAPTICS, true),
             statusBarLyricsEnabled = b(KEY_STATUS_BAR_LYRICS, false),
+            lyriconLyrics = b(KEY_LYRICON_LYRICS, false),
+            lockScreenLyrics = b(KEY_LOCK_SCREEN_LYRICS, true),
             automaticLyricsEnabled = b(KEY_AUTOMATIC_LYRICS, false),
             showLyricPreview = b(KEY_LYRIC_PREVIEW, true),
             fullScreenCover = b(KEY_FULL_SCREEN_COVER, false),
@@ -361,11 +406,17 @@ class SettingsRepository(context: Context) {
             lyricFontPath = s(KEY_LYRIC_FONT_PATH, null),
             usbBitPerfectEnabled = b(KEY_USB_BIT_PERFECT, true),
             liquidGlassEnabled = b(KEY_LIQUID_GLASS, false),
+            legacyGlassRenderer = b(KEY_LEGACY_GLASS_RENDERER, false),
+            dockMinimize = b(KEY_DOCK_MINIMIZE, true),
+            scrollEdgeBar = b(KEY_SCROLL_EDGE_BAR, true),
+            hdrHighlights = b(KEY_HDR_HIGHLIGHTS, false),
             dynamicAccentEnabled = b(KEY_DYNAMIC_ACCENT, true),
             playerGlassButtons = b(KEY_PLAYER_GLASS_BUTTONS, true),
             glassPopups = b(KEY_GLASS_POPUPS, true),
+            // 以前关掉「弹窗背景模糊」存成整体模糊强度 0，把播放页按钮、底栏的玻璃也一起关了
+            popupBlur = b(KEY_POPUP_BLUR, f("glass_blur", 1f) > 0f),
             glassHighlight = f("glass_highlight", 1f),
-            glassBlur = f("glass_blur", 1f),
+            glassBlur = f("glass_blur", 1f).takeIf { it > 0f } ?: 1f,
             glassOpacity = f("glass_opacity", 1f),
             glassRefraction = f("glass_refraction", 1f),
             glassGyro = b("glass_gyro", true),
@@ -409,6 +460,7 @@ class SettingsRepository(context: Context) {
             albumOrder = s(KEY_ALBUM_ORDER, null)?.split('\n')?.filter(String::isNotEmpty).orEmpty(),
             importMinDurationSec = i(KEY_IMPORT_MIN, 30),
             importSkipDuplicates = b(KEY_IMPORT_DUPLICATES, true),
+            autoScanFolders = b(KEY_AUTO_SCAN, false),
             autoCompleteMetadata = b(KEY_AUTO_METADATA, true),
             hapticAreas = i(KEY_HAPTIC_AREAS, HapticArea.DEFAULT),
             artworkBackdrop = b(KEY_ARTWORK_BACKDROP, true),
@@ -433,15 +485,24 @@ class SettingsRepository(context: Context) {
             usbBufferMs = i(KEY_USB_BUFFER, 240),
             usbVolumeMode = runCatching { UsbVolumeMode.valueOf(s(KEY_USB_VOLUME_MODE, null) ?: "HARDWARE") }.getOrDefault(UsbVolumeMode.HARDWARE),
             usbMaxVolume = i(KEY_USB_MAX_VOLUME, 100),
+            usbVolumeSteps = i(KEY_USB_VOLUME_STEPS, 100),
+            usbVolumeKeyStep = i(KEY_USB_VOLUME_KEY_STEP, 4),
+            usbDsdMode = runCatching { com.olbyine.music.playback.usb.UsbDsdMode.valueOf(s(KEY_USB_DSD_MODE, null) ?: "AUTO") }
+                .getOrDefault(com.olbyine.music.playback.usb.UsbDsdMode.AUTO),
             neteaseOnline = b(KEY_NETEASE_ONLINE, true),
             neteaseDownloadQuality = s(KEY_NETEASE_DOWNLOAD_QUALITY, null) ?: "exhigh",
             neteaseDownloadLyrics = b(KEY_NETEASE_DOWNLOAD_LYRICS, true),
             neteaseDownloadCover = b(KEY_NETEASE_DOWNLOAD_COVER, false),
             downloadSkipDuplicates = b(KEY_DOWNLOAD_SKIP_DUPLICATES, false),
             downloadAskDuplicates = b(KEY_DOWNLOAD_ASK_DUPLICATES, true),
+            downloadParallel = i(KEY_DOWNLOAD_PARALLEL, DownloadGate.DEFAULT_LIMIT).coerceAtLeast(0),
+            cacheLimitMb = i(KEY_CACHE_LIMIT, CacheLimit.DEFAULT_MB).coerceAtLeast(0),
             kuwoQualityWifi = s(KEY_KUWO_QUALITY_WIFI, null) ?: s(KEY_KUWO_QUALITY, "320k") ?: "320k",
             kuwoQualityMobile = s(KEY_KUWO_QUALITY_MOBILE, null) ?: s(KEY_KUWO_QUALITY_WIFI, null) ?: "320k",
+            lxPlaybackSource = LxPlaybackSource.normalize(s(KEY_LX_PLAYBACK_SOURCE, null)),
+            lxSearchSource = LxSearchSource.normalize(s(KEY_LX_SEARCH_SOURCE, null)),
             openPlayerOnPlay = b(KEY_OPEN_PLAYER_ON_PLAY, true),
+            autoPlayOnLaunch = b(KEY_AUTO_PLAY, false),
             autoUpdateCheck = b(KEY_AUTO_UPDATE, true),
             neteaseQualityWifi = s(KEY_NETEASE_QUALITY_WIFI, null) ?: s(KEY_NETEASE_QUALITY, null) ?: "exhigh",
             neteaseQualityMobile = s(KEY_NETEASE_QUALITY_MOBILE, null) ?: s(KEY_NETEASE_QUALITY_WIFI, null) ?: "exhigh",
@@ -459,6 +520,7 @@ class SettingsRepository(context: Context) {
     companion object {
         const val KEY_IMPORT_MIN = "import_min_duration"
         const val KEY_IMPORT_DUPLICATES = "import_skip_duplicates"
+        const val KEY_AUTO_SCAN = "auto_scan_folders"
         const val KEY_AUTO_METADATA = "auto_complete_metadata"
         const val KEY_HAPTIC_AREAS = "haptic_areas"
         const val KEY_ARTWORK_BACKDROP = "artwork_backdrop"
@@ -482,16 +544,24 @@ class SettingsRepository(context: Context) {
         const val KEY_USB_BUFFER = "usb_buffer_ms"
         const val KEY_USB_VOLUME_MODE = "usb_volume_mode"
         const val KEY_USB_MAX_VOLUME = "usb_max_volume"
+        const val KEY_USB_VOLUME_STEPS = "usb_volume_steps"
+        const val KEY_USB_VOLUME_KEY_STEP = "usb_volume_key_step"
+        const val KEY_USB_DSD_MODE = "usb_dsd_mode"
         const val KEY_NETEASE_ONLINE = "netease_online"
         const val KEY_NETEASE_DOWNLOAD_QUALITY = "netease_download_quality"
         const val KEY_NETEASE_DOWNLOAD_LYRICS = "netease_download_lyrics"
         const val KEY_NETEASE_DOWNLOAD_COVER = "netease_download_cover"
         const val KEY_DOWNLOAD_SKIP_DUPLICATES = "download_skip_duplicates"
         const val KEY_DOWNLOAD_ASK_DUPLICATES = "download_ask_duplicates"
+        const val KEY_DOWNLOAD_PARALLEL = "download_parallel"
+        const val KEY_CACHE_LIMIT = "cache_limit_mb"
         const val KEY_KUWO_QUALITY = "kuwo_quality"
         const val KEY_KUWO_QUALITY_WIFI = "kuwo_quality_wifi"
         const val KEY_KUWO_QUALITY_MOBILE = "kuwo_quality_mobile"
+        const val KEY_LX_PLAYBACK_SOURCE = "lx_playback_source"
+        const val KEY_LX_SEARCH_SOURCE = "lx_search_source"
         const val KEY_OPEN_PLAYER_ON_PLAY = "open_player_on_play"
+        const val KEY_AUTO_PLAY = "auto_play_on_launch"
         const val KEY_AUTO_UPDATE = "auto_update_check"
         const val KEY_NETEASE_QUALITY = "netease_quality"
         const val KEY_NETEASE_QUALITY_WIFI = "netease_quality_wifi"
@@ -512,6 +582,8 @@ class SettingsRepository(context: Context) {
     const val KEY_LYRIC_ALIGN = "lyric_align"
         const val KEY_HAPTICS = "haptics"
         const val KEY_STATUS_BAR_LYRICS = "status_bar_lyrics"
+        const val KEY_LYRICON_LYRICS = "lyricon_lyrics"
+        const val KEY_LOCK_SCREEN_LYRICS = "lock_screen_island_lyrics"
         const val KEY_AUTOMATIC_LYRICS = "automatic_lyrics"
         const val KEY_LYRIC_PREVIEW = "lyric_preview"
         const val KEY_FULL_SCREEN_COVER = "full_screen_cover"
@@ -521,9 +593,14 @@ class SettingsRepository(context: Context) {
         const val KEY_LYRIC_FONT_PATH = "lyric_font_path"
         const val KEY_USB_BIT_PERFECT = "usb_bit_perfect_enabled"
         const val KEY_LIQUID_GLASS = "liquid_glass_enabled"
+        const val KEY_LEGACY_GLASS_RENDERER = "legacy_glass_renderer"
+        const val KEY_DOCK_MINIMIZE = "dock_minimize"
+        const val KEY_SCROLL_EDGE_BAR = "scroll_edge_bar"
+        const val KEY_HDR_HIGHLIGHTS = "hdr_highlights"
         const val KEY_DYNAMIC_ACCENT = "dynamic_accent_enabled"
         const val KEY_PLAYER_GLASS_BUTTONS = "player_glass_buttons_v2"
         const val KEY_GLASS_POPUPS = "glass_popups"
+        const val KEY_POPUP_BLUR = "popup_blur"
         const val KEY_CUSTOM_BG = "custom_background"
         const val KEY_CUSTOM_BG_BLUR = "custom_background_blur"
         const val KEY_CUSTOM_BG_DIM = "custom_background_dim"

@@ -63,6 +63,8 @@ internal class EffectsOutput(
     }
     private val supported = !config.isOffload && !config.isTunneling && bytesPerSample > 0 && sampleRate > 0
     private var pending: ByteBuffer? = null
+    private var copySource: ByteBuffer? = null
+    private var copy: ByteBuffer = ByteBuffer.allocateDirect(0)
     private var applied: AudioEffects.Snapshot? = null
     private var filters: Array<Biquad> = emptyArray()
     private var gain = 1.0
@@ -72,9 +74,16 @@ internal class EffectsOutput(
         if (eqAllowed) effects.active else effects.balance != 0f || effects.mono
 
     override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
+        if (buffer === copySource && copy.hasRemaining()) return writeCopy(buffer, encodedAccessUnitCount, presentationTimeUs)
         val effects = AudioEffects.current
         if (supported && active(effects) && buffer !== pending) {
             prepare(effects)
+            if (buffer.isReadOnly) {
+                // 系统解码器给的缓冲只能读（FLAC 等不裁剪首尾的格式会直接传过来），处理结果要写到自己的缓冲里
+                copyOf(buffer)
+                process(copy, 0, copy.limit(), effects)
+                return writeCopy(buffer, encodedAccessUnitCount, presentationTimeUs)
+            }
             runCatching { process(buffer, buffer.position(), buffer.limit(), effects) }
         }
         val result = super.write(buffer, encodedAccessUnitCount, presentationTimeUs)
@@ -82,8 +91,26 @@ internal class EffectsOutput(
         return result
     }
 
+    private fun copyOf(buffer: ByteBuffer) {
+        if (copy.capacity() < buffer.remaining()) copy = ByteBuffer.allocateDirect(buffer.remaining())
+        copy.order(buffer.order())
+        copy.clear()
+        copy.put(buffer.duplicate())
+        copy.flip()
+        copySource = buffer
+    }
+
+    private fun writeCopy(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
+        val before = copy.position()
+        val result = super.write(copy, encodedAccessUnitCount, presentationTimeUs)
+        buffer.position(buffer.position() + copy.position() - before)
+        if (!copy.hasRemaining()) copySource = null
+        return result
+    }
+
     override fun flush() {
         super.flush()
+        copySource = null
         pending = null
         filters.forEach { it.reset() }
     }

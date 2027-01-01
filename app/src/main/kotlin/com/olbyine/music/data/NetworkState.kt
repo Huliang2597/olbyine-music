@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 object NetworkState {
     val cellular = MutableStateFlow(false)
+    @Volatile private var connected = true
 
     private var started = false
 
@@ -18,10 +19,12 @@ object NetworkState {
         runCatching {
             manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    connected = true
                     cellular.value = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
                 }
 
                 override fun onLost(network: Network) {
+                    connected = false
                     cellular.value = false
                 }
             })
@@ -29,4 +32,6 @@ object NetworkState {
     }
 
     fun onCellular(): Boolean = cellular.value
+
+    fun online(): Boolean = connected
 }

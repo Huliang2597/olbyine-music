@@ -1,14 +1,14 @@
 package com.olbyine.music.ui
 
+import androidx.compose.material.icons.rounded.VerticalAlignTop
+import androidx.compose.runtime.derivedStateOf
+import com.itos.coui.backdrop.couiBackdrop
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.drawable.Icon as PlatformIcon
-import android.content.pm.ShortcutInfo
-import android.content.pm.ShortcutManager
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -57,9 +57,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.DataUsage
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -82,6 +86,7 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BlurOff
 import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.UnfoldLess
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Dns
@@ -96,6 +101,7 @@ import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileDownloadDone
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -151,7 +157,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.geometry.Offset
@@ -175,7 +180,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import com.olbyine.music.BuildConfig
-import com.olbyine.music.MainActivity
 import com.olbyine.music.MainUiState
 import com.olbyine.music.MainViewModel
 import com.olbyine.music.OutputMode
@@ -195,6 +199,7 @@ import com.olbyine.music.playback.usb.UsbDriverState
 import com.olbyine.music.playback.usb.UsbDriverStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.cos
@@ -215,6 +220,7 @@ private enum class SettingsPage(val title: String, val subtitle: String, val ico
     MUSIC("音乐与服务", "曲库与导入、网易云 / 洛雪 / Apple Music / WebDAV、下载管理", Icons.Rounded.LibraryMusic),
     SYSTEM("系统", "触感反馈、备份与恢复、诊断日志、关于", Icons.Rounded.Info),
     APPEARANCE("外观与风格", "界面风格、主题、玻璃材质、背景与应用图标", Icons.Rounded.Palette),
+    GLASS(GlassPageTitle, GlassPageDescription, Icons.Rounded.BlurOn),
     PLAYER("播放页", "动态封面、律动背景、玻璃按钮", Icons.Rounded.PlayCircle),
     LOCKSCREEN("锁屏播放", "动态预览选样式、律动频谱调节、自己设计锁屏", Icons.Rounded.ScreenLockPortrait),
     PLAYER_DESIGN("播放页设计", "像设计锁屏一样拼出整页播放界面，支持导入导出", Icons.Rounded.Brush),
@@ -306,6 +312,9 @@ internal fun SettingsScreen(
             haptics.light(HapticArea.MENUS)
             route = (shownStack + next).joinToString(",") { it.name }
         }
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalPageSettled provides (LocalPageSettled.current && shownStack == stack && settled()),
+        ) {
         if (shown == null) {
             // 用这一层自己的栈去推，连点两下也只进一层
             SettingsHome(state, bottomContentPadding, homeScroll, go, searchQuery, { searchQuery = it }, openResult)
@@ -315,7 +324,8 @@ internal fun SettingsScreen(
                     SettingsPage.DISPLAY, SettingsPage.PERSONAL, SettingsPage.PLAYBACK, SettingsPage.LYRIC_HUB,
                     SettingsPage.SOUND, SettingsPage.MUSIC, SettingsPage.SYSTEM ->
                         CategoryPage(shown, state, viewModel, onPickBackground, onImportFont, go)
-                    SettingsPage.APPEARANCE -> AppearancePage(state, viewModel, onPickBackground)
+                    SettingsPage.APPEARANCE -> AppearancePage(state, viewModel, onPickBackground) { go(SettingsPage.GLASS) }
+                    SettingsPage.GLASS -> GlassPage(state, viewModel)
                     SettingsPage.PLAYER -> PlayerSettingsPage(state, viewModel) { go(SettingsPage.PLAYER_BUTTONS) }
                     SettingsPage.PLAYER_BUTTONS -> PlayerButtonsPage(state, viewModel)
                     SettingsPage.LOCKSCREEN -> LockScreenSettingsPage(state, viewModel)
@@ -337,6 +347,7 @@ internal fun SettingsScreen(
                 }
             }
         }
+        }
     }
     }
 }
@@ -347,6 +358,7 @@ private fun pagePath(page: SettingsPage): List<SettingsPage>? = when (page) {
     SettingsPage.SOUND, SettingsPage.MUSIC, SettingsPage.SYSTEM -> listOf(page)
     SettingsPage.LOCKSCREEN, SettingsPage.THEME_DESIGN, SettingsPage.PLAYER_DESIGN, SettingsPage.PLAYER_BUTTONS, SettingsPage.WORKSHOP ->
         listOf(SettingsPage.PERSONAL, page)
+    SettingsPage.GLASS -> listOf(SettingsPage.DISPLAY, page)
     SettingsPage.EQUALIZER -> listOf(SettingsPage.SOUND, page)
     SettingsPage.ONLINE, SettingsPage.DOWNLOADS -> listOf(SettingsPage.MUSIC, page)
     SettingsPage.HAPTICS, SettingsPage.BACKUP, SettingsPage.DIAGNOSTICS, SettingsPage.ABOUT -> listOf(SettingsPage.SYSTEM, page)
@@ -432,16 +444,16 @@ private fun CategoryPage(
     }
     when (category) {
         SettingsPage.DISPLAY -> {
-            OnlyGroups("界面风格", "布局", "材质", "玻璃参数") { AppearancePage(state, viewModel, onPickBackground) }
+            OnlyGroups("界面风格", "布局", "材质", "玻璃参数") { AppearancePage(state, viewModel, onPickBackground) { onOpen(SettingsPage.GLASS) } }
             OnlyGroups("封面与背景", "控件", "特效（来自 React Bits）", "全屏") { PlayerSettingsPage(state, viewModel) { onOpen(SettingsPage.PLAYER_BUTTONS) } }
-            OnlyGroups("实验功能") { AppearancePage(state, viewModel, onPickBackground) }
+            OnlyGroups("实验功能") { AppearancePage(state, viewModel, onPickBackground) { onOpen(SettingsPage.GLASS) } }
         }
         SettingsPage.PERSONAL -> {
             links(listOf(SettingsPage.LOCKSCREEN, SettingsPage.THEME_DESIGN, SettingsPage.PLAYER_DESIGN, SettingsPage.PLAYER_BUTTONS, SettingsPage.WORKSHOP))
-            OnlyGroups("主题", "自定义背景", "二次元主题", "应用图标") { AppearancePage(state, viewModel, onPickBackground) }
+            OnlyGroups("主题", "自定义背景", "二次元主题", "应用图标") { AppearancePage(state, viewModel, onPickBackground) { onOpen(SettingsPage.GLASS) } }
         }
         SettingsPage.PLAYBACK -> {
-            OnlyGroups("启动") { AppearancePage(state, viewModel, onPickBackground) }
+            OnlyGroups("启动") { AppearancePage(state, viewModel, onPickBackground) { onOpen(SettingsPage.GLASS) } }
             OnlyGroups("播放", "屏幕", "多应用播放") { PlayerSettingsPage(state, viewModel) { onOpen(SettingsPage.PLAYER_BUTTONS) } }
             TransitionPage(state, viewModel)
         }
@@ -472,17 +484,29 @@ private fun SettingsHome(
     onQuery: (String) -> Unit,
     onResult: (List<SettingsPage>, SettingsSearchEntry?) -> Unit,
 ) {
-    val source = rememberBackdropSource()
+    val couiSource = rememberCouiPageSource()
+    val source = if (couiSource == null) rememberBackdropSource() else null
     val density = LocalDensity.current
     val statusBarPx = WindowInsets.statusBars.getTop(density)
-    Box(Modifier.fillMaxSize().then(groupedPage())) {
+    // 底色也录进取景源里：顶栏、底栏直接读这一层，颜色和页面一致
+    val ground = groupedPage()
+    val inSource = source != null && LocalGlasmio.current
+    OfferBarSource(source.takeIf { inSource }, depth = 1)
+    BounceUnder(remember { io.github.neoruaa.glasmio.glass.GlasmioHeaderOverscroll() }) {
+    Box(Modifier.fillMaxSize().then(if (inSource) Modifier else ground)) {
+        // 取景源单独占一个节点：和滚动列表同一个节点时，每滚一帧系统都会当成取景源移动了，采样它的玻璃全部跟着重建
+        Box(Modifier.fillMaxSize().then(when {
+            couiSource != null -> Modifier.couiBackdrop(couiSource).sharedRaster(null, true)
+            source != null -> Modifier.headerContentSource(source).then(if (inSource) ground else Modifier)
+            else -> Modifier
+        })) {
         Column(
             Modifier.fillMaxSize()
-                .backdropSource(source)
-                .verticalScroll(scroll)
-                .padding(bottom = bottomContentPadding + 28.dp),
+                .pageVerticalScroll(scroll)
+                .padding(keyboardPadding(bottom = bottomContentPadding + 28.dp)),
         ) {
-            ScreenHeader("设置", "Olbyine ${BuildConfig.VERSION_NAME}")
+            if (couiSource != null) Spacer(Modifier.statusBarsPadding().height(couiSettingsHeight(home = true)))
+            else ScreenHeader("设置", "Olbyine ${BuildConfig.VERSION_NAME}")
             val spec = LocalStyleSpec.current
             val focus = androidx.compose.ui.platform.LocalFocusManager.current
             Row(Modifier.fillMaxWidth().padding(horizontal = spec.cardMargin).padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -492,11 +516,13 @@ private fun SettingsHome(
                     enter = fadeIn() + androidx.compose.animation.expandHorizontally(),
                     exit = fadeOut() + androidx.compose.animation.shrinkHorizontally(),
                 ) {
-                    Text(
+                    if (vendorSettings()) {
+                        VendorSearchCancel { onQuery(""); focus.clearFocus() }
+                    } else Text(
                         "取消",
                         Modifier.padding(start = 12.dp).clip(RoundedCornerShape(8.dp)).clickable { onQuery(""); focus.clearFocus() }.padding(4.dp),
                         style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = controlAccent(),
                     )
                 }
             }
@@ -540,12 +566,19 @@ private fun SettingsHome(
                 }
             }
         }
-        CompactTitleBar("设置", source, scroll, statusBarPx)
+        }
+        if (vendorSettings()) VendorSettingsBar("设置", scroll, couiSource, source)
+        else if (source != null) CompactTitleBar("设置", source, scroll, statusBarPx)
+    }
     }
 }
 
 @Composable
 private fun SearchResultRow(result: SettingsResult, onClick: () -> Unit) {
+    if (vendorSettings()) return VendorSetting(
+        result.title, listOf(result.trail, result.description).filter(String::isNotBlank).joinToString("\n"),
+        onClick = onClick, icon = { IconTile(result.icon) }, end = { VendorNext() },
+    )
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -554,13 +587,13 @@ private fun SearchResultRow(result: SettingsResult, onClick: () -> Unit) {
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(result.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(result.trail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(result.trail, style = MaterialTheme.typography.labelSmall, color = if (iosLook()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (result.description.isNotBlank()) {
                 Text(result.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         Spacer(Modifier.width(8.dp))
-        StyledIcon(Icons.AutoMirrored.Rounded.ArrowForwardIos, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        StyledIcon(Icons.AutoMirrored.Rounded.ArrowForwardIos, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (iosLook()) .6f else 1f))
     }
 }
 
@@ -580,27 +613,45 @@ private fun badgeFor(page: SettingsPage, state: MainUiState): String? {
 @Composable
 private fun SettingsSubPage(title: String, bottomContentPadding: Dp, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val scroll = rememberScrollState()
-    val source = rememberBackdropSource()
+    val couiSource = rememberCouiPageSource()
+    val source = if (couiSource == null) rememberBackdropSource() else null
     val density = LocalDensity.current
     val statusBarPx = WindowInsets.statusBars.getTop(density)
-    Box(Modifier.fillMaxSize().then(groupedPage())) {
+    // 底色也录进取景源里：顶栏、底栏直接读这一层，颜色和页面一致
+    val ground = groupedPage()
+    val inSource = source != null && LocalGlasmio.current
+    OfferBarSource(source.takeIf { inSource }, depth = 1)
+    BounceUnder(remember { io.github.neoruaa.glasmio.glass.GlasmioHeaderOverscroll() }) {
+    Box(Modifier.fillMaxSize().then(if (inSource) Modifier else ground)) {
+        // 取景源单独占一个节点：和滚动列表同一个节点时，每滚一帧系统都会当成取景源移动了，采样它的玻璃全部跟着重建
+        Box(Modifier.fillMaxSize().then(when {
+            couiSource != null -> Modifier.couiBackdrop(couiSource).sharedRaster(null, true)
+            source != null -> Modifier.headerContentSource(source).then(if (inSource) ground else Modifier)
+            else -> Modifier
+        })) {
         Column(
             Modifier.fillMaxSize()
-                .backdropSource(source)
-                .verticalScroll(scroll)
+                .pageVerticalScroll(scroll)
                 .padding(bottom = bottomContentPadding + 28.dp),
         ) {
-            Spacer(Modifier.statusBarsPadding().height(56.dp))
-            Text(
-                title,
-                Modifier.padding(start = 24.dp, end = 24.dp, bottom = 4.dp),
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
+            if (couiSource != null) {
+                Spacer(Modifier.statusBarsPadding().height(couiSettingsHeight(home = false)))
+            } else {
+                Spacer(Modifier.statusBarsPadding().height(56.dp))
+                if (miuixStyle()) VendorSettingsTitle(title) else Text(
+                    title,
+                    Modifier.padding(start = 24.dp, end = 24.dp, bottom = 4.dp),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
             content()
         }
-        CompactTitleBar(title, source, scroll, statusBarPx, onBack = onBack)
+        }
+        if (vendorSettings()) VendorSettingsBar(title, scroll, couiSource, source, onBack)
+        else if (source != null) CompactTitleBar(title, source, scroll, statusBarPx, onBack = onBack)
+    }
     }
 }
 
@@ -616,26 +667,36 @@ private fun CompactTitleBar(
     val threshold = with(density) { 56.dp.toPx() }
     val barAlpha by androidx.compose.runtime.rememberUpdatedState(rememberBarAlpha(28.dp) { scroll.value.toFloat() })
     val dynamics = remember(scroll) { GlassDynamics(materialAlpha = { barAlpha() }) }
+    val statusBar = with(density) { statusBarPx.toDp() }
+    val scrollEdge = scrollEdgeBar()
+    if (scrollEdge) {
+        val bounce = io.github.neoruaa.glasmio.glass.LocalGlasmioHeaderOverscroll.current
+        val covered by remember(scroll, bounce) { derivedStateOf { scroll.value > 4 || bounce?.visible == true } }
+        ScrollEdge(source, statusBar + 52.dp, statusBar, rememberHeaderReveal(covered))
+    }
     Box(
         Modifier
             .fillMaxWidth()
-            .height(with(density) { statusBarPx.toDp() } + 52.dp + BarEdge)
-            .glass(source, frostedBarStyle(), dynamics = dynamics),
+            .height(statusBar + 52.dp + BarEdge)
+            .then(if (scrollEdge) Modifier else Modifier.glass(source, frostedBarStyle(), dynamics = dynamics)),
     ) {
         if (onBack != null) {
+            GlassFrom(source) {
             GhostIconButton(
                 Icons.AutoMirrored.Rounded.ArrowBack,
                 "返回",
                 onBack,
                 Modifier.align(Alignment.BottomStart).padding(start = 6.dp, bottom = 4.dp + BarEdge),
+                glass = true,
             )
+            }
         }
         Text(
             title,
             Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 14.dp + BarEdge)
-                .graphicsLayer { alpha = ((scroll.value - threshold * .6f) / (threshold * .6f)).coerceIn(0f, 1f) },
+                .barTitle(soft = LocalGlasmio.current) { (scroll.value - threshold * .6f) / (threshold * .6f) },
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onBackground,
         )
@@ -643,7 +704,7 @@ private fun CompactTitleBar(
 }
 
 @Composable
-private fun AppearancePage(state: MainUiState, viewModel: MainViewModel, onPickBackground: () -> Unit) {
+private fun AppearancePage(state: MainUiState, viewModel: MainViewModel, onPickBackground: () -> Unit, onOpenGlass: () -> Unit) {
     val settings = state.settings
     SettingsGroup("实验功能") {
         SettingSwitch(
@@ -652,7 +713,14 @@ private fun AppearancePage(state: MainUiState, viewModel: MainViewModel, onPickB
             settings.expressiveBeta, viewModel::setExpressiveBeta,
         )
     }
-    SettingsGroup("界面风格") { StylePicker(settings.uiStyle, viewModel::setUiStyle) }
+    SettingsGroup("界面风格") {
+        StylePicker(settings.uiStyle, viewModel::setUiStyle)
+        GroupDivider()
+        SettingSwitch(
+            Icons.Rounded.SwapHoriz, LegacyGlassTitle, LegacyGlassDescription,
+            settings.legacyGlassRenderer, viewModel::setLegacyGlassRenderer,
+        )
+    }
     SettingsGroup("启动") {
         ChoiceRow(
             Icons.Rounded.Home, "默认启动页", "打开应用时先进入的页面",
@@ -698,6 +766,9 @@ private fun AppearancePage(state: MainUiState, viewModel: MainViewModel, onPickB
                 )
             }
         }
+        GroupDivider()
+        SettingSwitch(Icons.Rounded.PlayCircle, "启动软件时自动播放", "打开软件后，接着上次的歌和进度继续播放",
+            settings.autoPlayOnLaunch, viewModel::setAutoPlayOnLaunch)
     }
     SettingsGroup("布局") {
         ChoiceRow(
@@ -709,6 +780,13 @@ private fun AppearancePage(state: MainUiState, viewModel: MainViewModel, onPickB
             Icons.Rounded.ViewCarousel, "专辑样式", "网格；Cover Flow：封面叠成一摞放在毛玻璃上，滑动翻页；球形：专辑铺在一个可以拖着转的球面上，点正对你的封面打开。单曲列表的「磁贴墙」视图在音乐库右上角的分类与排序菜单里",
             listOf("grid" to "网格", "coverflow" to "Cover Flow", "sphere" to "球形"), settings.albumStyle, viewModel::setAlbumStyle,
         )
+        GroupDivider()
+        SettingSwitch(Icons.Rounded.UnfoldLess, DockMinimizeTitle, DockMinimizeDescription, settings.dockMinimize, viewModel::setDockMinimize)
+        GroupDivider()
+        ChoiceRow(
+            Icons.Rounded.VerticalAlignTop, TopBarEffectTitle, TopBarEffectDescription,
+            listOf("edge" to "滚动边缘", "blur" to "渐进模糊"), if (settings.scrollEdgeBar) "edge" else "blur",
+        ) { viewModel.setScrollEdgeBar(it == "edge") }
     }
     SettingsGroup("主题") {
         ThemePicker(settings.themeMode, viewModel::setThemeMode)
@@ -745,14 +823,18 @@ private fun AppearancePage(state: MainUiState, viewModel: MainViewModel, onPickB
         SettingSwitch(Icons.Rounded.Layers, "液态玻璃小弹窗", "菜单与小弹窗使用液态玻璃；关闭时为毛玻璃",
             settings.glassPopups, viewModel::setGlassPopups)
         GroupDivider()
-        SettingSwitch(Icons.Rounded.BlurOff, "弹窗背景模糊", "关闭后菜单与弹窗不再调用系统模糊；部分机型上模糊会导致弹窗内容不可见时请关闭",
-            settings.glassBlur > 0f, { viewModel.setGlassBlur(if (it) 1f else 0f) })
+        SettingSwitch(Icons.Rounded.BlurOff, "弹窗背景模糊",
+            if (LocalStyleSpec.current.legacyMaterial) "老版原生 Android 使用实色弹窗，切回新版后沿用这里的设置"
+            else "在 Android 12 及以上使用 GPU 虚化菜单、弹窗和底部面板背后的内容",
+            settings.popupBlur, viewModel::setPopupBlur)
         GroupDivider()
         SettingSwitch(Icons.Rounded.Wallpaper, "封面毛玻璃背景", "音乐库、网易云和设置的背景使用正在播放歌曲封面的高斯模糊，卡片半透明",
             settings.artworkBackdrop, viewModel::setArtworkBackdrop)
+        GroupDivider()
+        SettingSwitch(Icons.Rounded.LightMode, HdrHighlightsTitle, HdrHighlightsDescription, settings.hdrHighlights, viewModel::setHdrHighlights)
     }
     SettingsGroup("玻璃参数") {
-        GlassTuningEditor(settings.glassTuning) { t -> viewModel.setGlassTuning(t.highlight, t.blur, t.opacity, t.refraction, t.gyro) }
+        LinkRow(Icons.Rounded.BlurOn, GlassPageTitle, GlassPageDescription, onClick = onOpenGlass)
     }
     SettingsGroup("二次元主题") {
         AnimeThemePicker(settings.animeTheme, viewModel::setAnimeTheme)
@@ -824,8 +906,8 @@ private fun PlayerSettingsPage(state: MainUiState, viewModel: MainViewModel, onO
     }
     SettingsGroup("封面与背景") {
         ChoiceRow(
-            Icons.Rounded.Wallpaper, "背景样式", "Apple Music 流光或 AMLL 流体；关闭时底色跟随深浅模式，不显示图片、动态视频和背景特效",
-            listOf("ios" to "Apple Music 流光", "amll" to "AMLL 流体", "off" to "关闭"), settings.backgroundStyle, viewModel::setBackgroundStyle,
+            Icons.Rounded.Wallpaper, "背景样式", BACKGROUND_STYLE_HINT,
+            BACKGROUND_STYLES, settings.backgroundStyle, viewModel::setBackgroundStyle,
         )
         GroupDivider()
         SettingSwitch(Icons.Rounded.Animation, "动态封面", "有 Apple Music 动态封面的专辑，封面会动起来（需要联网，首次加载后缓存）",
@@ -838,7 +920,7 @@ private fun PlayerSettingsPage(state: MainUiState, viewModel: MainViewModel, onO
             settings.beatPulse, viewModel::setBeatPulse)
     }
     SettingsGroup("控件") {
-        SettingSwitch(Icons.Rounded.Fullscreen, "全屏封面", "竖屏时封面铺满播放页上半部分并向下渐隐融入背景，类似 Apple Music",
+        SettingSwitch(Icons.Rounded.Fullscreen, "全屏封面", "封面铺满播放页上半部分并向下渐隐融入背景；平板横屏时封面铺满左侧，和右边的歌词融成一片",
             settings.fullScreenCover, viewModel::setFullScreenCover)
         AnimatedVisibility(settings.fullScreenCover, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             Column {
@@ -940,6 +1022,45 @@ private fun LyricsSettingsPage(state: MainUiState, viewModel: MainViewModel, onI
     }
 }
 
+/** 有的系统按「音乐和音频」权限认音乐应用，没允许就不把播放放进控制中心和岛 */
+@androidx.annotation.RequiresApi(33)
+@Composable
+private fun MusicAppPermissionRow() {
+    val context = LocalContext.current
+    fun allowed() = context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    var granted by remember { mutableStateOf(allowed()) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        granted = allowed()
+        onPauseOrDispose { }
+    }
+    var askedAt by remember { mutableStateOf(0L) }
+    val openDetails = {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", context.packageName, null))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+        Unit
+    }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        granted = ok
+        // 以前拒绝过两次，系统不再弹窗、立刻就回来了，只能去应用设置里开
+        if (!ok && android.os.SystemClock.elapsedRealtime() - askedAt < 400) openDetails()
+    }
+    LinkRow(
+        Icons.Rounded.LibraryMusic,
+        "音乐和音频权限",
+        if (granted) "已允许" else "红魔魔力岛、控制中心没有显示 Olbyine 的播放时，在这里允许，让系统把它认作音乐应用",
+    ) {
+        if (granted) openDetails()
+        else {
+            askedAt = android.os.SystemClock.elapsedRealtime()
+            launcher.launch(android.Manifest.permission.READ_MEDIA_AUDIO)
+        }
+    }
+}
+
 @Composable
 private fun LyricOutputPage(state: MainUiState, viewModel: MainViewModel) {
     val settings = state.settings
@@ -949,7 +1070,7 @@ private fun LyricOutputPage(state: MainUiState, viewModel: MainViewModel) {
             settings.notificationLyrics, viewModel::setNotificationLyrics)
         GroupDivider()
         SettingSwitch(Icons.Rounded.Lyrics, "状态栏歌词",
-            "Android 16 以「实况通知」胶囊显示当前歌词（ColorOS 流体云 / 超级岛等会接管显示）；同时兼容魅族 Flyme 状态栏歌词与 StatusBarLyric、Lyricon 等模块",
+            StatusBarLyricsDescription,
             settings.statusBarLyricsEnabled, viewModel::setStatusBarLyricsEnabled)
         if (settings.statusBarLyricsEnabled && Build.VERSION.SDK_INT >= 36) {
             LinkRow(Icons.Rounded.Tune, "允许实况通知", "如果状态栏没有出现歌词胶囊，请在这里打开 Olbyine 的「实况通知」权限") {
@@ -961,6 +1082,25 @@ private fun LyricOutputPage(state: MainUiState, viewModel: MainViewModel) {
                     )
                 }
             }
+        }
+        if (remember { com.olbyine.music.playback.LyricOutputs.lockScreenLyricsSupported() }) {
+            GroupDivider()
+            SettingSwitch(Icons.Rounded.ScreenLockPortrait, LockIslandLyricsTitle, LockIslandLyricsDescription,
+                settings.lockScreenLyrics, viewModel::setLockScreenLyrics)
+            GroupDivider()
+            LockCardRow(settings.lockScreenLyrics) { viewModel.setLockScreenLyrics(true) }
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            GroupDivider()
+            MusicAppPermissionRow()
+        }
+        GroupDivider()
+        val lyricon by com.olbyine.music.playback.LyriconOutput.status.collectAsStateWithLifecycle()
+        SettingSwitch(Icons.Rounded.Subtitles, "词幕（Lyricon）", if (settings.lyriconLyrics) lyriconStatus(lyricon) else
+            "把整首歌词和进度交给 LSPosed 模块「词幕」，由它显示在系统状态栏，支持逐字、翻译和罗马音",
+            settings.lyriconLyrics, viewModel::setLyriconLyrics)
+        if (settings.lyriconLyrics && lyricon.link.failed) {
+            LinkRow(Icons.Rounded.Refresh, "重新连接词幕", "播放时也会自动重试") { com.olbyine.music.playback.LyricOutputs.active?.reconnectLyricon() }
         }
         GroupDivider()
         SettingSwitch(Icons.Rounded.DirectionsCar, "车载 / 蓝牙歌词", "把当前歌词作为歌曲标题发送给车机和蓝牙设备（这些设备通常只显示标题）",
@@ -1029,7 +1169,7 @@ private fun LyricOutputPage(state: MainUiState, viewModel: MainViewModel) {
         WidgetStyleRow(settings.widgetStyle, viewModel::setWidgetStyle)
         val widgetContext = LocalContext.current
         val maxHz = remember(widgetContext) { displayMaxRefreshRate(widgetContext) }
-        SliderRow("歌词刷新帧率", { "%.0f 帧/秒".format(it) }, settings.widgetFps.coerceAtMost(maxHz), 2f..maxHz, viewModel::setWidgetFps)
+        SliderRow("歌词刷新帧率", { "%.0f 帧/秒".format(it) }, settings.widgetFps.coerceAtMost(maxHz), 2f..maxHz, onValue = viewModel::setWidgetFps)
         Note("上限是这块屏幕的最高刷新率（%.0f Hz）。帧率越高歌词滚动、逐字扫光和动态背景越顺滑，也越耗电；只在亮屏、正在播放且不在 Olbyine 里时刷新。实际帧率还受桌面限制，部分桌面会把小组件更新合并。四种小组件共用上面选的样式。".format(maxHz))
     }
     if (widgetHelp == 1) {
@@ -1128,8 +1268,21 @@ private fun AudioPage(state: MainUiState, viewModel: MainViewModel) {
                     settings.usbDither, viewModel::setUsbDither)
                 GroupDivider()
                 ChoiceRow(
+                    Icons.Rounded.GraphicEq, "DSD 输出", "自动 = DAC 支持原生 DSD 就用原生，否则用 DoP；播 DSD 只有沙沙声时，说明 DAC 不认 DoP，改成转 PCM",
+                    com.olbyine.music.playback.usb.UsbDsdMode.entries.map { it to it.label }, settings.usbDsdMode, viewModel::setUsbDsdMode,
+                )
+                GroupDivider()
+                ChoiceRow(
                     Icons.Rounded.Speaker, "音量控制", "固定满音量时由耳放 / DAC 自身旋钮控制音量，数据完全位完美",
                     UsbVolumeMode.entries.map { it to it.label }, settings.usbVolumeMode, viewModel::setUsbVolumeMode,
+                )
+                ChoiceRow(
+                    Icons.Rounded.Speaker, UsbVolumeStepsTitle, UsbVolumeStepsDescription,
+                    com.olbyine.music.playback.usb.VOLUME_STEPS.map { it to "$it 级" }, settings.usbVolumeSteps, viewModel::setUsbVolumeSteps,
+                )
+                ChoiceRow(
+                    Icons.Rounded.Speaker, UsbVolumeKeyStepTitle, UsbVolumeKeyStepDescription,
+                    listOf(1, 2, 4, 8, 10).map { it to "$it 级" }, settings.usbVolumeKeyStep, viewModel::setUsbVolumeKeyStep,
                 )
                 SliderRow("音量上限", { "${it.roundToInt()}%" }, settings.usbMaxVolume.toFloat(), 10f..100f) {
                     viewModel.setUsbMaxVolume(it.roundToInt())
@@ -1157,6 +1310,8 @@ private fun AudioPage(state: MainUiState, viewModel: MainViewModel) {
     }
 }
 
+private val LocalSettingsSheet = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 /** 播放页菜单里打开的均衡器：和设置里的均衡器页是同一套内容，只是放在面板里，不用离开播放页 */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
@@ -1168,8 +1323,10 @@ internal fun EqualizerSheet(state: MainUiState, viewModel: MainViewModel, onDism
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
         )
-        Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
-            EqualizerPage(state, viewModel)
+        Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).pageVerticalScroll(rememberScrollState())) {
+            androidx.compose.runtime.CompositionLocalProvider(LocalSettingsSheet provides true) {
+                EqualizerPage(state, viewModel)
+            }
         }
         Spacer(Modifier.windowInsetsPadding(WindowInsets.navigationBars).height(12.dp))
     }
@@ -1238,7 +1395,7 @@ private fun LibrarySettingsPage(state: MainUiState, viewModel: MainViewModel) {
             settings.autoCompleteMetadata, viewModel::setAutoCompleteMetadata)
     }
     SettingsGroup("维护") {
-        LinkRow(Icons.Rounded.Refresh, "重新扫描曲目信息", "重新读取曲目号、碟号、年份、专辑艺人与音频格式，修正专辑内的歌曲顺序", viewModel::rescanLibraryTags)
+        LinkRow(Icons.Rounded.Refresh, "重新扫描曲目信息", "重新读取曲目号、碟号、年份、专辑艺人、作曲人与音频格式，并补上缺少的内嵌歌词", viewModel::rescanLibraryTags)
         GroupDivider()
         LinkRow(Icons.Rounded.Image, "补全全部封面与信息", "为整个曲库中缺少封面或信息的歌曲在线补全", viewModel::completeLibraryMetadata)
     }
@@ -1246,19 +1403,37 @@ private fun LibrarySettingsPage(state: MainUiState, viewModel: MainViewModel) {
     var coverBytes by remember { mutableStateOf<Long?>(null) }
     val cacheScope = rememberCoroutineScope()
     val coverContext = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(Unit) {
+    var cacheShares by remember { mutableStateOf<List<com.olbyine.music.data.CacheLimit.Share>>(emptyList()) }
+    var cacheDetail by remember { mutableStateOf(false) }
+    val measureCache: suspend () -> Unit = {
         cacheBytes = viewModel.cacheUsageBytes()
+        cacheShares = viewModel.cacheShares()
+    }
+    LaunchedEffect(Unit) {
+        measureCache()
         coverBytes = viewModel.storedCoverBytes()
     }
     SettingsGroup("存储") {
+        ChoiceRow(
+            Icons.Rounded.Storage, "缓存上限",
+            "封面、歌单列表与动态封面加起来最多占用这么多，超出后自动删掉最久没用过的。下载的歌曲不受影响",
+            com.olbyine.music.data.CacheLimit.OPTIONS,
+            settings.cacheLimitMb,
+        ) { value ->
+            val trimming = viewModel.setCacheLimit(value)
+            cacheScope.launch { trimming?.join(); measureCache() }
+        }
+        GroupDivider()
+        CacheShareRow(cacheShares, cacheDetail) { cacheDetail = !cacheDetail }
+        GroupDivider()
         LinkRow(
             Icons.Rounded.CleaningServices,
             "清理缓存",
             cacheBytes?.let { "封面缩略图、歌单列表、在线信息与视频律动缓存，当前占用 ${formatDownloadSize(it)}" }
                 ?: "封面缩略图、歌单列表、在线信息与视频律动缓存",
             onClick = {
-                viewModel.clearCaches()
-                cacheScope.launch { kotlinx.coroutines.delay(400); cacheBytes = viewModel.cacheUsageBytes() }
+                val clearing = viewModel.clearCaches()
+                cacheScope.launch { clearing.join(); measureCache() }
             },
         )
         GroupDivider()
@@ -1271,15 +1446,70 @@ private fun LibrarySettingsPage(state: MainUiState, viewModel: MainViewModel) {
             } ?: "旧版本把封面复制进了应用目录",
             onClick = {
                 viewModel.clearCopiedCovers { freed ->
-                    android.widget.Toast.makeText(
+                    notice(
                         coverContext,
-                        if (freed > 0) "已清理 ${formatDownloadSize(freed)}" else "没有需要清理的封面",
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
+                        if (freed > 0) "已清理 ${formatDownloadSize(freed)}" else "没有需要清理的封面")
                     cacheScope.launch { coverBytes = viewModel.storedCoverBytes() }
                 }
             },
         )
+    }
+}
+
+/** 哪些内容会增加缓存：点开看每一类的来源和现在的大小 */
+@Composable
+private fun CacheShareRow(shares: List<com.olbyine.music.data.CacheLimit.Share>, expanded: Boolean, onToggle: () -> Unit) {
+    val turn by androidx.compose.animation.core.animateFloatAsState(
+        if (expanded) 180f else 0f,
+        androidx.compose.animation.core.spring(dampingRatio = .78f, stiffness = 420f),
+        label = "cache-arrow",
+    )
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxWidth().settingsSearchTarget("哪些内容会增加缓存")) {
+        if (vendorSettings()) VendorSetting(
+            "哪些内容会增加缓存", "主要是浏览时看到的封面和图片，以及动态封面视频。在线播放的音频不会存进缓存",
+            onClick = onToggle, icon = { IconTile(Icons.Rounded.DataUsage) },
+            end = {
+                StyledIcon(
+                    Icons.Rounded.KeyboardArrowDown, if (expanded) "收起" else "展开",
+                    Modifier.size(22.dp).graphicsLayer { rotationZ = turn }, tint = quiet,
+                )
+            },
+        ) else Row(Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconTile(Icons.Rounded.DataUsage)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text("哪些内容会增加缓存", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "主要是浏览时看到的封面和图片，以及动态封面视频。在线播放的音频不会存进缓存",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = quiet,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            StyledIcon(
+                Icons.Rounded.KeyboardArrowDown, if (expanded) "收起" else "展开",
+                Modifier.size(22.dp).graphicsLayer { rotationZ = turn }, tint = quiet,
+            )
+        }
+        RevealIn(expanded) {
+            Column(Modifier.padding(start = 66.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                shares.forEach { share ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                        Column(Modifier.weight(1f)) {
+                            Text(share.title, style = MaterialTheme.typography.labelLarge)
+                            Text(share.reason, style = MaterialTheme.typography.bodySmall, color = quiet)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            if (share.bytes > 0L) formatDownloadSize(share.bytes) else "无",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = if (share.bytes > 0L) MaterialTheme.colorScheme.onSurface else quiet,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1296,8 +1526,12 @@ private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onE
         if (account == null) {
             LinkRow(Icons.Rounded.Cloud, "登录网易云音乐", "扫码、手机号或粘贴凭据登录，收听你的歌单、收藏和我喜欢的音乐", onNeteaseLogin)
         } else {
-            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                UrlImage(account.avatarUrl, Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest))
+            if (vendorSettings()) VendorSetting(
+                account.nickname, if (account.vipType > 0) "黑胶 VIP" else "普通账号", iconSize = 40.dp,
+                icon = { UrlImage(account.avatarUrl, Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest)) },
+                end = { PillButton("退出", viewModel::signOutNetease, style = PillStyle.OUTLINED, height = 34.dp) },
+            ) else Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                UrlImage(account.avatarUrl, Modifier.size(40.dp).glassPlate(MaterialTheme.colorScheme.surfaceContainerHighest, shape = CircleShape, corner = 14.dp, live = false))
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(account.nickname, style = MaterialTheme.typography.titleSmall)
@@ -1349,11 +1583,20 @@ private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onE
             viewModel::setKuwoQualityMobile,
         )
         GroupDivider()
+        ChoiceRow(
+            Icons.Rounded.SwapHoriz,
+            "播放音源",
+            "自动：先用自定义源，取不到再用内置源。放出来是提示音或别的歌时，可以固定只用其中一种；播放和下载都按这里来",
+            com.olbyine.music.data.LxPlaybackSource.OPTIONS,
+            settings.lxPlaybackSource,
+            viewModel::setLxPlaybackSource,
+        )
+        GroupDivider()
         LxCustomSourceSection { viewModel.showMessage(it) }
         GroupDivider()
         Text(
-            "内置搜索、榜单与歌单走酷我接口；导入洛雪自定义源后，播放地址会优先交给脚本获取，" +
-                "脚本失败才回退到内置直链。选无损 / Hi-Res 时只有脚本声明了对应档位才会真的取到 flac。",
+            "内置搜索、榜单与歌单走酷我接口；导入洛雪自定义源后，「播放音源」为自动时，地址会优先交给脚本获取，" +
+                "原平台取不到时会自动换到脚本支持的其他平台找同一首歌，都不行才用内置直链。选无损 / Hi-Res 时只有脚本声明了对应档位才会真的取到 flac。",
             Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1367,6 +1610,15 @@ private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onE
             NeteaseClient.QUALITIES,
             settings.neteaseDownloadQuality,
             viewModel::setNeteaseDownloadQuality,
+        )
+        GroupDivider()
+        ChoiceRow(
+            Icons.Rounded.Download,
+            "同时下载数量",
+            "超出的会排队，下完一首自动接着下一首。选择无限制可能会导致设备卡顿",
+            com.olbyine.music.data.DownloadGate.OPTIONS,
+            settings.downloadParallel,
+            viewModel::setDownloadParallel,
         )
         GroupDivider()
         SettingSwitch(
@@ -1428,40 +1680,46 @@ private fun OnlineSettingsPage(state: MainUiState, viewModel: MainViewModel, onE
             }
         }
         GroupDivider()
-        LinkRow(
-            Icons.Rounded.FolderOpen,
-            "下载位置",
-            "${com.olbyine.music.data.NeteaseDownloader.FOLDER}",
-        ) { pathDialog = true }
+        val location by viewModel.downloadFolder.collectAsState()
+        val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            uri?.let(viewModel::chooseDownloadFolder)
+        }
+        LinkRow(Icons.Rounded.FolderOpen, "下载位置", location.label) { pathDialog = true }
         if (pathDialog) {
             val haptics = rememberHaptics()
-            val path = com.olbyine.music.data.NeteaseDownloader.FOLDER
             OlbyineDialog(
                 onDismissRequest = { pathDialog = false },
                 title = "下载位置",
                 confirmButton = {
                     GlassTextButton(onClick = {
-                        val clipboard = folderContext.getSystemService(android.content.ClipboardManager::class.java)
-                        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("下载位置", path))
-                        haptics.light(com.olbyine.music.data.HapticArea.MENUS)
                         pathDialog = false
-                    }) { Text("复制路径") }
+                        runCatching { folderPicker.launch(location.treeUri?.let(android.net.Uri::parse)) }
+                            .onFailure { viewModel.showMessage("系统没有可用的文件夹选择器") }
+                    }) { Text("选择文件夹") }
                 },
                 dismissButton = { GlassTextButton(onClick = { pathDialog = false }) { Text("关闭") } },
             ) {
                 Column {
-                    Text(path, style = MaterialTheme.typography.bodyMedium)
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "只下载音频时：文件以「歌手 - 歌名」命名，直接放在上面的目录，系统音乐库能扫到。\n\n" +
-                            "开启「同时保存歌词」或「同时保存封面」后：会为每首歌新建一个子文件夹，" +
-                            "文件夹名、音频、封面（.jpg）、歌词（.lrc）统一都用「歌手 - 歌名」命名，方便整包拷走。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text(location.label, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PillButton("复制路径", {
+                            val clipboard = folderContext.getSystemService(android.content.ClipboardManager::class.java)
+                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("下载位置", location.label))
+                            haptics.light(com.olbyine.music.data.HapticArea.MENUS)
+                            pathDialog = false
+                        }, style = PillStyle.TONAL, height = 36.dp)
+                        if (location.treeUri != null) PillButton("恢复默认", {
+                            viewModel.resetDownloadFolder()
+                            pathDialog = false
+                        }, style = PillStyle.TONAL, height = 36.dp)
+                    }
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "路径由 Android 媒体库决定，无法直接改到任意目录；想换位置可以在「下载管理」里删除后重新下载。",
+                        "可以选内部存储或 SD 卡里的任意文件夹；Download 这类系统目录本身不让选，需要在里面新建一个。" +
+                            "只影响之后的下载，已经下载的不会搬过去。\n\n" +
+                            "只下载音频时，文件以「歌手 - 歌名」命名，直接放在这个位置；" +
+                            "开启「同时保存歌词」或「同时保存封面」后，每首歌会单独放进一个同名子文件夹。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1543,8 +1801,22 @@ private val Credits = listOf(
     Credit("Apple Music-like Lyrics", "Steve-xmh/applemusic-like-lyrics", "Steve-xmh", "AGPL-3.0", "歌词动效的原始实现（经 LyricKt 移植）与流动背景算法", R.drawable.avatar_steve_xmh),
     Credit("AMLL DroidMate", "Zeehan2005/AMLL-DroidMate", "Zeehan2005", "AGPL-3.0", "歌词引擎的 Android 接入与歌词搜索", R.drawable.avatar_zeehan2005),
     Credit("AndroidLiquidGlass", "Kyant0/AndroidLiquidGlass", "Kyant0", "Apache-2.0", "液态玻璃透镜、折射与高光着色器", R.drawable.avatar_kyant0),
+    Credit("Glasmio", "NEORUAA/Glasmio", "NEORUAA", "Apache-2.0", "iOS 风格的液态玻璃：底栏、按钮、开关、滑块、菜单、搜索分类、滚轮、加载圈、提示横幅、列表回弹与玻璃材质"),
+    Credit("miuix", "compose-miuix-ui/miuix", "compose-miuix-ui", "Apache-2.0", "澎湃 OS 风格的控件和图标"),
+    Credit("COUI-Kit", "ItosEO/COUI-Kit", "ItosEO", "MPL-2.0", "ColorOS 风格的开关、滑块、按钮、弹窗、底栏等控件"),
     Credit("Lyricify Lyrics Helper", "WXRIW/Lyricify-Lyrics-Helper", "WXRIW", "Apache-2.0", "歌词匹配算法与 Apple Music 歌词流程", R.drawable.avatar_wxriw),
     Credit("Lyricify Backgrounds", "WXRIW/Lyricify-Backgrounds", "WXRIW", "Apache-2.0", "Apple Music 风格的动态背景", R.drawable.avatar_wxriw),
+    Credit("词幕 Lyricon", "tomakino/lyricon", "tomakino", "Apache-2.0", "状态栏歌词模块的接入 SDK"),
+    Credit("ColorOS Live Lyrics Bridge", "Andrea-lyz/ColorOS-Live-Lyrics-Bridge", "Andrea-lyz", "Apache-2.0", "ColorOS 锁屏岛歌词的数据格式和接入说明"),
+    Credit("coloros-lyrics-unlock", "fahmid1603/coloros-lyrics-unlock", "fahmid1603", "GPL-3.0", "ColorOS 锁屏歌词名单的接口参考"),
+    Credit("LyricBridge", "ShadowBonn21/lyricbridge", "ShadowBonn21", "GPL-3.0", "ColorOS 免 Root 锁屏歌词的做法参考"),
+    Credit("NeriPlayer", "cwuom/NeriPlayer", "cwuom", "GPL-3.0", "ColorOS 锁屏歌词名单的权限限制，和借用包名的验证（hapgam 的分支）"),
+    Credit("rl-mobile", "meowarex/rl-mobile", "meowarex", "GPL-3.0", "ColorOS 锁屏爱心按钮的做法参考"),
+    Credit("HuaweiPods for ColorOS", "ByteJuno/HuaweiPods-ColorOS", "ByteJuno", "GPL-3.0", "ColorOS 17 流体云胶囊和卡片的字段参考"),
+    Credit("Status C17", "SANWU5/c17-statusbar", "SANWU5", "GPL-3.0", "ColorOS 17 流体云的字段参考"),
+    Credit("FacePass", "axiom-fn/FacePass", "axiom-fn", "保留所有权利", "ColorOS 17 流体云的字段名参考，没有使用它的代码"),
+    Credit("HyperIsland ToolKit", "D4vidDf/HyperIsland-ToolKit", "D4vidDf", "Apache-2.0", "澎湃 OS 超级岛的字段参考"),
+    Credit("Capsulyric", "FrancoGiudans/Capsulyric", "FrancoGiudans", "GPL-3.0", "澎湃 OS 超级岛歌词的做法参考"),
     Credit("UniLyric", "apoint123/Unilyric", "apoint123", "MIT", "多平台歌词源（QQ 音乐、网易云、酷狗、AMLL 歌词库）", R.drawable.avatar_apoint123),
     Credit("LDDC", "chenmozhijin/LDDC", "chenmozhijin", "GPL-3.0", "QQ 音乐 QRC 逐字歌词解密", R.drawable.avatar_chenmozhijin),
     Credit("NeteaseCloudMusicApi", "Binaryify/NeteaseCloudMusicApi", "Binaryify", "MIT", "网易云音乐接口参考", R.drawable.avatar_binaryify),
@@ -1556,8 +1828,8 @@ private val Credits = listOf(
     Credit("React Bits", "DavidHDev/react-bits", "DavidHDev", "MIT + Commons Clause", "交互特效（移植为 Compose）", R.drawable.avatar_davidhdev),
     Credit("shadcn/ui", "shadcn-ui/ui", "shadcn", "MIT", "界面设计参考", R.drawable.avatar_shadcn),
     Credit("Framework7 Icons", "framework7io/framework7-icons", "framework7io", "MIT", "iOS 风格图标", R.drawable.avatar_framework7io),
-    Credit("Lucide", "lucide-icons/lucide", "lucide-icons", "ISC", "ColorOS 风格图标", R.drawable.avatar_lucide_icons),
-    Credit("MingCute Icons", "mingcute-design/mingcute-icons", "mingcute-design", "Apache-2.0", "澎湃 OS 风格图标", R.drawable.avatar_mingcute_design),
+    Credit("Lucide", "lucide-icons/lucide", "lucide-icons", "ISC", "ColorOS 风格图标，也补上澎湃 OS 图标库里没有的", R.drawable.avatar_lucide_icons),
+    Credit("MingCute Icons", "mingcute-design/mingcute-icons", "mingcute-design", "Apache-2.0", "澎湃 OS 风格的播放控制图标和老版图标", R.drawable.avatar_mingcute_design),
     Credit("Gramophone", "FoedusProgramme/Gramophone", "nift4 / FoedusProgramme", "GPL-3.0", "ALAC 渲染器", R.drawable.avatar_foedusprogramme),
     Credit("Java Apple Lossless Decoder", "soiaf/Java-Apple-Lossless-decoder", "Peter McQuillan (soiaf)", "BSD", "ALAC 解码", R.drawable.avatar_soiaf),
     Credit("AndroidX Media3", "androidx/media", "Google", "Apache-2.0", "播放内核（ExoPlayer、媒体会话）", R.drawable.avatar_androidx),
@@ -1574,7 +1846,7 @@ private val Credits = listOf(
 private fun AboutPage(state: MainUiState, viewModel: MainViewModel) {
     var licensesVisible by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val update by viewModel.appUpdate.collectAsState()
+    val updateStatus by viewModel.updateStatus.collectAsState()
     val checking by viewModel.updateChecking.collectAsState()
     val haptics = rememberHaptics()
     SettingsGroup("") {
@@ -1593,11 +1865,7 @@ private fun AboutPage(state: MainUiState, viewModel: MainViewModel) {
         LinkRow(
             Icons.Rounded.CloudSync,
             "检查更新",
-            when {
-                checking -> "正在检查…"
-                update != null -> "发现新版本 ${update?.version}"
-                else -> "当前版本 ${BuildConfig.VERSION_NAME}"
-            },
+            if (checking) "正在检查…" else updateStatus ?: "当前版本 ${BuildConfig.VERSION_NAME}",
         ) {
             haptics.light(HapticArea.MENUS)
             viewModel.checkForUpdates(manual = true)
@@ -1628,7 +1896,7 @@ private fun AboutPage(state: MainUiState, viewModel: MainViewModel) {
             title = "开源许可",
             confirmButton = { GlassTextButton(onClick = { licensesVisible = false }) { Text("关闭") } },
         ) {
-            Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(max = 440.dp).pageVerticalScroll(rememberScrollState())) {
                 Text(
                     Credits.joinToString("\n") { "${it.name} — ${it.author} · ${it.license}\nhttps://github.com/${it.repo}" },
                     style = MaterialTheme.typography.bodySmall,
@@ -1642,29 +1910,39 @@ private fun AboutPage(state: MainUiState, viewModel: MainViewModel) {
 }
 
 @Composable
+private fun CreditAvatar(credit: Credit) {
+    if (credit.avatar != null) {
+        Image(
+            androidx.compose.ui.res.painterResource(credit.avatar),
+            credit.author,
+            Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        )
+    } else {
+        Box(
+            Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                credit.name.take(1).uppercase(),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
 private fun CreditRow(credit: Credit, onClick: () -> Unit) {
+    if (vendorSettings()) return VendorSetting(
+        credit.name, "${credit.usage}\n${credit.author} · ${credit.license} · github.com/${credit.repo}",
+        onClick = onClick, iconSize = 40.dp, icon = { CreditAvatar(credit) },
+        end = { StyledIcon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+    )
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (credit.avatar != null) {
-            Image(
-                androidx.compose.ui.res.painterResource(credit.avatar),
-                credit.author,
-                Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest),
-            )
-        } else {
-            Box(
-                Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    credit.name.take(1).uppercase(),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        CreditAvatar(credit)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(credit.name, style = MaterialTheme.typography.titleSmall)
@@ -1690,6 +1968,7 @@ private fun glassColorsOf(page: SettingsPage): List<Color> = when (page) {
     SettingsPage.MUSIC -> GlassIconColors.orange
     SettingsPage.SYSTEM -> GlassIconColors.graphite
     SettingsPage.APPEARANCE -> GlassIconColors.purple
+    SettingsPage.GLASS -> GlassIconColors.blue
     SettingsPage.PLAYER -> GlassIconColors.pink
     SettingsPage.PLAYER_BUTTONS -> GlassIconColors.teal
     SettingsPage.PLAYER_DESIGN -> GlassIconColors.pink
@@ -1719,6 +1998,9 @@ private fun NavRow(
     compact: Boolean = false,
     onClick: () -> Unit,
 ) {
+    if (vendorSettings()) return VendorSetting(
+        title, description, onClick = onClick, icon = { IconTile(icon) }, end = { VendorNext(badge) },
+    )
     Row(
         Modifier.fillMaxWidth()
             .clickable(onClick = onClick)
@@ -1744,12 +2026,26 @@ private fun NavRow(
 
 @Composable
 private fun StyleCard(state: MainUiState, onClick: () -> Unit) {
+    if (vendorSettings()) {
+        val theme = when (state.settings.themeMode) {
+            ThemeMode.DARK -> "深色"
+            ThemeMode.LIGHT -> "浅色"
+            else -> "跟随系统"
+        }
+        VendorGroup("") {
+            VendorSetting(
+                "Olbyine", "${state.settings.uiStyle.label} 风格 · $theme", onClick = onClick,
+                iconSize = 52.dp, icon = { AppLogo() }, end = { VendorNext() },
+            )
+        }
+        return
+    }
     val spec = LocalStyleSpec.current
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < .5f
     Row(
         Modifier.fillMaxWidth().padding(horizontal = spec.cardMargin).padding(top = 10.dp)
-            .clip(RoundedCornerShape(spec.cardCorner)).background(cardColor())
+            .clip(cardShape()).background(cardColor())
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1766,7 +2062,7 @@ private fun StyleCard(state: MainUiState, onClick: () -> Unit) {
         ) { StyledIcon(Icons.Rounded.MusicNote, null, Modifier.size(28.dp), tint = if (spec.style == UiStyle.IOS) Color.White else colors.onPrimary) }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text("Olbyine", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text("Olbyine", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold))
             Text(
                 "${state.settings.uiStyle.label} 风格 · " + when (state.settings.themeMode) {
                     com.olbyine.music.data.ThemeMode.DARK -> "深色"
@@ -1790,6 +2086,15 @@ private fun groupedPage(): Modifier {
 @Composable
 private fun RadioRow(title: String, description: String, selected: Boolean, onClick: () -> Unit) {
     val haptics = rememberHaptics()
+    if (vendorSettings()) return VendorSetting(
+        title, description, Modifier.settingsSearchTarget(title),
+        onClick = {
+            if (!selected) haptics.tick(HapticArea.SWITCHES)
+            onClick()
+        },
+        role = Role.RadioButton, highlighted = selected,
+        end = { if (miuixStyle()) MiuixRadioMark(selected) else CouiRadioMark(selected) },
+    )
     Row(
         Modifier.fillMaxWidth()
             .clickable(role = Role.RadioButton) {
@@ -1800,8 +2105,13 @@ private fun RadioRow(title: String, description: String, selected: Boolean, onCl
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+            Text(title, style = MaterialTheme.typography.titleSmall, color = if (selected && !iosLook()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
             Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (iosLook()) {
+            Spacer(Modifier.width(12.dp))
+            IosCheckMark(selected)
+            return@Row
         }
         val ring by animateColorAsState(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, label = "radio")
         Box(Modifier.size(22.dp).border(2.dp, ring, CircleShape), contentAlignment = Alignment.Center) {
@@ -1818,6 +2128,10 @@ private fun RadioRow(title: String, description: String, selected: Boolean, onCl
 
 @Composable
 private fun CheckRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    if (vendorSettings()) return VendorSetting(
+        title, modifier = Modifier.settingsSearchTarget(title), onClick = { onChange(!checked) },
+        role = Role.Switch, end = { OlbyineSwitch(checked, onChange) },
+    )
     Row(
         Modifier.fillMaxWidth().clickable(role = Role.Switch) { onChange(!checked) }.padding(horizontal = 18.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1830,18 +2144,9 @@ private fun CheckRow(title: String, checked: Boolean, onChange: (Boolean) -> Uni
 @Composable
 private fun <T> ChoiceRow(icon: ImageVector, title: String, description: String, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
     val haptics = rememberHaptics()
-    Column(Modifier.fillMaxWidth().settingsSearchTarget(title).padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconTile(icon)
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Spacer(Modifier.height(10.dp))
+    val controls: @Composable () -> Unit = {
         Row(
-            Modifier.padding(start = 50.dp).horizontalScroll(rememberScrollState()),
+            Modifier.padding(start = if (vendorSettings()) 0.dp else 50.dp).horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             options.forEach { (value, label) ->
@@ -1852,10 +2157,46 @@ private fun <T> ChoiceRow(icon: ImageVector, title: String, description: String,
             }
         }
     }
+    if (vendorSettings()) return VendorSetting(
+        title, description, Modifier.settingsSearchTarget(title), icon = { IconTile(icon) }, below = controls,
+    )
+    if (iosLook()) return IosOptionRow(
+        title, options, selected, {
+            if (it != selected) haptics.tick(HapticArea.SWITCHES)
+            onSelect(it)
+        }, Modifier.settingsSearchTarget(title), description, icon = { IconTile(icon) },
+    )
+    Column(Modifier.fillMaxWidth().settingsSearchTarget(title).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconTile(icon)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        controls()
+    }
+}
+
+private fun lyriconStatus(status: com.olbyine.music.playback.LyriconStatus): String = when (status.link) {
+    com.olbyine.music.playback.LyriconLink.CONNECTED -> "已连接，歌词由词幕显示；样式和位置在词幕里调整"
+    com.olbyine.music.playback.LyriconLink.CONNECTING -> "正在连接词幕…"
+    com.olbyine.music.playback.LyriconLink.NO_APP -> "没有连上，手机里也没有找到词幕应用，请先安装词幕"
+    com.olbyine.music.playback.LyriconLink.NEEDS_CORE -> "你装的词幕 ${status.version} 还需要另外安装「核心服务」，建议直接换成更新的版本"
+    com.olbyine.music.playback.LyriconLink.NO_REPLY ->
+        "系统界面里没有词幕的服务（已装 ${status.version}）。请在 LSPosed 里给「词幕」勾选「系统界面」后重启手机，确认词幕首页显示「已激活」，并关掉词幕设置里的「禁用内置服务」"
+    com.olbyine.music.playback.LyriconLink.REJECTED -> "词幕的服务在运行，但没有接受 Olbyine 的连接" + (status.version?.let { "（已装 $it）" }.orEmpty()) + "，请更新词幕后重试"
+    com.olbyine.music.playback.LyriconLink.OFF -> "播放歌曲后会自动连接词幕"
 }
 
 @Composable
 private fun Note(text: String, inset: Boolean = false) {
+    if (couiStyle() && !inset) return CouiScope { com.itos.coui.layout.Footer(text = text) }
+    if (miuixStyle() && !inset) return MiuixScope {
+        top.yukonga.miuix.kmp.basic.SmallTitle(text = text, textColor = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
     Text(
         text,
         Modifier.padding(start = if (inset) 66.dp else LocalStyleSpec.current.cardMargin + 18.dp, end = 22.dp, top = 8.dp),
@@ -1869,7 +2210,7 @@ private fun EqBandSlider(label: String, gain: Float, enabled: Boolean, onGain: (
     val haptics = rememberHaptics()
     var dragging by remember { mutableStateOf<Float?>(null) }
     val shown = dragging ?: gain
-    val accent = MaterialTheme.colorScheme.primary
+    val accent = controlAccent()
     val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .10f)
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
@@ -1878,7 +2219,7 @@ private fun EqBandSlider(label: String, gain: Float, enabled: Boolean, onGain: (
                 else -> "%+.1f".format(shown)
             },
             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-            color = if (shown != 0f) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (shown != 0f && !iosLook()) accent else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(6.dp))
         Canvas(
@@ -1924,7 +2265,7 @@ private fun EqBandSlider(label: String, gain: Float, enabled: Boolean, onGain: (
 
 @Composable
 private fun EqResponse(bands: List<Float>, preamp: Float, modifier: Modifier) {
-    val accent = MaterialTheme.colorScheme.primary
+    val accent = controlAccent()
     val grid = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f)
     Canvas(modifier) {
         val sampleRate = 48_000.0
@@ -1985,9 +2326,52 @@ private fun AppIconPicker() {
     val scope = rememberCoroutineScope()
     var current by remember { mutableStateOf(currentIcon(context)) }
     var pinMessage by remember { mutableStateOf<String?>(null) }
+    var customIcon by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var canRepin by remember { mutableStateOf(false) }
+    var needsPermission by remember { mutableStateOf(false) }
+    var pinJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    fun pin(icon: android.graphics.Bitmap, again: Boolean) {
+        pinJob?.cancel()
+        pinJob = scope.launch {
+            canRepin = false
+            needsPermission = false
+            // 从选图界面回来时本应用可能还没回到前台，系统不接受后台发起的请求
+            lifecycle.currentStateFlow.first { it.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) }
+            val (result, id) = runCatching { CustomIcon.apply(context, icon, again) }.getOrElse {
+                pinMessage = "添加失败：${it.message ?: "桌面拒绝了请求"}"
+                return@launch
+            }
+            when (result) {
+                CustomIcon.Result.REPLACED -> {
+                    pinMessage = "已换成新图片。桌面上找不到这个图标的话，点「重新添加」。"
+                    canRepin = true
+                }
+                CustomIcon.Result.UNSUPPORTED -> pinMessage = "这个桌面不支持由应用添加图标"
+                CustomIcon.Result.REQUESTED -> {
+                    pinMessage = "正在请桌面添加，弹出确认框时点「添加」"
+                    if (id != null && CustomIcon.awaitPinned(context, id, 3_000)) {
+                        pinMessage = "已添加到桌面"
+                        return@launch
+                    }
+                    needsPermission = true
+                    pinMessage = "没看到确认框、桌面上也没有新图标？多半是系统没给 Olbyine「桌面快捷方式」权限（小米、vivo、OPPO、荣耀等默认关闭）。打开权限后点「重新添加」。"
+                    canRepin = true
+                    if (id != null && CustomIcon.awaitPinned(context, id, 60_000)) {
+                        needsPermission = false
+                        canRepin = false
+                        pinMessage = "已添加到桌面"
+                    }
+                }
+            }
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) scope.launch {
-            pinMessage = withContext(Dispatchers.IO) { pinCustomShortcut(context, uri) }
+            pinMessage = "正在处理图片…"
+            runCatching { withContext(Dispatchers.IO) { CustomIcon.render(context, uri) } }
+                .onSuccess { customIcon = it; pin(it, again = false) }
+                .onFailure { pinMessage = "这张图片用不了：${it.message ?: "读取失败"}" }
         }
     }
     Column(Modifier.fillMaxWidth().padding(14.dp)) {
@@ -2001,7 +2385,7 @@ private fun AppIconPicker() {
                     }.getOrNull()
                 }
                 Column(
-                    Modifier.clip(RoundedCornerShape(16.dp)).clickable {
+                    Modifier.clip(softCorner(16.dp)).settingsPreview(selected) {
                         if (!selected) {
                             selectIcon(context, option.alias)
                             current = option.alias
@@ -2010,15 +2394,15 @@ private fun AppIconPicker() {
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
-                        Modifier.size(60.dp).clip(RoundedCornerShape(18.dp))
-                            .border(if (selected) 2.5.dp else 0.dp, if (selected) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(18.dp))
+                        Modifier.size(60.dp).clip(softCorner(18.dp))
+                            .border(if (selected) 2.5.dp else 0.dp, if (selected) controlAccent() else Color.Transparent, softCorner(18.dp))
                             .padding(if (selected) 4.dp else 0.dp),
                     ) {
-                        bitmap?.let { Image(it.asImageBitmap(), option.label, Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp))) }
+                        bitmap?.let { Image(it.asImageBitmap(), option.label, Modifier.fillMaxSize().clip(softCorner(14.dp))) }
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(option.label, style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        color = if (selected) controlAccent() else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -2030,10 +2414,22 @@ private fun AppIconPicker() {
         )
         Spacer(Modifier.height(10.dp))
         PillButton("用自己的图片做桌面图标", {
-            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            runCatching { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                .onFailure { pinMessage = "打不开系统的图片选择" }
         }, icon = Icons.Rounded.Apps, style = PillStyle.TONAL, height = 38.dp)
-        pinMessage?.let {
-            Text(it, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            pinMessage ?: "会在桌面上另外放一个用你图片的 Olbyine 图标，应用列表里的图标不变（安卓系统的限制）。",
+            Modifier.padding(top = 8.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val icon = customIcon
+        if (icon != null && (canRepin || needsPermission)) {
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (needsPermission) PillButton("打开权限设置", { openAppPermissions(context) }, style = PillStyle.TONAL, height = 34.dp)
+                if (canRepin) PillButton("重新添加", { pin(icon, again = true) }, style = PillStyle.TONAL, height = 34.dp)
+            }
         }
     }
 }
@@ -2056,43 +2452,20 @@ private fun selectIcon(context: android.content.Context, alias: String) {
     }
 }
 
-private fun pinCustomShortcut(context: android.content.Context, uri: android.net.Uri): String {
-    val shortcuts = context.getSystemService(ShortcutManager::class.java) ?: return "这个桌面不支持添加快捷方式"
-    if (!shortcuts.isRequestPinShortcutSupported) return "这个桌面不支持添加快捷方式"
-    return runCatching {
-        val source = android.graphics.ImageDecoder.createSource(context.contentResolver, uri)
-        val decoded = android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-            val longest = maxOf(info.size.width, info.size.height).coerceAtLeast(1)
-            val scale = (864f / longest).coerceAtMost(1f)
-            decoder.setTargetSize((info.size.width * scale).roundToInt().coerceAtLeast(1), (info.size.height * scale).roundToInt().coerceAtLeast(1))
-            decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
-        }
-        val side = minOf(decoded.width, decoded.height)
-        val square = android.graphics.Bitmap.createBitmap(decoded, (decoded.width - side) / 2, (decoded.height - side) / 2, side, side)
-        val icon = android.graphics.Bitmap.createScaledBitmap(square, 432, 432, true)
-        val info = ShortcutInfo.Builder(context, "olbyine-custom-${System.currentTimeMillis()}")
-            .setShortLabel("Olbyine")
-            .setIcon(PlatformIcon.createWithAdaptiveBitmap(icon))
-            .setIntent(Intent(Intent.ACTION_MAIN, null, context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            .build()
-        shortcuts.requestPinShortcut(info, null)
-        "已请求添加到桌面，请在弹出的确认框里点「添加」"
-    }.getOrElse { "图片无法使用：${it.message ?: "读取失败"}" }
-}
-
 @Composable
 internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
     val spec = LocalStyleSpec.current
     // 大类页里只画属于这一类的分组
     LocalSettingsOnly.current?.let { only -> if (title !in only) return }
-    Column(Modifier.fillMaxWidth().padding(top = if (title.isBlank()) 14.dp else 20.dp)) {
-        if (title.isNotBlank()) Overline(title, Modifier.padding(start = spec.cardMargin + 18.dp, bottom = 8.dp))
-        androidx.compose.runtime.CompositionLocalProvider(LocalSettingsGroupTitle provides title) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalSettingsGroupTitle provides title, LocalGlassSource provides null, LocalContentGlass provides null) {
+        if (vendorSettings()) VendorGroup(title, content)
+        else Column(Modifier.fillMaxWidth().padding(top = if (title.isBlank()) 14.dp else 20.dp)) {
+            if (title.isNotBlank()) Overline(title, Modifier.padding(start = spec.cardMargin + 18.dp, bottom = 8.dp))
             Column(
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = spec.cardMargin)
-                    .clip(RoundedCornerShape(spec.cardCorner))
+                    .clip(cardShape())
                     .background(cardColor()),
                 content = content,
             )
@@ -2101,9 +2474,22 @@ internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() ->
 }
 
 @Composable
+internal fun cardShape(): androidx.compose.ui.graphics.Shape {
+    val corner = LocalStyleSpec.current.cardCorner
+    return softCorner(corner)
+}
+
+@Composable
 internal fun cardColor(): Color {
     val spec = LocalStyleSpec.current
     val colors = MaterialTheme.colorScheme
+    // 面板自身已经铺了模糊材质，内侧只需淡色区分分组。
+    if (LocalSettingsSheet.current && LocalOnGlass.current && LocalPopupBlur.current && spec.style != UiStyle.MATERIAL) {
+        return colors.onSurface.copy(alpha = if (colors.background.luminance() < .5f) .10f else .055f)
+    }
+    if (vendorSettings() && !LocalPageBackdrop.current) {
+        return if (couiStyle()) colors.surfaceContainerLow else colors.surfaceContainer
+    }
     return when (spec.style) {
         UiStyle.MATERIAL -> colors.surfaceContainer
         UiStyle.IOS -> if (LocalPageBackdrop.current) colors.surfaceContainerLow.copy(alpha = .72f) else colors.surfaceContainerLow
@@ -2114,9 +2500,10 @@ internal fun cardColor(): Color {
 
 @Composable
 internal fun GroupDivider() {
+    if (vendorSettings()) return VendorDivider()
     if (!LocalStyleSpec.current.dividers) return
     HorizontalDivider(
-        Modifier.padding(start = 66.dp),
+        Modifier.padding(start = 66.dp, end = if (iosLook()) 16.dp else 0.dp),
         thickness = 0.5.dp,
         color = MaterialTheme.colorScheme.outlineVariant,
     )
@@ -2129,6 +2516,7 @@ private fun isDangerIcon(icon: ImageVector): Boolean = DangerIcon.containsMatchI
 
 @Composable
 private fun IconTile(icon: ImageVector) {
+    if (vendorSettings()) return VendorSettingIcon(icon, isDangerIcon(icon))
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < .5f
     val danger = isDangerIcon(icon)
@@ -2156,7 +2544,7 @@ private fun IconTile(icon: ImageVector) {
         IconTileKind.TINTED -> Box(
             tileSlot.clip(RoundedCornerShape(if (ios) 10.dp else 11.dp)).background(colors.primary.copy(alpha = .14f)),
             contentAlignment = Alignment.Center,
-        ) { Icon(icon, null, Modifier.align(Alignment.Center).size(19.dp), tint = colors.primary) }
+        ) { StyledIcon(icon, null, Modifier.align(Alignment.Center).size(19.dp), tint = colors.primary) }
         IconTileKind.CIRCLE -> Box(
             tileSlot.clip(RoundedCornerShape(if (ios) 10.dp else 11.dp))
                 .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(hue, lerpColor(hue, Color.Black, .12f)))),
@@ -2177,6 +2565,10 @@ private fun lerpColor(a: Color, b: Color, t: Float) = androidx.compose.ui.graphi
 
 @Composable
 internal fun SettingSwitch(icon: ImageVector, title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    if (vendorSettings()) return VendorSetting(
+        title, description, Modifier.settingsSearchTarget(title), onClick = { onChange(!checked) }, role = Role.Switch,
+        icon = { IconTile(icon) }, end = { OlbyineSwitch(checked, onChange) },
+    )
     Row(
         Modifier.fillMaxWidth()
             .settingsSearchTarget(title)
@@ -2197,6 +2589,10 @@ internal fun SettingSwitch(icon: ImageVector, title: String, description: String
 
 @Composable
 internal fun LinkRow(icon: ImageVector, title: String, description: String, onClick: () -> Unit) {
+    if (vendorSettings()) return VendorSetting(
+        title, description, Modifier.settingsSearchTarget(title), onClick = onClick,
+        icon = { IconTile(icon) }, end = { VendorNext() },
+    )
     Row(
         Modifier.fillMaxWidth().settingsSearchTarget(title).clickable(onClick = onClick).padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2207,7 +2603,7 @@ internal fun LinkRow(icon: ImageVector, title: String, description: String, onCl
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        StyledIcon(Icons.AutoMirrored.Rounded.ArrowForwardIos, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        StyledIcon(Icons.AutoMirrored.Rounded.ArrowForwardIos, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (iosLook()) .6f else 1f))
     }
 }
 
@@ -2217,21 +2613,29 @@ private fun SliderRow(
     valueText: (Float) -> String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
+    /** 手指还没松开时的值，给预览用 */
+    onDrag: ((Float) -> Unit)? = null,
     onValue: (Float) -> Unit,
 ) {
     var sliderValue by remember(value) { mutableFloatStateOf(value) }
+    val controls: @Composable () -> Unit = {
+        OlbyineSlider(
+            value = sliderValue,
+            onValueChange = { sliderValue = it; onDrag?.invoke(it) },
+            onValueChangeFinished = { onValue(sliderValue) },
+            valueRange = range,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    if (vendorSettings()) return VendorSetting(
+        title, modifier = Modifier.settingsSearchTarget(title), end = { ValuePill(valueText(sliderValue)) }, below = controls,
+    )
     Column(Modifier.fillMaxWidth().settingsSearchTarget(title).padding(start = 66.dp, end = 18.dp, top = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             ValuePill(valueText(sliderValue))
         }
-        OlbyineSlider(
-            value = sliderValue,
-            onValueChange = { sliderValue = it },
-            onValueChangeFinished = { onValue(sliderValue) },
-            valueRange = range,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        controls()
     }
 }
 
@@ -2239,7 +2643,7 @@ private fun SliderRow(
 private fun OffsetRow(offsetMs: Long, onOffset: (Long) -> Unit) {
     var sliderValue by remember(offsetMs) { mutableFloatStateOf(offsetMs.toFloat()) }
     val snapped = sliderValue.roundToLong()
-    Column(Modifier.fillMaxWidth().padding(start = 66.dp, end = 18.dp, top = 12.dp, bottom = 10.dp)) {
+    Column(Modifier.fillMaxWidth().padding(start = if (vendorSettings()) 16.dp else 66.dp, end = 18.dp, top = 12.dp, bottom = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("歌词时间偏移", style = MaterialTheme.typography.titleSmall)
@@ -2275,7 +2679,7 @@ private fun AlignRow(position: Float, onPosition: (Float) -> Unit) {
     var sliderValue by remember(position) { mutableFloatStateOf(position) }
     val snapped = sliderValue
     val delta = ((.5f - snapped) * 100f).roundToInt()
-    Column(Modifier.fillMaxWidth().padding(start = 66.dp, end = 18.dp, top = 12.dp, bottom = 10.dp)) {
+    Column(Modifier.fillMaxWidth().padding(start = if (vendorSettings()) 16.dp else 66.dp, end = 18.dp, top = 12.dp, bottom = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("歌词高亮位置", style = MaterialTheme.typography.titleSmall)
@@ -2315,6 +2719,16 @@ private fun AlignRow(position: Float, onPosition: (Float) -> Unit) {
 
 @Composable
 private fun FontRow(hasCustomFont: Boolean, onImport: () -> Unit, onClear: () -> Unit) {
+    val controls: @Composable () -> Unit = {
+        Row(if (vendorSettings()) Modifier.horizontalScroll(rememberScrollState()) else Modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PillButton(if (hasCustomFont) "更换字体" else "导入字体", onImport, style = PillStyle.TONAL, height = 36.dp)
+            if (hasCustomFont) PillButton("恢复默认", onClear, style = PillStyle.OUTLINED, height = 36.dp)
+        }
+    }
+    if (vendorSettings()) return VendorSetting(
+        "自定义歌词字体", if (hasCustomFont) "已使用自定义字体；可变字体可用字重滑块调整" else "支持 TTF、OTF、TTC、WOFF/WOFF2 与可变字体",
+        Modifier.settingsSearchTarget("自定义歌词字体"), icon = { IconTile(Icons.Rounded.FontDownload) }, below = controls,
+    )
     Row(
         Modifier.fillMaxWidth().padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2329,10 +2743,7 @@ private fun FontRow(hasCustomFont: Boolean, onImport: () -> Unit, onClear: () ->
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PillButton(if (hasCustomFont) "更换字体" else "导入字体", onImport, style = PillStyle.TONAL, height = 36.dp)
-                if (hasCustomFont) PillButton("恢复默认", onClear, style = PillStyle.OUTLINED, height = 36.dp)
-            }
+            controls()
         }
     }
 }
@@ -2360,6 +2771,10 @@ private fun UsbStatusRow(state: MainUiState) {
         },
         label = "usb-dot",
     )
+    if (vendorSettings()) return VendorSetting(
+        label, listOfNotNull(usb.deviceName, usb.detail).joinToString("\n"),
+        highlighted = tone == StatusTone.ACTIVE, icon = { Box(Modifier.size(10.dp).clip(CircleShape).background(dotColor)) },
+    )
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 16.dp)) {
         Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.size(10.dp).clip(CircleShape).background(dotColor))
@@ -2384,9 +2799,9 @@ private enum class StatusTone { IDLE, ACTIVE, WARN, ERROR }
 private fun BackgroundRow(path: String?, onPick: () -> Unit, onClear: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
-            Modifier.size(width = 54.dp, height = 84.dp).clip(RoundedCornerShape(12.dp))
+            Modifier.size(width = 54.dp, height = 84.dp).clip(softCorner(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                .clickable(onClick = onPick),
+                .settingsPreview(onClick = onPick),
         ) {
             PathImage(path, Modifier.fillMaxSize(), maxEdge = 256, contentDescription = "当前背景") {
                 StyledIcon(Icons.Rounded.Image, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2411,6 +2826,20 @@ private fun BackgroundRow(path: String?, onPick: () -> Unit, onClear: () -> Unit
 
 @Composable
 private fun ColorSourcePicker(fromCover: Boolean, onChange: (Boolean) -> Unit) {
+    val controls: @Composable () -> Unit = {
+        Row(if (vendorSettings()) Modifier.horizontalScroll(rememberScrollState()) else Modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SourceChip("专辑封面", selected = fromCover) { onChange(true) }
+            SourceChip("系统壁纸", selected = !fromCover) { onChange(false) }
+        }
+    }
+    if (vendorSettings()) return VendorSetting(
+        "莫奈取色", if (fromCover) "界面、弹窗与菜单随正在播放的专辑封面变色" else "跟随系统壁纸取色（Android 12 莫奈）",
+        Modifier.settingsSearchTarget("莫奈取色"), icon = { IconTile(Icons.Rounded.Palette) }, below = controls,
+    )
+    if (iosLook()) return IosOptionRow(
+        "莫奈取色", listOf(true to "专辑封面", false to "系统壁纸"), fromCover, onChange, Modifier.settingsSearchTarget("莫奈取色"),
+        if (fromCover) "界面、弹窗与菜单随正在播放的专辑封面变色" else "跟随系统壁纸取色（Android 12 莫奈）", icon = { IconTile(Icons.Rounded.Palette) },
+    )
     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
         IconTile(Icons.Rounded.Palette)
         Spacer(Modifier.width(16.dp))
@@ -2422,10 +2851,7 @@ private fun ColorSourcePicker(fromCover: Boolean, onChange: (Boolean) -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SourceChip("专辑封面", selected = fromCover) { onChange(true) }
-                SourceChip("系统壁纸", selected = !fromCover) { onChange(false) }
-            }
+            controls()
         }
     }
 }
@@ -2448,7 +2874,7 @@ private fun FloatingColorRow(selected: Int, onSelect: (Int) -> Unit) {
                     Modifier.size(36.dp).border(2.dp, ring, CircleShape).padding(4.dp).clip(CircleShape)
                         .background(Brush.verticalGradient(listOf(Color(pair[0]), Color(pair[1]))))
                         .border(1.dp, Color.Black.copy(alpha = .12f), CircleShape)
-                        .clickable(role = Role.RadioButton) { onSelect(index) },
+                        .settingsPreview(index == selected) { onSelect(index) },
                 )
             }
         }
@@ -2506,19 +2932,19 @@ private fun WidgetStyleRow(selected: Int, onSelect: (Int) -> Unit) {
                 }
                 val active = index == selected
                 val ring by animateColorAsState(
-                    if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    if (active) controlAccent() else Color.Transparent,
                     tween(160), label = "widget-style-ring",
                 )
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         Modifier
                             .width(cardWidth + 8.dp)
-                            .border(2.dp, ring, androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
+                            .border(2.dp, ring, softCorner(18.dp))
                             .padding(4.dp)
-                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                            .clip(softCorner(14.dp))
                             // 模拟一张壁纸，半透明的「通透」样式也能看出效果
                             .background(Brush.linearGradient(listOf(Color(0xFF9CC3E4), Color(0xFFE9C9DA), Color(0xFFF3E3B5))))
-                            .clickable(role = Role.RadioButton) { onSelect(index) },
+                            .settingsPreview(active) { onSelect(index) },
                     ) {
                         Box(Modifier.width(cardWidth).height(cardWidth * (150f / 340f))) {
                             preview?.let {
@@ -2530,7 +2956,7 @@ private fun WidgetStyleRow(selected: Int, onSelect: (Int) -> Unit) {
                     Text(
                         style.name,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (active) controlAccent() else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -2540,16 +2966,17 @@ private fun WidgetStyleRow(selected: Int, onSelect: (Int) -> Unit) {
 
 @Composable
 private fun SourceChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    if (vendorSettings()) return VendorChip(label, selected, onClick = onClick)
     val background by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+        if (selected) controlAccent() else MaterialTheme.colorScheme.surfaceContainerHighest,
         label = "chip-bg",
     )
     val content by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        if (selected) onControlAccent() else MaterialTheme.colorScheme.onSurfaceVariant,
         label = "chip-fg",
     )
     Box(
-        Modifier.height(34.dp).clip(CircleShape).background(background)
+        Modifier.height(34.dp).glassPlate(background, shape = CircleShape, live = false)
             .clickable(role = Role.RadioButton, onClick = onClick).padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -2558,20 +2985,29 @@ private fun SourceChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
+private fun AppLogo() {
+    Box(
+        Modifier.size(52.dp).clip(RoundedCornerShape(16.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF5B47FF), Color(0xFFB04BEB), Color(0xFFFF5E8E)))),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_olbyine_glyph_light), null, Modifier.size(52.dp), tint = Color.White)
+    }
+}
+
+@Composable
 private fun AboutRow() {
+    if (vendorSettings()) return VendorSetting(
+        "Olbyine", "版本 ${BuildConfig.VERSION_NAME} 正式版 · R1230.1", iconSize = 52.dp, icon = { AppLogo() },
+        end = { StyledIcon(Icons.Rounded.AutoAwesome, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) },
+    )
     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier.size(52.dp).clip(RoundedCornerShape(16.dp))
-                .background(Brush.linearGradient(listOf(Color(0xFF5B47FF), Color(0xFFB04BEB), Color(0xFFFF5E8E)))),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_olbyine_glyph_light), null, Modifier.size(52.dp), tint = Color.White)
-        }
+        AppLogo()
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text("Olbyine", style = MaterialTheme.typography.titleLarge)
             Text(
-                "版本 ${BuildConfig.VERSION_NAME} 正式版",
+                "版本 ${BuildConfig.VERSION_NAME} 正式版 · R1230.1",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -2582,6 +3018,13 @@ private fun AboutRow() {
 
 @Composable
 private fun ValuePill(text: String) {
+    if (vendorSettings()) return VendorSettingValue(text)
+    if (iosLook()) return Text(
+        text,
+        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+    )
     Box(
         Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = .12f))
             .padding(horizontal = 10.dp, vertical = 3.dp),
@@ -2604,20 +3047,20 @@ private fun ThemePicker(selected: ThemeMode, onSelect: (ThemeMode) -> Unit) {
             val isSelected = mode == selected
             val borderWidth by animateDpAsState(if (isSelected) 2.dp else 1.dp, label = "theme-border")
             val borderColor by animateColorAsState(
-                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                if (isSelected) controlAccent() else MaterialTheme.colorScheme.outlineVariant,
                 label = "theme-border-color",
             )
             Column(
                 Modifier.weight(1f)
-                    .clip(RoundedCornerShape(18.dp))
-                    .clickable(role = Role.RadioButton) { onSelect(mode) }
+                    .clip(softCorner(18.dp))
+                    .settingsPreview(isSelected) { onSelect(mode) }
                     .padding(4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(
                     Modifier.fillMaxWidth().height(76.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .border(borderWidth, borderColor, RoundedCornerShape(14.dp)),
+                        .clip(softCorner(14.dp))
+                        .border(borderWidth, borderColor, softCorner(14.dp)),
                 ) {
                     when (mode) {
                         ThemeMode.LIGHT -> ThemePreview(light = true, Modifier.fillMaxSize())
@@ -2636,7 +3079,7 @@ private fun ThemePicker(selected: ThemeMode, onSelect: (ThemeMode) -> Unit) {
                         ThemeMode.DARK -> "深色"
                     },
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isSelected) controlAccent() else MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
             }
@@ -2670,14 +3113,14 @@ private fun StylePicker(selected: UiStyle, onSelect: (UiStyle) -> Unit) {
         UiStyle.entries.forEach { style ->
             val isSelected = style == selected
             val border by animateColorAsState(
-                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                if (isSelected) controlAccent() else MaterialTheme.colorScheme.outlineVariant,
                 label = "style-border",
             )
             Column(
                 Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(role = Role.RadioButton) { onSelect(style) }
+                    .clip(softCorner(16.dp))
+                    .settingsPreview(isSelected) { onSelect(style) }
                     .padding(4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -2686,14 +3129,14 @@ private fun StylePicker(selected: UiStyle, onSelect: (UiStyle) -> Unit) {
                     Modifier
                         .fillMaxWidth()
                         .height(96.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .border(if (isSelected) 2.dp else 1.dp, border, RoundedCornerShape(14.dp)),
+                        .clip(softCorner(14.dp))
+                        .border(if (isSelected) 2.dp else 1.dp, border, softCorner(14.dp)),
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
                     style.label,
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isSelected) controlAccent() else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
             }
@@ -2703,7 +3146,8 @@ private fun StylePicker(selected: UiStyle, onSelect: (UiStyle) -> Unit) {
 
 @Composable
 private fun StylePreview(style: UiStyle, modifier: Modifier) {
-    val accent = MaterialTheme.colorScheme.primary
+    // iOS 风格的控件是系统蓝，不管现在用的是哪种风格，小样都照实画
+    val accent = if (style == UiStyle.IOS && !iosLook()) IosBlue else controlAccent()
     val dark = MaterialTheme.colorScheme.background.luminance() < .5f
     val paper = if (dark) Color(0xFF1B1B20) else Color(0xFFF2F2F6)
     val ink = if (dark) Color.White else Color.Black
@@ -2738,7 +3182,7 @@ private fun StylePreview(style: UiStyle, modifier: Modifier) {
                 drawRoundRect(Color.White.copy(alpha = if (dark) .35f else .9f), androidx.compose.ui.geometry.Offset(x, y),
                     androidx.compose.ui.geometry.Size(barW, barH), androidx.compose.ui.geometry.CornerRadius(barH / 2),
                     style = androidx.compose.ui.graphics.drawscope.Stroke(unit * .08f))
-                drawRoundRect(accent.copy(alpha = .25f), androidx.compose.ui.geometry.Offset(x + unit * .2f, y + unit * .2f),
+                drawRoundRect(ink.copy(alpha = .14f), androidx.compose.ui.geometry.Offset(x + unit * .2f, y + unit * .2f),
                     androidx.compose.ui.geometry.Size(barW / 2 - unit * .2f, barH - unit * .4f), androidx.compose.ui.geometry.CornerRadius(barH / 2))
             }
             UiStyle.COLOROS -> {
@@ -2769,6 +3213,25 @@ private fun StylePreview(style: UiStyle, modifier: Modifier) {
 
 @Composable
 private fun StorefrontRow(selected: String, onSelect: (String) -> Unit) {
+    val regions = listOf("cn" to "中国大陆", "tw" to "台湾", "hk" to "香港", "us" to "美国", "jp" to "日本")
+    val controls: @Composable () -> Unit = {
+        Row(
+            Modifier.padding(start = if (vendorSettings()) 0.dp else 50.dp).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            regions.forEach { (code, label) ->
+                SourceChip(label, selected = selected == code) { onSelect(code) }
+            }
+        }
+    }
+    if (vendorSettings()) return VendorSetting(
+        "地区", "搜索封面、动态封面和歌词时优先使用的 Apple Music 地区，找不到时会自动换区",
+        Modifier.settingsSearchTarget("地区"), icon = { IconTile(Icons.Rounded.Public) }, below = controls,
+    )
+    if (iosLook()) return IosOptionRow(
+        "地区", regions, selected, onSelect, Modifier.settingsSearchTarget("地区"),
+        "搜索封面、动态封面和歌词时优先使用的 Apple Music 地区，找不到时会自动换区", icon = { IconTile(Icons.Rounded.Public) },
+    )
     Column(Modifier.fillMaxWidth().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconTile(Icons.Rounded.Public)
@@ -2783,14 +3246,7 @@ private fun StorefrontRow(selected: String, onSelect: (String) -> Unit) {
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(
-            Modifier.padding(start = 50.dp).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            listOf("cn" to "中国大陆", "tw" to "台湾", "hk" to "香港", "us" to "美国", "jp" to "日本").forEach { (code, label) ->
-                SourceChip(label, selected = selected == code) { onSelect(code) }
-            }
-        }
+        controls()
     }
 }
 
@@ -2808,7 +3264,7 @@ private fun AppleTokenDialog(hasToken: Boolean, onDismiss: () -> Unit, onSave: (
             }
         },
     ) {
-        Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+        Column(Modifier.heightIn(max = 340.dp).pageVerticalScroll(rememberScrollState())) {
             Text(
                 "Apple Music 的歌词只提供给订阅用户，所以需要你自己的 media-user-token：\n" +
                     "1. 在电脑浏览器登录 music.apple.com（需要有效订阅）；\n" +
@@ -2844,6 +3300,14 @@ private fun UsbDriverRow(state: UsbDriverState, onRetry: () -> Unit) {
         },
         label = "usb-driver-dot",
     )
+    val details = listOfNotNull(state.deviceName, state.format, state.detail, state.capabilities?.let { "支持：$it" })
+    val canRetry = state.status == UsbDriverStatus.NEEDS_PERMISSION || state.status == UsbDriverStatus.ERROR ||
+        state.status == UsbDriverStatus.NO_DEVICE
+    if (vendorSettings()) return VendorSetting(
+        label, details.joinToString("\n"), highlighted = tone == StatusTone.ACTIVE,
+        icon = { Box(Modifier.size(10.dp).clip(CircleShape).background(dotColor)) },
+        below = if (!canRetry) null else { { PillButton("重新连接", onRetry, style = PillStyle.TONAL, height = 34.dp) } },
+    )
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp)) {
         Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.size(10.dp).clip(CircleShape).background(dotColor))
@@ -2855,12 +3319,10 @@ private fun UsbDriverRow(state: UsbDriverState, onRetry: () -> Unit) {
                 style = MaterialTheme.typography.titleSmall,
                 color = if (tone == StatusTone.ACTIVE) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
             )
-            listOfNotNull(state.deviceName, state.format, state.detail, state.capabilities?.let { "支持：$it" }).forEach {
+            details.forEach {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (state.status == UsbDriverStatus.NEEDS_PERMISSION || state.status == UsbDriverStatus.ERROR ||
-                state.status == UsbDriverStatus.NO_DEVICE
-            ) {
+            if (canRetry) {
                 Spacer(Modifier.height(8.dp))
                 PillButton("重新连接", onRetry, style = PillStyle.TONAL, height = 34.dp)
             }
@@ -2869,17 +3331,31 @@ private fun UsbDriverRow(state: UsbDriverState, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun GlassTuningEditor(tuning: GlassTuning, onChange: (GlassTuning) -> Unit) {
+private fun GlassPage(state: MainUiState, viewModel: MainViewModel) {
+    val saved = state.settings.glassTuning
+    val save: (GlassTuning) -> Unit = { viewModel.setGlassTuning(it.highlight, it.blur, it.opacity, it.refraction, it.gyro) }
+    var draft by remember(saved) { mutableStateOf(saved) }
+    GlassPreview(
+        tuning = draft,
+        tracks = state.tracks,
+        liquid = LocalGlasmio.current || state.settings.liquidGlassEnabled,
+        modifier = Modifier.padding(horizontal = LocalStyleSpec.current.cardMargin).padding(top = 10.dp, bottom = 6.dp),
+    )
+    SettingsGroup("") { GlassTuningEditor(saved, onDraft = { draft = it }, onChange = save) }
+}
+
+@Composable
+private fun GlassTuningEditor(tuning: GlassTuning, onDraft: (GlassTuning) -> Unit, onChange: (GlassTuning) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 12.dp)) {
         Text("预设", style = MaterialTheme.typography.titleSmall)
         Spacer(Modifier.height(8.dp))
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GlassTuning.PRESETS.forEach { (name, preset) ->
                 val active = preset.copy(gyro = tuning.gyro) == tuning
-                Text(
+                if (vendorSettings()) SourceChip(name, active) { onChange(preset.copy(gyro = tuning.gyro)) }
+                else Text(
                     name,
-                    Modifier.clip(CircleShape)
-                        .background(if (active) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surfaceContainerHigh)
+                    Modifier.glassPlate(if (active) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surfaceContainerHigh, shape = CircleShape, live = false)
                         .clickable { onChange(preset.copy(gyro = tuning.gyro)) }
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                     style = MaterialTheme.typography.labelLarge,
@@ -2888,17 +3364,25 @@ private fun GlassTuningEditor(tuning: GlassTuning, onChange: (GlassTuning) -> Un
             }
         }
         Text(
-            "玻璃只用在导航栏、底栏、浮层控件和弹窗上；玻璃面板里的按钮不再叠一层玻璃。安卓原生风格不使用玻璃。",
+            if (LocalStyleSpec.current.legacy) "老版玻璃沿用这里的参数。切回新版时，设置会保留。"
+            else "iOS 风格下，导航栏、底栏、按钮、标签、搜索框、菜单和弹窗都用玻璃；玻璃面板里的按钮不再叠一层玻璃。安卓原生风格不使用玻璃。",
             Modifier.padding(top = 8.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
     val pct: (Float) -> String = { "${(it * 100).roundToInt()}%" }
-    SliderRow("高光", pct, tuning.highlight, 0f..2f) { onChange(tuning.copy(highlight = it)) }
-    SliderRow("模糊", pct, tuning.blur, .3f..2f) { onChange(tuning.copy(blur = it)) }
-    SliderRow("不透明度", pct, tuning.opacity, 0f..2f) { onChange(tuning.copy(opacity = it)) }
-    SliderRow("折射强度", pct, tuning.refraction, 0f..2.5f) { onChange(tuning.copy(refraction = it)) }
+    SliderRow("不透明度", { value ->
+        when {
+            kotlin.math.abs(value - 1f) < .05f -> "默认"
+            value <= .3f -> "通透"
+            value >= 1.7f -> "着色"
+            else -> pct(value)
+        }
+    }, tuning.opacity, 0f..2f, onDrag = { onDraft(tuning.copy(opacity = it)) }) { onChange(tuning.copy(opacity = it)) }
+    SliderRow("模糊", pct, tuning.blur, .3f..2f, onDrag = { onDraft(tuning.copy(blur = it)) }) { onChange(tuning.copy(blur = it)) }
+    SliderRow("折射强度", pct, tuning.refraction, 0f..2.5f, onDrag = { onDraft(tuning.copy(refraction = it)) }) { onChange(tuning.copy(refraction = it)) }
+    SliderRow("高光", pct, tuning.highlight, 0f..2f, onDrag = { onDraft(tuning.copy(highlight = it)) }) { onChange(tuning.copy(highlight = it)) }
     Spacer(Modifier.height(6.dp))
     GroupDivider()
     SettingSwitch(Icons.Rounded.BlurOn, "高光随手机倾斜移动", "边缘高光跟随陀螺仪（重力感应），像真实玻璃一样随角度流动",
@@ -2929,20 +3413,20 @@ private fun AnimeThemePicker(selected: String, onSelect: (String) -> Unit) {
             val isSelected = if (option == null) !AnimeThemes.valid(selected) else id == selected
             val borderWidth by animateDpAsState(if (isSelected) 2.dp else 1.dp, label = "anime-border")
             val borderColor by animateColorAsState(
-                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                if (isSelected) controlAccent() else MaterialTheme.colorScheme.outlineVariant,
                 label = "anime-border-color",
             )
             Column(
                 Modifier.weight(1f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(role = Role.RadioButton) { onSelect(id) }
+                    .clip(softCorner(16.dp))
+                    .settingsPreview(isSelected) { onSelect(id) }
                     .padding(2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(
                     Modifier.fillMaxWidth().height(96.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(borderWidth, borderColor, RoundedCornerShape(12.dp)),
+                        .clip(softCorner(12.dp))
+                        .border(borderWidth, borderColor, softCorner(12.dp)),
                 ) {
                     if (option == null) {
                         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
@@ -2956,7 +3440,7 @@ private fun AnimeThemePicker(selected: String, onSelect: (String) -> Unit) {
                 Text(
                     option?.label ?: "关闭",
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isSelected) controlAccent() else MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
             }
@@ -3004,12 +3488,21 @@ private fun UsbExclusivePanel(state: UsbDriverState, settings: com.olbyine.music
 
     // ---------- 设备：和其他设置页一样的分组卡片
     SettingsGroup("设备") {
-        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        val sub = listOfNotNull(info?.manufacturer, info?.chip?.takeIf { info.manufacturer == null }).joinToString(" · ")
+        if (vendorSettings()) VendorSetting(
+            name, sub, icon = { IconTile(Icons.Rounded.Usb) },
+            below = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(toneColor))
+                    Spacer(Modifier.width(6.dp))
+                    Text(label, style = MaterialTheme.typography.labelLarge, color = toneColor)
+                }
+            },
+        ) else Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconTile(Icons.Rounded.Usb)
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
-                Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val sub = listOfNotNull(info?.manufacturer, info?.chip?.takeIf { info.manufacturer == null }).joinToString(" · ")
+                Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3021,7 +3514,8 @@ private fun UsbExclusivePanel(state: UsbDriverState, settings: com.olbyine.music
         }
         state.format?.let { format ->
             GroupDivider()
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (vendorSettings()) VendorSetting(format, end = { if (state.bitPerfect) ValuePill("比特精确") })
+            else Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(format, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 if (state.bitPerfect) ValuePill("比特精确")
             }
@@ -3073,9 +3567,9 @@ private fun UsbExclusivePanel(state: UsbDriverState, settings: com.olbyine.music
         SettingsGroup("音量") {
             SliderRow(
                 if (state.hardwareVolume) "DAC 音量（硬件，不影响比特精确）" else "DAC 音量（软件）",
-                { "${it.roundToInt()}%" },
+                { "${it.roundToInt()} / ${state.volumeSteps}" },
                 state.volume.toFloat(),
-                0f..settings.usbMaxVolume.toFloat(),
+                0f..settings.usbMaxVolume * state.volumeSteps / 100f,
                 onValue = { viewModel.setUsbVolume(it.roundToInt()) },
             )
             Spacer(Modifier.height(8.dp))
@@ -3106,8 +3600,8 @@ private fun UsbExclusivePanel(state: UsbDriverState, settings: com.olbyine.music
 
 @Composable
 private fun UsbStat(title: String, value: String, modifier: Modifier, warn: Boolean = false) {
-    Column(modifier.clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(10.dp)) {
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+    Column(modifier.clip(softCorner(14.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(10.dp)) {
+        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.Bold),
             color = if (warn) Color(0xFFE0A33A) else MaterialTheme.colorScheme.onSurface, maxLines = 1)
         Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
@@ -3129,14 +3623,14 @@ private fun UsbBufferPresets(current: Int, onSelect: (Int) -> Unit) {
     ) {
         listOf(120 to "低延迟", 240 to "均衡", 480 to "稳定", 800 to "超稳").forEach { (ms, label) ->
             val selected = current == ms
-            Column(
-                Modifier.clip(RoundedCornerShape(14.dp))
-                    .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest)
+            if (vendorSettings()) SourceChip("$label · $ms ms", selected) { onSelect(ms) }
+            else Column(
+                Modifier.glassPlate(if (selected) controlAccent() else MaterialTheme.colorScheme.surfaceContainerHighest, shape = RoundedCornerShape(14.dp), live = false)
                     .clickable { onSelect(ms) }.padding(horizontal = 14.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(label, style = MaterialTheme.typography.labelLarge, color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
-                Text("$ms ms", style = MaterialTheme.typography.labelSmall, color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = .8f) else MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(label, style = MaterialTheme.typography.labelLarge, color = if (selected) onControlAccent() else MaterialTheme.colorScheme.onSurface)
+                Text("$ms ms", style = MaterialTheme.typography.labelSmall, color = if (selected) onControlAccent().copy(alpha = .8f) else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

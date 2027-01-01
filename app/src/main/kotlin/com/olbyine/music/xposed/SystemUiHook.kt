@@ -21,6 +21,8 @@ object XposedStatus {
  *    （参考 HungNoPro/Color-Lyric-16 的 “AOD all-player whitelist unlock”）。
  * 2. 流体云 / 锁屏媒体卡：SystemUI 的 OplusMediaRusUpdateManager.getRusWhiteList，经 AIDL 发给
  *    com.oplus.mediacontroller 的 SlMediaService.setWhiteList（参考 furry-Huxiaomo/trim-music-fluid-cloud）。
+ * ColorOS 16、17 的锁屏岛和锁屏歌词页另有一道：SystemUI 的 MediaActionPrioritySelectorImpl 按包名给“歌词入口”，
+ * 不在名单里的播放器是 0，歌词发过去也不显示（参考 Andrea-lyz/ColorOS-Live-Lyrics-Bridge）。
  * 这里只把 Olbyine 自己加进这些名单，不放开别的应用。
  */
 class SystemUiHook : IXposedHookLoadPackage {
@@ -59,7 +61,39 @@ class SystemUiHook : IXposedHookLoadPackage {
             val c = load(cl, name) ?: continue
             hooked += patchWhiteListClass(c)
         }
-        log("SystemUI：已处理 $hooked 处名单（扫描到 ${names.size} 个相关类）")
+        // 3. 锁屏岛、锁屏歌词页、息屏歌词的入口
+        var lyrics = 0
+        for (name in names.filter { it.endsWith("MediaActionPrioritySelectorImpl") || it.contains(".AodMediaDataListener") }) {
+            lyrics += openLyricEntrance(load(cl, name) ?: continue)
+        }
+        log("SystemUI：已处理 $hooked 处名单、$lyrics 处歌词入口（扫描到 ${names.size} 个相关类）")
+    }
+
+    private fun openLyricEntrance(c: Class<*>): Int {
+        var count = 0
+        for (m in c.declaredMethods) {
+            if (Modifier.isAbstract(m.modifiers) || m.parameterTypes.none { it == String::class.java }) continue
+            val bool = m.returnType == Boolean::class.javaPrimitiveType
+            val answer: (XC_MethodHook.MethodHookParam) -> Any? = when {
+                m.name == "getLyricEntrance" && m.returnType == Int::class.javaPrimitiveType -> { p -> if (p.getResult() == 0) LYRIC_ENTRANCE else null }
+                // 这首歌真有歌词才放行，不然会点出一页空白
+                m.name == "resolveLyricSupport" && bool -> { p ->
+                    val metadata = p.args.firstNotNullOfOrNull { it as? android.media.MediaMetadata }
+                    if (metadata == null || metadata.getString(LYRIC_KEY) != null) true else null
+                }
+                m.name.startsWith("isAodMediaSupport") && bool -> { _ -> true }
+                else -> continue
+            }
+            runCatching {
+                XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (param.args?.any { it == SELF } == true) answer(param)?.let(param::setResult)
+                    }
+                })
+                count++
+            }
+        }
+        return count
     }
 
     private fun hookMediaController(lpparam: XC_LoadPackage.LoadPackageParam) {
@@ -186,5 +220,8 @@ class SystemUiHook : IXposedHookLoadPackage {
         const val SELF = "com.olbyine.music"
         const val SYSTEM_UI = "com.android.systemui"
         const val MEDIA_CONTROLLER = "com.oplus.mediacontroller"
+        private const val LYRIC_KEY = "lyricInfo"
+        /** 4 全景息屏 + 16 锁屏和通知栏歌词 + 32 媒体面板标题 */
+        private const val LYRIC_ENTRANCE = 52
     }
 }

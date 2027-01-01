@@ -3,7 +3,6 @@ package com.olbyine.music.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -26,7 +25,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -43,7 +41,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.ThumbUp
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,7 +55,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -161,10 +157,10 @@ internal fun ListenTogetherPlayerStrip() {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             val members = room?.members.orEmpty().take(5)
             if (members.isEmpty()) {
-                Box(Modifier.size(46.dp).clip(CircleShape).background(colors.onSurface.copy(alpha = .07f))
+                Box(Modifier.size(46.dp).glassPlate(colors.onSurface.copy(alpha = .07f), shape = CircleShape)
                     .clickable { controller.showPanel(if (room == null) "setup" else "room") }
                     .semantics { contentDescription = "一起听房间功能" }, contentAlignment = Alignment.Center) {
-                    if (state.matching) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                    if (state.matching) OlbyineSpinner(Modifier.size(22.dp), strokeWidth = 2.dp)
                     else StyledIcon(Icons.Rounded.Headphones, null, Modifier.size(22.dp))
                 }
             } else members.forEach { member ->
@@ -237,7 +233,7 @@ private fun ListenTogetherRecommendDialog(controller: ListenTogetherController, 
         GlassTextField(query, { onQueryChange(it); controller.search(it) }, "搜索歌曲或歌手", maxLines = 1)
         if (state.searching) ListenTogetherLoading("正在搜索")
         if (!state.searching && query.isNotBlank() && state.searchResults.isEmpty()) Text("没有找到歌曲，换个关键词试试。", style = MaterialTheme.typography.bodySmall)
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = listenTogetherListHeight(360.dp))) {
+        LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth().heightIn(max = listenTogetherListHeight(360.dp))) {
             itemsIndexed(state.searchResults, key = { index, song -> "recommend:$index:${song.id}" }) { _, song ->
                 ListenTogetherSongRow(song, false, !state.busy && !song.unavailable) {
                     controller.showPanel(null)
@@ -286,14 +282,14 @@ private fun ListenTogetherSetupDialog(
         state.selectedSong?.let { song -> ListenTogetherSongRow(song, selected = true, enabled = false, onClick = {}) }
             ?: Text("还没有选择歌曲", style = MaterialTheme.typography.bodyMedium)
         GlassTextField(query, { if (!blocked) { onQueryChange(it); searched = false } }, "搜索匹配用歌曲或歌手")
-        PillButton(if (state.searching) "搜索中…" else "搜索", {
+        PillButton("搜索", busyText = "搜索中…".takeIf { state.searching }, onClick = {
             searched = true
             controller.search(query.trim())
-        }, Modifier.fillMaxWidth(), icon = Icons.Rounded.Search, style = PillStyle.TONAL,
+        }, modifier = Modifier.fillMaxWidth(), icon = Icons.Rounded.Search, style = PillStyle.TONAL,
             enabled = !blocked && !state.searching && query.isNotBlank())
         if (state.searching) ListenTogetherLoading("正在搜索歌曲")
         if (state.searchResults.isNotEmpty()) {
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = listenTogetherListHeight(220.dp))) {
+            LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth().heightIn(max = listenTogetherListHeight(220.dp))) {
                 itemsIndexed(state.searchResults, key = { index, song -> "search:$index:${song.id}" }) { _, song ->
                     ListenTogetherSongRow(song, state.selectedSong?.id == song.id, !blocked && !song.unavailable) {
                         searched = false
@@ -327,7 +323,7 @@ private fun ListenTogetherSetupDialog(
             enabled = !blocked && state.room == null && invitation.isNotBlank())
         val preview = state.preview?.takeIf { previewInput.isNotBlank() && previewInput == invitation.trim() && !state.busy && state.error == null }
         if (preview != null) {
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .05f)).padding(12.dp),
+            Column(Modifier.fillMaxWidth().clip(softCorner(14.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .05f)).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("${preview.inviter.ifBlank { "好友" }}的一起听", fontWeight = FontWeight.SemiBold)
                 Text(if (preview.active) "邀请有效${preview.onlineCount?.let { " · $it 人在线" }.orEmpty()}" else "邀请已失效", style = MaterialTheme.typography.bodySmall)
@@ -375,7 +371,8 @@ private fun ListenTogetherChatDialog(controller: ListenTogetherController, state
                 PillButton("立即同步", controller::sync, Modifier.fillMaxWidth(), style = PillStyle.TONAL, enabled = !state.busy)
             }
             LazyColumn(
-                Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 96.dp),
+                overscrollEffect = pageOverscroll(),
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 96.dp),
                 state = listState,
                 reverseLayout = true,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -415,7 +412,7 @@ private fun ListenTogetherMembersDialog(controller: ListenTogetherController, st
         } else {
             Text("${room.roomTypeLabel.ifBlank { "一起听房间" }} · ${room.onlineCount?.let { "$it 人在线" } ?: "正在获取人数"}")
             if (room.members.isEmpty()) Text("暂未获取到成员，试试立即同步。", style = MaterialTheme.typography.bodySmall)
-            else LazyColumn(Modifier.fillMaxWidth().heightIn(max = listenTogetherListHeight(340.dp))) {
+            else LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth().heightIn(max = listenTogetherListHeight(340.dp))) {
                 itemsIndexed(room.members, key = { index, member -> "member:$index:${member.uid}" }) { _, member ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -443,7 +440,7 @@ private fun ListenTogetherInviteDialog(controller: ListenTogetherController, sta
             if (state.friendsLoading) ListenTogetherLoading("正在加载好友")
             if (!state.friendsLoading && state.friends.isEmpty()) Text("暂无可邀请的好友，可刷新或复制邀请链接分享。")
             if (state.friends.isNotEmpty()) {
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = listenTogetherListHeight(360.dp))) {
+                LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth().heightIn(max = listenTogetherListHeight(360.dp))) {
                     itemsIndexed(state.friends, key = { index, friend -> "friend:$index:${friend.userId}" }) { _, friend ->
                         Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -475,7 +472,7 @@ private fun ListenTogetherMessageRow(message: MultiRoomMessage) {
                 maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Start)
             if (message.time > 0L) Text(timeFormat.format(Date(message.time)), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             if (message.text.isNotBlank()) SelectionContainer {
-                Text(message.text, Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.onSurface.copy(alpha = .06f)).padding(10.dp),
+                Text(message.text, Modifier.fillMaxWidth().clip(softCorner(14.dp)).background(colors.onSurface.copy(alpha = .06f)).padding(10.dp),
                     style = MaterialTheme.typography.bodyMedium, color = colors.onSurface, textAlign = TextAlign.Start)
             }
             if (!message.imageUrl.isNullOrBlank()) {
@@ -493,8 +490,8 @@ private fun ListenTogetherMessageRow(message: MultiRoomMessage) {
 private fun ListenTogetherSongRow(song: NeteaseSong, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(14.dp))
-            .background(if (selected) colors.primary.copy(alpha = .10f) else colors.onSurface.copy(alpha = .035f))
+        Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(softCorner(14.dp))
+            .background(if (selected) controlAccent().copy(alpha = .10f) else colors.onSurface.copy(alpha = .035f))
             .clickable(enabled = enabled, onClick = onClick).padding(10.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -508,7 +505,7 @@ private fun ListenTogetherSongRow(song: NeteaseSong, selected: Boolean, enabled:
                 color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Start)
             if (song.unavailable) Text("暂不可用", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         }
-        if (selected) StyledIcon(Icons.Rounded.Check, "已选为匹配歌曲", Modifier.size(20.dp), tint = colors.primary)
+        if (selected) StyledIcon(Icons.Rounded.Check, "已选为匹配歌曲", Modifier.size(20.dp), tint = controlAccent())
     }
 }
 
@@ -544,7 +541,7 @@ private fun ListenTogetherFixedBody(content: @Composable ColumnScope.() -> Unit)
 @Composable
 private fun ListenTogetherScrollBody(content: @Composable ColumnScope.() -> Unit) {
     val maxHeight = (LocalConfiguration.current.screenHeightDp.dp * .56f).coerceIn(120.dp, 560.dp)
-    Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState()),
+    Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).pageVerticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.Start, content = content)
 }
 
@@ -553,6 +550,7 @@ private fun listenTogetherListHeight(maximum: Dp): Dp = (LocalConfiguration.curr
 
 @Composable
 private fun ListenTogetherSectionTitle(title: String) {
+    if (vendorSettings()) return Overline(title, Modifier.padding(top = 8.dp))
     Text(title, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Start)
 }
@@ -562,7 +560,7 @@ private fun ListenTogetherStatus(state: ListenTogetherState) {
     if (state.busy) ListenTogetherLoading(state.status.ifBlank { "正在处理…" })
     else if (state.status.isNotBlank()) Text(state.status, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Start)
     state.error?.takeIf { it.isNotBlank() }?.let { error ->
-        Text(listenTogetherErrorText(error), Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        Text(listenTogetherErrorText(error), Modifier.fillMaxWidth().clip(softCorner(12.dp))
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .06f)).padding(10.dp),
             color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Start)
     }
@@ -571,7 +569,7 @@ private fun ListenTogetherStatus(state: ListenTogetherState) {
 @Composable
 private fun ListenTogetherLoading(label: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        OlbyineSpinner(Modifier.size(18.dp), strokeWidth = 2.dp)
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Start)
     }
 }
@@ -581,9 +579,9 @@ private fun copyListenTogetherInvitation(context: Context, controller: ListenTog
     val clipboard = context.getSystemService(ClipboardManager::class.java)
     if (!link.isNullOrBlank() && clipboard != null) {
         clipboard.setPrimaryClip(ClipData.newPlainText("一起听邀请", link))
-        Toast.makeText(context, "已复制一起听邀请", Toast.LENGTH_SHORT).show()
+        notice(context, "已复制一起听邀请")
     } else {
-        Toast.makeText(context, "暂时无法获取邀请，请稍后重试", Toast.LENGTH_SHORT).show()
+        notice(context, "暂时无法获取邀请，请稍后重试")
     }
 }
 

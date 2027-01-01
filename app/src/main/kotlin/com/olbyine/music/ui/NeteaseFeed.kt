@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -153,7 +151,15 @@ internal fun NeteaseRecent(
     val (recent, retry) = rememberLoad(Unit) { client.recentSongs() }
     val rows = recent.value.orEmpty()
     val songs = remember(rows) { rows.map { it.song } }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = LocalNcmHomeTop.current, bottom = bottomPadding + 24.dp)) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val currentAt = remember(rows, currentTrackId) {
+        val at = rows.indexOfFirst { NeteaseSong.trackId(it.song.id) == currentTrackId }
+        // 前面还有一排播放按钮，和每换一天多出来的日期标题
+        if (at < 0) -1 else at + 1 + (0..at).count { it == 0 || dayLabel(rows[it].playedAt) != dayLabel(rows[it - 1].playedAt) }
+    }
+    PullRefresh(recent.loading, retry, LocalNcmHomeTop.current) {
+    LocatableList(listState, currentAt, bottomPadding) {
+    LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = LocalNcmHomeTop.current, bottom = bottomPadding + 24.dp)) {
         if (rows.isEmpty()) {
             if (recent.loading) skeletonRows(8)
             else item(key = "state") {
@@ -181,6 +187,8 @@ internal fun NeteaseRecent(
                 MotionItem { NeteaseSongRow(row.song, currentTrackId == NeteaseSong.trackId(row.song.id)) { onPlay(songs, index, false) } }
             }
         }
+    }
+    }
     }
 }
 
@@ -236,6 +244,25 @@ internal fun NeteaseEvents(
         }
     }
     LaunchedEffect(Unit) { if (events.isEmpty()) loadMore() }
+    val refresh: () -> Unit = {
+        if (!loading) {
+            loading = true
+            error = null
+            scope.launch {
+                try {
+                    val (page, next, hasMore) = client.friendEvents(-1L)
+                    events.clear()
+                    events += page.distinctBy { it.id }
+                    cursor = next
+                    more = hasMore && page.isNotEmpty()
+                } catch (failure: Throwable) {
+                    if (failure is CancellationException) throw failure
+                    error = failure.message ?: "动态加载失败"
+                }
+                loading = false
+            }
+        }
+    }
     val reload: () -> Unit = {
         if (!loading) {
             events.clear()
@@ -296,8 +323,10 @@ internal fun NeteaseEvents(
         )
     }
     if (fansOpen) FansGroupSheet(client, onDismiss = { fansOpen = false }, onPictures = { urls, index -> viewer = urls to index })
+    PullRefresh(loading, refresh, LocalNcmHomeTop.current) {
     LazyColumn(
-        Modifier.fillMaxSize(),
+        overscrollEffect = pageOverscroll(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = LocalNcmHomeTop.current, bottom = bottomPadding + 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -343,7 +372,7 @@ internal fun NeteaseEvents(
                             runCatching { client.likeEvent(event.threadId, !was) }.onFailure { failure ->
                                 if (failure is CancellationException) throw failure
                                 likedOverrides[event.id] = was
-                                android.widget.Toast.makeText(context, failure.message ?: "点赞失败", android.widget.Toast.LENGTH_SHORT).show()
+                                notice(context, failure.message ?: "点赞失败")
                             }
                         }
                     },
@@ -359,6 +388,7 @@ internal fun NeteaseEvents(
         if (loading || error != null) {
             item(key = "more") { LoadingOrError(loading, error, loadMore, itemMotion()) }
         }
+    }
     }
 }
 
@@ -380,8 +410,7 @@ private fun EventCard(
 ) {
     val colors = MaterialTheme.colorScheme
     Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-            .background(colors.surfaceContainer.copy(alpha = .72f))
+        modifier.fillMaxWidth().cardSurface(20.dp, colors.surfaceContainer.copy(alpha = .72f))
             .padding(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -398,7 +427,7 @@ private fun EventCard(
                     androidx.compose.animation.AnimatedVisibility(mine && privacy != 0) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Spacer(Modifier.width(6.dp))
-                            Icon(Icons.Rounded.Lock, null, Modifier.size(11.dp), tint = colors.onSurfaceVariant)
+                            StyledIcon(Icons.Rounded.Lock, null, Modifier.size(11.dp), tint = colors.onSurfaceVariant)
                             Spacer(Modifier.width(2.dp))
                             Text(privacyLabel(privacy), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                         }
@@ -486,7 +515,7 @@ private fun EventAction(icon: androidx.compose.ui.graphics.vector.ImageVector, t
         Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, Modifier.size(17.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale }, tint = animatedTint)
+        StyledIcon(icon, null, Modifier.size(17.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale }, tint = animatedTint)
         Spacer(Modifier.width(5.dp))
         androidx.compose.animation.AnimatedContent(
             text,
@@ -502,21 +531,20 @@ private fun EventAction(icon: androidx.compose.ui.graphics.vector.ImageVector, t
 @Composable
 private fun AttachmentRow(cover: String?, title: String, subtitle: String, highlighted: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Row(
+    LibraryListRow(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
             .background(if (highlighted) colors.primary.copy(alpha = .10f) else colors.onSurface.copy(alpha = .05f))
-            .clickable(onClick = onClick)
-            .padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .clickable(onClick = onClick),
+        PaddingValues(8.dp),
     ) {
         Box(Modifier.size(44.dp)) {
             UrlImage(cover, Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(colors.surfaceContainerHighest))
         }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = if (highlighted) colors.primary else colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = libraryTitleStyle(), color = if (highlighted) colors.primary else colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotBlank()) Text(subtitle, style = librarySummaryStyle(), color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Icon(Icons.Rounded.PlayArrow, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+        StyledIcon(Icons.Rounded.PlayArrow, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
     }
 }

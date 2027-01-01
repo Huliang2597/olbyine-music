@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,7 +42,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -120,7 +118,7 @@ internal fun LyricSelectionSheet(
     fun copy(text: String, notice: String) {
         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("歌词", text))
         haptics.light(HapticArea.LYRICS)
-        Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
+        notice(context, notice)
     }
     fun exportCard(share: Boolean) {
         if (ordered.isEmpty()) return
@@ -132,12 +130,12 @@ internal fun LyricSelectionSheet(
             }
             val uri = bitmap?.let { withContext(Dispatchers.IO) { runCatching { ShareCard.save(context, it, input.track.title) }.getOrNull() } }
             if (uri == null) {
-                Toast.makeText(context, "歌词图片生成失败", Toast.LENGTH_SHORT).show()
+                notice(context, "歌词图片生成失败")
                 return@launch
             }
             if (!share) {
                 haptics.light(HapticArea.LYRICS)
-                Toast.makeText(context, "已保存到 图片/Olbyine", Toast.LENGTH_SHORT).show()
+                notice(context, "已保存到 图片/Olbyine")
                 return@launch
             }
             runCatching {
@@ -161,7 +159,7 @@ internal fun LyricSelectionSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("选择歌词", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text("选择歌词", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold))
                     Text(
                         track.title + " · " + track.artist,
                         style = MaterialTheme.typography.bodySmall,
@@ -179,13 +177,17 @@ internal fun LyricSelectionSheet(
                 Text(
                     if (ordered.isEmpty()) "点选要复制或分享的歌词" else "已选 " + ordered.size + " 行",
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (ordered.isEmpty()) colors.onSurfaceVariant else colors.primary,
+                    color = if (ordered.isEmpty()) colors.onSurfaceVariant else controlAccent(),
                     modifier = Modifier.weight(1f),
                 )
-                Text(
+                if (vendorSettings()) GlassTextButton(onClick = {
+                    haptics.light(HapticArea.LYRICS)
+                    selected = if (allSelected) emptySet() else entries.map { it.first }.toSet()
+                }) { Text(if (allSelected) "取消全选" else "全选") }
+                else Text(
                     if (allSelected) "取消全选" else "全选",
                     style = MaterialTheme.typography.labelMedium,
-                    color = colors.primary,
+                    color = controlAccent(),
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .clickable {
@@ -214,6 +216,7 @@ internal fun LyricSelectionSheet(
             }
             Spacer(Modifier.height(8.dp))
             LazyColumn(
+                overscrollEffect = pageOverscroll(),
                 state = listState,
                 modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
@@ -221,35 +224,34 @@ internal fun LyricSelectionSheet(
                 items(entries.size, key = { entries[it].first }) { position ->
                     val (index, line) = entries[position]
                     val on = index in selected
-                    Row(
+                    LibraryListRow(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (on) colors.primary.copy(alpha = .10f) else Color.Transparent)
+                            .background(if (on) controlAccent().copy(alpha = .10f) else Color.Transparent)
                             .clickable {
                                 haptics.light(HapticArea.LYRICS)
                                 selected = if (on) selected - index else selected + index
-                            }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            },
+                        PaddingValues(horizontal = 12.dp, vertical = 9.dp),
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
                                 line.text,
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = libraryTitleStyle(),
                                 fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
                                 color = if (on) colors.onSurface else colors.onSurfaceVariant,
                             )
                             line.translation?.takeIf { it.isNotBlank() }?.let { translation ->
                                 Text(
                                     translation,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = librarySummaryStyle(),
                                     color = colors.onSurfaceVariant.copy(alpha = if (on) .9f else .6f),
                                 )
                             }
                         }
                         Spacer(Modifier.width(10.dp))
-                        AnimatedTick(on, colors.primary, size = 22.dp, tint = colors.onPrimary)
+                        AnimatedTick(on, controlAccent(), size = 22.dp, tint = onControlAccent())
                     }
                 }
             }
@@ -276,7 +278,10 @@ internal fun LyricSelectionSheet(
                     height = 44.dp,
                 )
             }
-            Text(
+            if (vendorSettings()) GlassTextButton(
+                onClick = { copy(excerpt, "已复制摘录") }, modifier = Modifier.align(Alignment.CenterHorizontally), enabled = ordered.isNotEmpty(),
+            ) { Text("摘录并复制出处") }
+            else Text(
                 "摘录并复制出处",
                 style = MaterialTheme.typography.labelMedium,
                 color = if (ordered.isEmpty()) colors.onSurfaceVariant.copy(alpha = .5f) else colors.onSurfaceVariant,
@@ -316,7 +321,7 @@ internal fun LyricSelectionSheet(
                         Text(
                             (sliderScale * 100f).roundToInt().toString() + "%",
                             style = MaterialTheme.typography.labelLarge,
-                            color = colors.primary,
+                            color = if (iosLook()) colors.onSurfaceVariant else colors.primary,
                         )
                     }
                     OlbyineSlider(
@@ -386,18 +391,17 @@ private data class LyricCardInput(
 @Composable
 private fun ChoiceRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Row(
+    LibraryListRow(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .clickable(onClick = onClick),
+        PaddingValues(horizontal = 10.dp, vertical = 12.dp),
     ) {
         StyledIcon(icon, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+            Text(title, style = libraryTitleStyle(), color = colors.onSurface)
             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         }
     }

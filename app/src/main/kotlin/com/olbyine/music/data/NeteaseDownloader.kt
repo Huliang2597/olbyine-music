@@ -3,6 +3,7 @@ package com.olbyine.music.data
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -32,9 +33,10 @@ data class DownloadedSong(
     val coverUri: String?,
     val tagged: Boolean = false,
     val coverEmbedded: Boolean = false,
+    val folderUri: String? = null,
 )
 
-class NeteaseDownloader(private val context: Context) {
+class NeteaseDownloader(private val context: Context, private val location: DownloadLocation) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -49,6 +51,7 @@ class NeteaseDownloader(private val context: Context) {
         saveCover: Boolean,
         onProgress: (Long, Long) -> Unit,
     ): DownloadedSong = withContext(Dispatchers.IO) {
+        val tree = location.open()
         val extension = extensionFor(info)
         val extras = saveLyrics || saveCover
         val base = baseName(song)
@@ -66,7 +69,7 @@ class NeteaseDownloader(private val context: Context) {
                 .url(info.url)
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
             if (skip > 0L) builder.header("Range", "bytes=$skip-")
-            client.newCall(builder.build()).execute().use { response ->
+            builder.build().let { request -> LocalNetwork.guard(request.url.host) { client.newCall(request).execute() } }.use { response ->
                 if (!response.isSuccessful) error("下载失败（HTTP ${response.code}）")
                 val body = response.body ?: error("下载失败（服务器没有返回内容）")
                 val partial = response.code == 206 && skip > 0L
@@ -101,8 +104,6 @@ class NeteaseDownloader(private val context: Context) {
             }
             if (written <= 0L) error("下载到的文件是空的")
             val actual = AudioTagWriter.detectExtension(temp, extension)
-            val audioName = uniqueName(base, actual, relative)
-            val stem = audioName.substringBeforeLast('.')
             val cover = if (info.coverUrl.isNotBlank()) fetchCover(info.coverUrl) else null
             val baseTags = AudioTags(
                 title = song.title,
@@ -132,22 +133,42 @@ class NeteaseDownloader(private val context: Context) {
             runCatching { pristine.delete() }
             val tagged = AudioTagWriter.supports(actual) && AudioTagWriter.tagPresent(temp, actual)
             val coverEmbedded = AudioTagWriter.supports(actual) && AudioTagWriter.coverSize(temp, actual) > 0
-            val uri = publishAudio(temp, audioName, actual, song, relative)
-            val coverUri = if (saveCover && cover != null) {
-                writeAux("$stem.jpg", "image/jpeg", cover, relative)
-            } else {
-                null
-            }
             val lyricsText = if (saveLyrics && lyrics != null) lyricsText(lyrics) else ""
-            val lyricsUri = if (lyricsText.isNotBlank()) {
-                writeAux("$stem.lrc", MIME_LRC, lyricsText.toByteArray(Charsets.UTF_8), relative)
+            val lyricsBytes = lyricsText.toByteArray(Charsets.UTF_8)
+            val coverBytes = cover.takeIf { saveCover }
+            val audioName: String
+            val uri: Uri
+            val coverUri: String?
+            val lyricsUri: String?
+            var songFolder: Uri? = null
+            if (tree != null) {
+                songFolder = if (extras) tree.folder(base) else null
+                val directory = songFolder ?: tree.root
+                val saved = try {
+                    tree.write(directory, base, actual, mimeFor(actual), replace = false, size = temp.length()) { temp.inputStream() }
+                } catch (error: Throwable) {
+                    songFolder?.let { runCatching { tree.deleteIfEmpty(it) } }
+                    throw error
+                }
+                audioName = saved.first
+                uri = saved.second
+                val stem = audioName.substringBeforeLast('.')
+                fun aux(extension: String, mime: String, bytes: ByteArray): String? = runCatching {
+                    tree.write(directory, stem, extension, mime, replace = true, size = bytes.size.toLong()) { bytes.inputStream() }.second.toString()
+                }.getOrNull()
+                coverUri = coverBytes?.let { aux("jpg", "image/jpeg", it) }
+                lyricsUri = if (lyricsText.isNotBlank()) aux("lrc", MIME_LRC, lyricsBytes) else null
             } else {
-                null
+                audioName = uniqueName(base, actual, relative)
+                uri = publishAudio(temp, audioName, actual, song, relative)
+                val stem = audioName.substringBeforeLast('.')
+                coverUri = coverBytes?.let { writeAux("$stem.jpg", "image/jpeg", it, relative) }
+                lyricsUri = if (lyricsText.isNotBlank()) writeAux("$stem.lrc", MIME_LRC, lyricsBytes, relative) else null
             }
             completed = true
             DownloadedSong(
                 fileName = audioName,
-                folder = relative.trimEnd('/'),
+                folder = if (tree == null) relative.trimEnd('/') else tree.label + if (extras) "/$base" else "",
                 bytes = written,
                 level = info.level,
                 lyricsSaved = lyricsUri != null,
@@ -156,6 +177,7 @@ class NeteaseDownloader(private val context: Context) {
                 coverUri = coverUri,
                 tagged = tagged,
                 coverEmbedded = coverEmbedded,
+                folderUri = songFolder?.toString(),
             )
         } finally {
             if (completed) runCatching { temp.delete() }
@@ -292,7 +314,7 @@ class NeteaseDownloader(private val context: Context) {
             .url(url)
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
             .build()
-        client.newCall(request).execute().use { response ->
+        LocalNetwork.guard(request.url.host) { client.newCall(request).execute() }.use { response ->
             if (!response.isSuccessful) return null
             response.body?.bytes()?.takeIf { it.size > 1024 }
         }
@@ -333,13 +355,176 @@ class NeteaseDownloader(private val context: Context) {
         if (rest.isNotEmpty()) {
             val files = downloadedFiles()
             rest.forEach { song ->
-                val same = files[baseName(song)].orEmpty().any { duration ->
-                    duration <= 0L || song.durationMs <= 0L || kotlin.math.abs(duration - song.durationMs) <= 3_000L
-                }
+                val same = files[baseName(song)].orEmpty().any { duration -> sameLength(duration, song) }
                 if (same) found += song.id
             }
+            runCatching { findInTree(rest.filter { it.id !in found }) }.getOrNull()?.let(found::addAll)
         }
         found
+    }
+
+    /** 自选位置里读不到时长，只按文件名认：直接放着的音频，或同名子文件夹里有音频 */
+    private fun findInTree(songs: List<NeteaseSong>): Set<Long> {
+        if (songs.isEmpty()) return emptySet()
+        val tree = location.open() ?: return emptySet()
+        fun audioStems(names: Set<String>) = names.filter { it.substringAfterLast('.', "").lowercase() in AUDIO_EXTENSIONS }
+            .flatMap { name -> name.substringBeforeLast('.').let { listOf(it, it.replace(COPY_SUFFIX, "")) } }.toSet()
+        val entries = tree.list(tree.root)
+        val stems = audioStems(entries.filterValues { !it.directory }.keys)
+        return songs.filter { song ->
+            val base = baseName(song)
+            base in stems || entries[base]?.takeIf { it.directory }?.let { base in audioStems(tree.list(it.uri).keys) } == true
+        }.mapTo(HashSet()) { it.id }
+    }
+
+    private data class Found(
+        val uri: Uri, val name: String, val folder: String, val bytes: Long, val at: Long, val lyrics: String?, val cover: String?, val folderUri: String?,
+    )
+
+    /**
+     * 文件还在、下载记录却没有的歌，按文件补一条记录。
+     * 文件已经记在别的编号下面的（同一首从网易云和洛雪各点了一次）不再补，免得一个文件占两条。
+     */
+    suspend fun recoverRecords(songs: List<NeteaseSong>, records: List<DownloadRecord>): List<DownloadRecord> = withContext(Dispatchers.IO) {
+        val known = records.filter { it.audioUri.isNotBlank() && fileExists(it.audioUri) }
+        val ids = known.mapTo(HashSet()) { it.songId }
+        val taken = known.mapTo(HashSet()) { it.folder to it.fileName }
+        val missing = songs.filter { it.id !in ids }
+        if (missing.isEmpty()) return@withContext emptyList()
+        val shared = runCatching { sharedFiles() }.getOrDefault(emptyList())
+        val tree = runCatching { location.open() }.getOrNull()
+        val entries = tree?.let { runCatching { it.list(it.root) }.getOrNull() }.orEmpty()
+        missing.mapNotNull { song ->
+            val base = baseName(song)
+            val found = shared.firstOrNull { (file, duration) ->
+                stemMatches(file.name, base) && sameLength(duration, song) && (file.folder to file.name) !in taken
+            }?.first ?: tree?.let { runCatching { fileInTree(it, entries, base) }.getOrNull() }?.takeIf { (it.folder to it.name) !in taken }
+                ?: return@mapNotNull null
+            taken += found.folder to found.name
+            recordOf(song, found)
+        }
+    }
+
+    private fun recordOf(song: NeteaseSong, file: Found): DownloadRecord {
+        var tagged = false
+        var cover = false
+        runCatching {
+            android.media.MediaMetadataRetriever().use { reader ->
+                reader.setDataSource(context, file.uri)
+                tagged = !reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE).isNullOrBlank()
+                cover = reader.embeddedPicture != null
+            }
+        }
+        val kbps = if (song.durationMs > 0L) file.bytes * 8 / song.durationMs else 320L
+        return DownloadRecord(
+            songId = song.id,
+            title = song.title,
+            artist = song.artist,
+            album = song.album,
+            fileName = file.name,
+            folder = file.folder,
+            bytes = file.bytes,
+            level = when {
+                file.name.substringAfterLast('.').lowercase() in setOf("flac", "wav") -> "lossless"
+                kbps >= 250L -> "exhigh"
+                kbps >= 160L -> "higher"
+                else -> "standard"
+            },
+            audioUri = file.uri.toString(),
+            lyricsUri = file.lyrics,
+            coverUri = file.cover,
+            at = file.at.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            tagged = tagged,
+            coverEmbedded = cover,
+            folderUri = file.folderUri,
+        )
+    }
+
+    /** 默认位置里的音频和时长，连同旁边同名的歌词、封面 */
+    private fun sharedFiles(): List<Pair<Found, Long>> {
+        val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val audio = ArrayList<Pair<Found, Long>>()
+        val extras = HashMap<String, String>()
+        context.contentResolver.query(
+            collection,
+            arrayOf(
+                MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.DURATION,
+            ),
+            "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+            arrayOf("$FOLDER/%"),
+            null,
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(1) ?: continue
+                val path = cursor.getString(2)?.trimEnd('/') ?: continue
+                val uri = android.content.ContentUris.withAppendedId(collection, cursor.getLong(0))
+                if (name.substringAfterLast('.', "").lowercase() in AUDIO_EXTENSIONS) {
+                    audio += Found(uri, name, path, cursor.getLong(3), cursor.getLong(4) * 1000L, null, null, null) to cursor.getLong(5)
+                } else {
+                    extras["$path/$name"] = uri.toString()
+                }
+            }
+        }
+        return audio.map { (file, duration) ->
+            val stem = "${file.folder}/${file.name.substringBeforeLast('.')}"
+            file.copy(lyrics = extras["$stem.lrc"], cover = extras["$stem.jpg"]) to duration
+        }
+    }
+
+    private fun fileInTree(tree: DownloadTree, entries: Map<String, DownloadTree.Entry>, base: String): Found? {
+        val own = entries[base]?.takeIf { it.directory }
+        return listOfNotNull(own?.let { tree.list(it.uri) to it.uri }, entries to null).firstNotNullOfOrNull { (files, directory) ->
+            val (name, entry) = files.entries.firstOrNull { !it.value.directory && isAudio(it.key) && stemMatches(it.key, base) } ?: return@firstNotNullOfOrNull null
+            val stem = name.substringBeforeLast('.')
+            Found(
+                uri = entry.uri,
+                name = name,
+                folder = tree.label + if (directory != null) "/$base" else "",
+                bytes = tree.number(entry.uri, DocumentsContract.Document.COLUMN_SIZE),
+                at = tree.number(entry.uri, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                lyrics = files["$stem.lrc"]?.uri?.toString(),
+                cover = files["$stem.jpg"]?.uri?.toString(),
+                folderUri = directory?.toString(),
+            )
+        }
+    }
+
+    private fun isAudio(name: String) = name.substringAfterLast('.', "").lowercase() in AUDIO_EXTENSIONS
+
+    private fun stemMatches(name: String, base: String): Boolean =
+        name.substringBeforeLast('.').let { it == base || it.replace(COPY_SUFFIX, "") == base }
+
+    private fun sameLength(duration: Long, song: NeteaseSong): Boolean =
+        duration <= 0L || song.durationMs <= 0L || kotlin.math.abs(duration - song.durationMs) <= 3_000L
+
+    /** 删掉一条下载记录对应的文件。返回 false 表示文件删了，但空文件夹因为没有权限留着 */
+    suspend fun deleteFiles(record: DownloadRecord): Boolean = withContext(Dispatchers.IO) {
+        listOfNotNull(record.audioUri.takeIf(String::isNotBlank), record.lyricsUri, record.coverUri).forEach { text ->
+            runCatching {
+                val uri = Uri.parse(text)
+                if (DocumentsContract.isTreeUri(uri)) DocumentsContract.deleteDocument(context.contentResolver, uri)
+                else context.contentResolver.delete(uri, null, null)
+            }
+        }
+        if (record.folderUri != null) {
+            runCatching { Uri.parse(record.folderUri).let { DownloadTree(context, it, "").deleteIfEmpty(it) } }
+            return@withContext true
+        }
+        // 没开「同时保存歌词/封面」时歌直接放在公共的下载目录里，那个目录绝不能整个删掉
+        if (!isSongFolder(record.folder)) true else purgeFolder(record.folder.trimEnd('/') + "/")
+    }
+
+    private fun purgeFolder(path: String): Boolean {
+        listOf(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), MediaStore.Downloads.EXTERNAL_CONTENT_URI).forEach { collection ->
+            runCatching {
+                context.contentResolver.delete(collection, "${MediaStore.MediaColumns.RELATIVE_PATH} = ?", arrayOf(path))
+            }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && !android.os.Environment.isExternalStorageManager()) return false
+        val root = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+        val target = File(root, path.removePrefix("Download/").trim('/'))
+        return !target.exists() || runCatching { target.deleteRecursively() }.getOrDefault(false)
     }
 
     private fun fileExists(uri: String): Boolean = runCatching {
@@ -467,6 +652,11 @@ class NeteaseDownloader(private val context: Context) {
 
     companion object {
         const val FOLDER = "Download/Olbyine"
+
+        /** 是不是默认位置里某一首歌自己的子文件夹 */
+        internal fun isSongFolder(folder: String): Boolean =
+            folder.startsWith("$FOLDER/") && folder.removePrefix("$FOLDER/").trim('/').let { it.isNotBlank() && it != "." && it != ".." }
+
         // text/plain 会让 MediaStore 把 .lrc 补成 .lrc.txt，octet-stream 不做扩展名推断
         const val MIME_LRC = "application/octet-stream"
         private val AUDIO_EXTENSIONS = setOf("flac", "mp3", "m4a", "wav", "ogg", "aac")

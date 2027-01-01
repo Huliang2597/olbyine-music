@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,11 +32,12 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.draw.drawWithContent
+
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -48,7 +50,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
@@ -67,7 +72,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
+import com.itos.coui.menu.CouiMenuDefaults
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.roundToInt
 
 @Stable
@@ -81,6 +87,8 @@ internal class GlassPopupRequest(
 @Stable
 internal class GlassPopupHostState {
     internal var coordinates: LayoutCoordinates? = null
+    /** 菜单要画到别处去时，带上这里的颜色、字体等设置 */
+    internal var locals: androidx.compose.runtime.CompositionLocalContext? = null
     internal var view: View? = null
     internal var current by mutableStateOf<GlassPopupRequest?>(null)
     internal var shown by mutableStateOf<GlassPopupRequest?>(null)
@@ -111,7 +119,11 @@ internal fun OlbyineDropdownMenu(
     val haptics = rememberHaptics()
     LaunchedEffect(expanded) { if (expanded) haptics.light(com.olbyine.music.data.HapticArea.MENUS) }
     if (host == null || (host.view != null && host.view?.rootView !== view.rootView)) {
-        LegacyDropdownMenu(expanded, onDismissRequest, content)
+        // 小弹窗的窗口装不下菜单，仍用系统菜单
+        val roomy = with(LocalDensity.current) { androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height.toDp() } >= 480.dp
+        val glasmio = if (roomy) glasmioPopupBackdrop() else null
+        if (glasmio != null) GlasmioWindowMenu(expanded, onDismissRequest, glasmio, content)
+        else LegacyDropdownMenu(expanded, onDismissRequest, content)
         return
     }
     val key = remember { Any() }
@@ -121,23 +133,7 @@ internal fun OlbyineDropdownMenu(
     Box(Modifier.size(0.dp).onPlaced { anchor[0] = it.parentLayoutCoordinates })
     LaunchedEffect(expanded) {
         if (expanded) {
-            val parent = anchor[0]
-            val hostCoordinates = host.coordinates
-            val bounds = if (parent != null && hostCoordinates != null && parent.isAttached && hostCoordinates.isAttached) {
-                hostCoordinates.localBoundingBoxOf(parent, clipBounds = false)
-            } else null
-            if (bounds == null) {
-                currentDismiss()
-            } else {
-                host.open(
-                    GlassPopupRequest(
-                        key = key,
-                        anchor = bounds,
-                        onDismiss = { currentDismiss() },
-                        content = { currentContent.invoke(this) },
-                    ),
-                )
-            }
+            host.openAt(key, anchor[0], { currentDismiss() }) { currentContent.invoke(this) }
         } else {
             host.close(key)
         }
@@ -155,7 +151,8 @@ internal fun OlbyineAnchorMenu(
     val host = LocalGlassPopupHost.current
     val haptics = rememberHaptics()
     LaunchedEffect(expanded) { if (expanded) haptics.light(com.olbyine.music.data.HapticArea.MENUS) }
-    if (host == null) {
+    val view = LocalView.current
+    if (host == null || (host.view != null && host.view?.rootView !== view.rootView)) {
         LegacyDropdownMenu(expanded, onDismissRequest, content)
         return
     }
@@ -164,8 +161,7 @@ internal fun OlbyineAnchorMenu(
     val currentContent by rememberUpdatedState(content)
     LaunchedEffect(expanded, anchor) {
         if (expanded) {
-            if (anchor == null || !anchor.isAttached) currentDismiss()
-            else host.openAt(key, anchor, { currentDismiss() }) { currentContent.invoke(this) }
+            host.openAt(key, anchor, { currentDismiss() }) { currentContent.invoke(this) }
         } else {
             host.close(key)
         }
@@ -180,29 +176,68 @@ internal fun OlbyinePopMenu(
     modifier: Modifier = Modifier,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
-    androidx.compose.material3.DropdownMenu(
+    if (LocalGlasmioPopups.current || miuixStyle() || couiStyle()) {
+        OlbyineDropdownMenu(expanded, onDismissRequest, content = content)
+        return
+    }
+    WindowDropdown(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         modifier = modifier.widthIn(min = 188.dp, max = 260.dp),
         offset = androidx.compose.ui.unit.DpOffset(0.dp, 4.dp),
-        shape = RoundedCornerShape(20.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 0.dp,
+        corner = 20.dp,
         shadowElevation = 14.dp,
         content = content,
     )
 }
 
+/** 重排或转场中锚点可能还未放置，仍从触点打开，不将缺少坐标当作用户取消。 */
 internal fun GlassPopupHostState.openAt(
     key: Any,
-    anchor: LayoutCoordinates,
+    anchor: LayoutCoordinates?,
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
-): Boolean {
-    val hostCoordinates = coordinates ?: return false
-    if (!hostCoordinates.isAttached || !anchor.isAttached) return false
-    open(GlassPopupRequest(key, hostCoordinates.localBoundingBoxOf(anchor, clipBounds = false), onDismiss, content))
-    return true
+) {
+    val host = coordinates?.takeIf { it.isAttached }
+    val measured = if (host != null && anchor?.isAttached == true) {
+        runCatching { host.localBoundingBoxOf(anchor, clipBounds = false) }.getOrNull()
+    } else null
+    val bounds = measured?.takeIf { it.isFinite && !it.isEmpty } ?: run {
+        val touch = AppTouchOrigin.last
+        val center = if (touch.isSpecified && touch.x.isFinite() && touch.y.isFinite()) touch
+            else Offset((host?.size?.width ?: 1) * .5f, (host?.size?.height ?: 1) * .5f)
+        val radius = 20f * (view?.resources?.displayMetrics?.density ?: 1f)
+        Rect(center.x - radius, center.y - radius, center.x + radius, center.y + radius)
+    }
+    open(GlassPopupRequest(key, bounds, onDismiss, content))
+}
+
+@Composable
+private fun popupShape(corner: Dp): Shape = if (miuixStyle() || couiStyle()) softCorner(LocalStyleSpec.current.popupCorner) else RoundedCornerShape(corner)
+
+/** 让 Material 自己处理定位、滚动、阴影和弹出动画。修饰符在弹出窗口内解析，覆盖内边距。 */
+@Composable
+private fun WindowDropdown(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    offset: androidx.compose.ui.unit.DpOffset = androidx.compose.ui.unit.DpOffset.Zero,
+    corner: Dp = 18.dp,
+    shape: Shape = popupShape(corner),
+    surface: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    shadowElevation: Dp = 12.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (expanded) MarkFrameScene("弹窗里的菜单")
+    // 旧版的独立窗口由 Material 自己绘制。同窗的 MorphingPopup 仍采样实时背景。
+    val blur = !LocalStyleSpec.current.legacy && popupBlurAvailable() && LocalGlasmioRoot.current != null
+    androidx.compose.material3.DropdownMenu(
+        expanded = expanded, onDismissRequest = onDismissRequest, offset = offset,
+        modifier = if (blur) modifier.composed { popupWindowGlass(corner, surface, shape) } else modifier,
+        shape = shape, containerColor = if (blur) Color.Transparent else surface,
+        tonalElevation = 0.dp, shadowElevation = shadowElevation,
+        content = { KeepWindowSmooth(); content() },
+    )
 }
 
 @Composable
@@ -211,14 +246,35 @@ private fun LegacyDropdownMenu(
     onDismissRequest: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    androidx.compose.material3.DropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismissRequest,
-        shape = RoundedCornerShape(18.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shadowElevation = 12.dp,
-        content = content,
-    )
+    if (miuixStyle()) {
+        MiuixScope {
+            val surface = MiuixTheme.colorScheme.surfaceContainer
+            MiuixMenuSurface(LocalPopupBlur.current) {
+                top.yukonga.miuix.kmp.window.WindowListPopup(
+                    show = expanded, onDismissRequest = onDismissRequest, enableWindowDim = false,
+                ) {
+                    Column(
+                        Modifier.widthIn(min = 200.dp, max = 300.dp).width(IntrinsicSize.Max)
+                            .heightIn(max = maxPopupHeight())
+                            .popupWindowGlass(16.dp, surface, SquircleShape(16.dp))
+                            .pageVerticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                        content = content,
+                    )
+                }
+            }
+        }
+        return
+    }
+    if (couiStyle()) {
+        val menu = CouiMenuDefaults.style()
+        WindowDropdown(
+            expanded = expanded, onDismissRequest = onDismissRequest, shape = menu.shape,
+            corner = CouiMenuDefaults.radius, surface = menu.colors.surface,
+            modifier = Modifier.widthIn(min = 176.dp, max = 300.dp), content = content,
+        )
+        return
+    }
+    WindowDropdown(expanded, onDismissRequest, content = content)
 }
 
 @Composable
@@ -244,8 +300,8 @@ internal fun popupGlassStyle(liquid: Boolean, blurScale: Float = 1f): GlassStyle
         )
         spec.style == com.olbyine.music.data.UiStyle.MATERIAL -> GlassStyle(
             cornerRadius = spec.popupCorner,
-            blur = 0.dp,
-            tint = colors.surfaceContainer.copy(alpha = .98f),
+            blur = if (spec.legacy) 0.dp else 24.dp * scale,
+            tint = colors.surfaceContainer.copy(alpha = if (spec.legacy) .98f else if (dark) .78f else .72f),
             saturation = 1f,
             shadow = 8.dp,
             fallback = colors.surfaceContainer,
@@ -269,6 +325,9 @@ internal fun GlassPopupLayer(
     source: BackdropSource?,
     style: GlassStyle,
     modifier: Modifier = Modifier,
+    extraSources: List<BackdropSource> = emptyList(),
+    couiSource: com.itos.coui.backdrop.CouiBackdrop? = null,
+    rehearse: Boolean = false,
 ) {
     val view = LocalView.current
     state.view = view
@@ -276,9 +335,23 @@ internal fun GlassPopupLayer(
     val open = state.current != null && state.current === shown
     val progress = remember { Animatable(0f) }
     val lastKey = remember { arrayOfNulls<Any>(1) }
+    val coui = couiStyle()
     val stockMaterial = LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL
-    LaunchedEffect(shown, open) {
-        if (shown == null) return@LaunchedEffect
+    val glasmio = glasmioPopupBackdrop()
+    if (glasmio != null) {
+        val root = LocalGlasmioRoot.current
+        Box(modifier.fillMaxSize().onGloballyPositioned { state.coordinates = it }) {
+            if (root != null && root.parent == null) StagedMenus(root, state)
+            else if (shown != null) androidx.compose.runtime.key(shown) {
+                GlasmioPopup(shown, open, state.coordinates, glasmio) {
+                    if (state.shown === shown && state.current !== shown) state.shown = null
+                }
+            }
+        }
+        return
+    }
+    LaunchedEffect(shown, open, coui) {
+        if (shown == null || coui) return@LaunchedEffect
         if (open) {
             if (lastKey[0] !== shown.key) progress.snapTo(0f)
             lastKey[0] = shown.key
@@ -288,10 +361,13 @@ internal fun GlassPopupLayer(
             if (state.current == null && state.shown === shown) state.shown = null
         }
     }
+    // 放在外面，和页面平级，触摸才能照样落到页面上
+    if (rehearse) PopupRehearsal(state, source, style, extraSources, couiSource)
     Box(modifier.fillMaxSize().onGloballyPositioned { state.coordinates = it }) { androidx.compose.runtime.CompositionLocalProvider(LocalOnGlass provides true) {
         if (shown != null) {
+            MarkFrameScene("菜单")
             BackHandler(enabled = open) { shown.onDismiss() }
-            Box(
+            if (open || !coui) Box(
                 Modifier
                     .fillMaxSize()
                     .pointerInput(shown) {
@@ -306,9 +382,149 @@ internal fun GlassPopupLayer(
                         }
                     },
             )
-            MorphingPopup(shown, progress, source, style)
+            if (coui) {
+                androidx.compose.runtime.key(shown.key) {
+                    CouiScope {
+                        CouiAnchoredMenu(shown, open, source, extraSources, couiSource, style.blur > 0.dp) {
+                            if (state.current == null && state.shown === shown) state.shown = null
+                        }
+                    }
+                }
+            } else if (miuixStyle()) {
+                androidx.compose.runtime.key(shown.key) { MiuixPopup(shown, progress, source, style, extraSources) }
+            } else MorphingPopup(shown, progress, source, style, extraSources)
         }
     } }
+}
+
+/** 其它几种风格的菜单也趁空闲先画一遍，道理同 [GlasmioMenuStage] 里的那次 */
+@Composable
+private fun PopupRehearsal(
+    state: GlassPopupHostState,
+    source: BackdropSource?,
+    style: GlassStyle,
+    extraSources: List<BackdropSource>,
+    couiSource: com.itos.coui.backdrop.CouiBackdrop?,
+) {
+    if (android.os.Build.VERSION.SDK_INT < 31) return
+    val kind = LocalStyleSpec.current.let { it.style.name + it.renderer.name }
+    var running by remember(kind) { mutableStateOf(false) }
+    LaunchedEffect(kind) {
+        if (!claimRehearsal(kind)) return@LaunchedEffect
+        awaitQuietScreen { state.shown != null }
+        running = true
+        kotlinx.coroutines.delay(600)
+        running = false
+    }
+    if (!running) return
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+    val blurRadius = with(LocalDensity.current) { (36.dp * LocalGlassTuning.current.blur).toPx() }
+    val blurs = popupBlurAvailable() && blurRadius >= 1f
+    val request = remember {
+        GlassPopupRequest(Any(), Rect(Offset(window.width * .5f, window.height * .3f), 50f), {}) {
+            repeat(3) { GlassMenuItem("·", {}, icon = Icons.Rounded.Check, selected = it == 0, enabled = false) }
+        }
+    }
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { progress.animateTo(1f, spring(dampingRatio = .9f, stiffness = 520f)) }
+    androidx.compose.runtime.CompositionLocalProvider(LocalRehearsing provides true, LocalOnGlass provides true) {
+        Box(Modifier.fillMaxSize().rehearsal()) {
+            when {
+                couiStyle() -> CouiScope { CouiAnchoredMenu(request, true, source, extraSources, couiSource, style.blur > 0.dp, onExit = {}) }
+                miuixStyle() -> MiuixPopup(request, progress, source, style, extraSources)
+                else -> MorphingPopup(request, progress, source, style, extraSources)
+            }
+            // 对话框、底部面板虚化页面用的那一档模糊
+            if (blurs) Box(
+                Modifier.size(200.dp).graphicsLayer {
+                    renderEffect = androidx.compose.ui.graphics.BlurEffect(blurRadius, blurRadius, androidx.compose.ui.graphics.TileMode.Clamp)
+                }.background(Color.White),
+            )
+        }
+    }
+}
+
+/** ListPopupContent 和每个 DropdownImpl 都会画 surfaceContainer，统一清掉，保留控件自身的按压反馈。 */
+@Composable
+private fun MiuixMenuSurface(transparent: Boolean, content: @Composable () -> Unit) {
+    if (transparent) {
+        MiuixTheme(colors = MiuixTheme.colorScheme.copy(surfaceContainer = Color.Transparent)) {
+            // 播放页有自己的色板，避免内层菜单项再次套用不透明的页面主题。
+            androidx.compose.runtime.CompositionLocalProvider(LocalMiuixScheme provides MaterialTheme.colorScheme, content = content)
+        }
+    } else content()
+}
+
+/** 保持菜单和长按起点处于同一窗口，手指不松开也能滑动选择。仅在图层阶段读动画进度。 */
+@Composable
+private fun MiuixPopup(
+    request: GlassPopupRequest,
+    progress: Animatable<Float, *>,
+    source: BackdropSource?,
+    style: GlassStyle,
+    extraSources: List<BackdropSource>,
+) {
+    val density = LocalDensity.current
+    val topInset = WindowInsets.statusBars.getTop(density)
+    val bottomInset = WindowInsets.navigationBars.getBottom(density)
+    val shape = SquircleShape(16.dp)
+    val surface = MiuixTheme.colorScheme.surfaceContainer
+    // 只采样宿主已录制的页面或播放页，不采样包含菜单自身的根图层。
+    val blur = source != null && LocalPopupBlur.current && style.blur > 0.dp && android.os.Build.VERSION.SDK_INT >= 31
+    val material = if (blur) {
+        // 库已处理外轮廓和展开裁剪，模糊层本身不再裁一遍普通圆角，避免露出白色边缘。
+        val rim = style.highlight.copy(alpha = (style.highlight.alpha * LocalGlassTuning.current.highlight).coerceIn(0f, 1f))
+        // 外层通过 graphicsLayer 缩放，不会重新布局。让取景位置也跟着同一条动画更新。
+        val dynamics = remember(progress) { GlassDynamics(lensProgress = { progress.value }) }
+        Modifier.border(style.highlightWidth, rim, shape).glass(source, style.copy(
+            cornerRadius = 0.dp, shadow = 0.dp, highlight = Color.Transparent,
+            tint = surface.copy(alpha = if (surface.luminance() < .5f) .58f else .52f),
+            fallback = surface.copy(alpha = 1f),
+        ), extraSources = extraSources, dynamics = dynamics)
+    } else Modifier.background(surface)
+    val anchor = request.anchor
+    val scroll = rememberScrollState()
+    val panel: @Composable () -> Unit = {
+        Column(
+            Modifier.width(IntrinsicSize.Max).widthIn(min = 200.dp, max = 300.dp)
+                .pageVerticalScroll(scroll).padding(vertical = 8.dp),
+            content = request.content,
+        )
+    }
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+        val right = anchor.center.x > constraints.maxWidth / 2f
+        val below = anchor.center.y < (constraints.maxHeight + topInset - bottomInset) / 2f
+        val pivot = TransformOrigin(if (right) 1f else 0f, if (below) 0f else 1f)
+        Layout(content = {
+            var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+            MiuixMenuSurface(blur) {
+                top.yukonga.miuix.kmp.basic.ListPopupContent(
+                    popupContentSize = size, onPopupContentSizeChange = { size = it },
+                    fractionProgress = { progress.value.coerceIn(0f, 1.05f) },
+                    alphaProgress = { (progress.value * 1.6f).coerceIn(0f, 1f) },
+                    popupLayoutPosition = top.yukonga.miuix.kmp.basic.PopupLayoutPosition(below, !below, right),
+                    localTransformOrigin = pivot,
+                    modifier = Modifier.shadow(14.dp, shape, clip = false),
+                ) {
+                    // 放在库的 reveal 遮罩内部、纵向滚动容器外部，展开时同动，滚动时只移动文字。
+                    Box(modifier = material) { panel() }
+                }
+            }
+        }) { children, bounds ->
+            val margin = 12.dp.roundToPx()
+            val gap = 6.dp.roundToPx()
+            val top = topInset + margin
+            val bottom = (bounds.maxHeight - bottomInset - margin).coerceAtLeast(top)
+            val popup = children.single().measure(Constraints(
+                maxWidth = (bounds.maxWidth - 2 * margin).coerceAtLeast(0), maxHeight = bottom - top,
+            ))
+            val x = (if (right) anchor.right - popup.width else anchor.left).roundToInt()
+                .coerceIn(margin, (bounds.maxWidth - margin - popup.width).coerceAtLeast(margin))
+            val y = (if (below) anchor.bottom + gap else anchor.top - gap - popup.height).roundToInt()
+                .coerceIn(top, bottom - popup.height)
+            layout(bounds.maxWidth, bounds.maxHeight) { popup.place(x, y) }
+        }
+    }
 }
 
 private class PopupGeometry {
@@ -323,6 +539,7 @@ private fun MorphingPopup(
     progress: Animatable<Float, *>,
     source: BackdropSource?,
     style: GlassStyle,
+    extraSources: List<BackdropSource>,
 ) {
     val density = LocalDensity.current
     val geometry = remember(request) { PopupGeometry() }
@@ -344,7 +561,7 @@ private fun MorphingPopup(
             Box(
                 Modifier
                     .layoutId("surface")
-                    .glass(source, style, dynamics = dynamics),
+                    .glass(source, style, extraSources = extraSources, dynamics = dynamics),
             )
             Column(
                 Modifier
@@ -466,24 +683,44 @@ private class OffsetRoundRect(private val rect: Rect, private val radius: Float)
 
 internal val LocalMenuDense = androidx.compose.runtime.compositionLocalOf { false }
 
+/** 菜单里既有单选项又有普通操作时打开，普通操作前面也空出对勾的位置 */
+internal val LocalMenuChecks = androidx.compose.runtime.compositionLocalOf { false }
+
+/** [selected] 为空表示这一项只是操作，没有选中不选中；[checkAtEnd] 把对勾放到最后面 */
+
 @Composable
 internal fun GlassMenuItem(
     text: String,
     onClick: () -> Unit,
     icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-    selected: Boolean = false,
+    selected: Boolean? = null,
     enabled: Boolean = true,
     trailing: (@Composable () -> Unit)? = null,
     destructive: Boolean = false,
     hovered: Boolean = false,
+    checkAtEnd: Boolean = false,
 ) {
-    val haptics = rememberHaptics()
     val ink = MaterialTheme.colorScheme.onSurface
+    if (glasmioMenuItem(text, onClick, icon, selected, enabled, trailing, destructive, hovered, checkAtEnd)) return
+    val option = selected
+    @Suppress("NAME_SHADOWING")
+    val selected = option == true
+    if (miuixStyle()) {
+        MiuixMenuRow(text, onClick, icon, selected, enabled, trailing, destructive, hovered, LocalMenuDense.current)
+        return
+    }
+    if (couiStyle()) {
+        CouiMenuRow(text, onClick, icon, selected, enabled, trailing, destructive, hovered, LocalMenuDense.current)
+        return
+    }
+    val haptics = rememberHaptics()
     val accent = MaterialTheme.colorScheme.primary
     val dense = LocalMenuDense.current
+    val ios = iosLook()
+    val leadingCheck = ios && !checkAtEnd && (option != null || LocalMenuChecks.current)
     val color = when {
         !enabled -> ink.copy(alpha = .38f)
-        destructive -> MaterialTheme.colorScheme.error
+        destructive -> destructiveColor()
         selected -> accent
         else -> ink
     }
@@ -494,7 +731,7 @@ internal fun GlassMenuItem(
             .clip(RoundedCornerShape(if (dense) 12.dp else 14.dp))
             .background(
                 when {
-                    selected -> accent.copy(alpha = .12f)
+                    selected && !ios -> accent.copy(alpha = .12f)
                     hovered -> accent.copy(alpha = .07f)
                     else -> Color.Transparent
                 },
@@ -503,6 +740,12 @@ internal fun GlassMenuItem(
             .padding(horizontal = 12.dp, vertical = if (dense) 9.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (leadingCheck) {
+            Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                if (selected) StyledIcon(Icons.Rounded.Check, null, Modifier.size(16.dp), tint = ink)
+            }
+            Spacer(Modifier.width(8.dp))
+        }
         if (icon != null) {
             StyledIcon(icon, null, Modifier.size(if (dense) 18.dp else 20.dp), tint = color)
             Spacer(Modifier.width(if (dense) 10.dp else 12.dp))
@@ -517,7 +760,7 @@ internal fun GlassMenuItem(
         if (trailing != null) {
             Spacer(Modifier.width(10.dp))
             trailing()
-        } else if (selected) {
+        } else if (selected && !leadingCheck) {
             Spacer(Modifier.width(10.dp))
             StyledIcon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = accent)
         }
@@ -527,7 +770,7 @@ internal fun GlassMenuItem(
 @Composable
 internal fun MenuQuickRow(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        Modifier.fillMaxWidth().padding(horizontal = if (miuixStyle() || couiStyle()) 14.dp else 8.dp, vertical = 4.dp),
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
         content = content,
     )
@@ -546,7 +789,7 @@ internal fun androidx.compose.foundation.layout.RowScope.MenuQuickAction(
     androidx.compose.foundation.layout.Column(
         Modifier
             .weight(1f)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(if (miuixStyle()) SquircleShape(12.dp) else if (couiStyle()) softCorner(16.dp) else RoundedCornerShape(14.dp))
             .background(ink.copy(alpha = .06f))
             .clickable(enabled = enabled) { haptics.click(com.olbyine.music.data.HapticArea.MENUS); onClick() }
             .padding(vertical = 10.dp),
@@ -567,7 +810,7 @@ internal fun MenuSubmenu(
     var open by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 90f else 0f, androidx.compose.animation.core.spring(dampingRatio = .8f, stiffness = 600f), label = "submenu-chevron")
     GlassMenuItem(text, { open = !open }, icon = icon, trailing = {
-        Icon(
+        StyledIcon(
             Icons.AutoMirrored.Rounded.KeyboardArrowRight, null,
             Modifier.size(18.dp).graphicsLayer { rotationZ = turn },
             tint = MaterialTheme.colorScheme.onSurfaceVariant,

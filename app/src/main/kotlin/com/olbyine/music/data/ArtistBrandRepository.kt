@@ -61,7 +61,8 @@ class ArtistBrandRepository(context: Context, private val apple: AppleMusicClien
     suspend fun brand(primary: String, aliases: List<String> = emptyList(), titles: List<String> = emptyList()): ArtistBrand = withContext(Dispatchers.IO) {
         val k = key(primary)
         val wanted = titles.map(String::trim).filter(String::isNotEmpty).distinct()
-        fun good(it: ArtistBrand) = it.appleMatched || it.checkedTitles >= wanted.size
+        fun good(it: ArtistBrand) = (it.appleMatched || it.checkedTitles >= wanted.size) &&
+            (it.logoPath == null || File(it.logoPath).exists()) // 图可能已被缓存清理删掉，要重新取
         memory[k]?.takeIf(::good)?.let { return@withContext it }
         locks.getOrPut(k) { Mutex() }.withLock {
             memory[k]?.takeIf(::good)?.let { return@withLock it }
@@ -142,9 +143,11 @@ class ArtistBrandRepository(context: Context, private val apple: AppleMusicClien
             bitmap.recycle()
         }
         val file = File(dir, "$k.png")
+        dir.mkdirs()
         val temp = File(dir, "$k.png.tmp")
         temp.writeBytes(bytes)
         if (!temp.renameTo(file)) { file.delete(); temp.renameTo(file) }
+        CacheLimit.wrote(bytes.size.toLong())
         file.absolutePath
     }.getOrNull()
 
@@ -168,6 +171,7 @@ class ArtistBrandRepository(context: Context, private val apple: AppleMusicClien
             val row = JSONObject().put("logo", brand.logoPath.orEmpty()).put("art", brand.artworkUrl.orEmpty())
                 .put("am", brand.appleMatched).put("titles", brand.checkedTitles)
             brand.background?.let { row.put("bg", it.toLong() and 0xFFFFFFFFL) }
+            dir.mkdirs()
             File(dir, "$k.json").writeText(row.toString())
         }
     }

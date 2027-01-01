@@ -45,9 +45,13 @@ class EmbeddedArtworkProvider : ContentProvider() {
     private fun readArtwork(source: String): ByteArray? {
         val retriever = MediaMetadataRetriever()
         return try {
-            if (source.startsWith("file://")) retriever.setDataSource(source.removePrefix("file://"))
-            else retriever.setDataSource(context, Uri.parse(source))
-            val raw = retriever.embeddedPicture ?: return null
+            val raw = if (com.olbyine.music.data.RemoteCovers.handles(source)) {
+                com.olbyine.music.data.RemoteCovers.bytes(source)
+            } else {
+                if (source.startsWith("file://")) retriever.setDataSource(source.removePrefix("file://"))
+                else retriever.setDataSource(context, Uri.parse(source))
+                retriever.embeddedPicture
+            } ?: return null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return raw

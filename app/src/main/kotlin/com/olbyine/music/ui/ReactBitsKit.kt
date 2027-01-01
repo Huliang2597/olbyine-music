@@ -2,6 +2,7 @@
 
 package com.olbyine.music.ui
 
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
@@ -55,7 +56,6 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -77,7 +77,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -297,11 +296,11 @@ internal fun SongCopyMenu(
     val context = androidx.compose.ui.platform.LocalContext.current
     fun copy(label: String, value: String) {
         if (value.isBlank()) {
-            android.widget.Toast.makeText(context, "没有$label", android.widget.Toast.LENGTH_SHORT).show()
+            notice(context, "没有$label")
             return
         }
         clipboard.setText(androidx.compose.ui.text.AnnotatedString(value))
-        android.widget.Toast.makeText(context, "已复制$label", android.widget.Toast.LENGTH_SHORT).show()
+        notice(context, "已复制$label")
     }
     OlbyineDropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         GlassMenuItem("复制歌曲名", { onDismiss(); copy("歌曲名", title) }, icon = Icons.Rounded.ContentCopy)
@@ -367,10 +366,20 @@ internal fun HeartWithMenu(
         .onGloballyPositioned { heartCoords[0] = it }
         .pointerInput(menuActions) {
             awaitPointerEventScope {
+                // 菜单可能正好盖在爱心上：手指滑动过才算在选，原地松手只是打开菜单
+                var origin: androidx.compose.ui.geometry.Offset? = null
+                var moved = false
                 while (true) {
                     val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                    if (!open) continue
+                    if (!open) {
+                        origin = null
+                        moved = false
+                        continue
+                    }
                     val change = event.changes.firstOrNull() ?: continue
+                    val from = origin ?: change.position.also { origin = it }
+                    if ((change.position - from).getDistance() > viewConfiguration.touchSlop) moved = true
+                    if (!moved) continue
                     val attached = heartCoords[0]?.takeIf { it.isAttached }
                     val root = attached?.localToRoot(change.position) ?: change.position
                     if (change.pressed) {
@@ -438,24 +447,20 @@ internal fun HeartWithMenu(
                 title = "选择作曲人",
                 confirmButton = {},
                 dismissButton = {
-                    androidx.compose.material3.TextButton(onClick = { choosingArtist = null }) {
+                    GlassTextButton(onClick = { choosingArtist = null }) {
                         androidx.compose.material3.Text("取消")
                     }
                 },
             ) {
                 Column(Modifier.fillMaxWidth().padding(top = 2.dp)) {
                     choices.forEachIndexed { index, (id, name) ->
-                        Row(
-                            Modifier
+                        LibraryListRow(Modifier
                                 .fillMaxWidth()
                                 .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
                                 .clickable {
                                     choosingArtist = null
                                     onOpenArtistId?.invoke(id, name)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                                }, PaddingValues(horizontal = 10.dp, vertical = 11.dp)) {
                             val avatar = com.olbyine.music.data.ArtistAvatars.get(name)
                             Box(
                                 Modifier
@@ -480,7 +485,7 @@ internal fun HeartWithMenu(
                                     name,
                                     maxLines = 1,
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodyLarge,
+                                    style = libraryTitleStyle(),
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
@@ -489,7 +494,7 @@ internal fun HeartWithMenu(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .8f),
                                 )
                             }
-                            Icon(
+                            StyledIcon(
                                 Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                 null,
                                 Modifier.size(18.dp),
@@ -726,7 +731,7 @@ internal fun GlassIcon(
                 ),
             )
             Box(Modifier.matchParentSize().lightRim(shape, if (dark) .55f else .85f))
-            Icon(
+            StyledIcon(
                 icon,
                 null,
                 Modifier
@@ -913,9 +918,9 @@ internal fun BounceCards(
                             scaleX = s
                             scaleY = s
                         }
-                        .shadow(if (i == hovered) 18.dp else 10.dp, RoundedCornerShape(18.dp), clip = false,
+                        .shadow(if (i == hovered) 18.dp else 10.dp, softCorner(18.dp), clip = false,
                             ambientColor = Color.Black.copy(alpha = .3f), spotColor = Color.Black.copy(alpha = .35f))
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(softCorner(18.dp))
                         .background(border)
                         .padding(4.dp),
                 ) {
@@ -1229,7 +1234,7 @@ internal fun AlbumSphere(
                 },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(album.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                Text(album.title, style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold), maxLines = 1,
                     overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 Text(album.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
@@ -1265,6 +1270,8 @@ internal fun AlbumSphere(
                     clippingEnabled = false,
                 ),
             ) {
+            WindowBlurBehind(36.dp) { zoom.value }
+            KeepWindowSmooth()
             Box(Modifier.fillMaxSize()) {
             Box(
                 Modifier
@@ -1302,7 +1309,7 @@ internal fun AlbumSphere(
                     },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(lifted.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 2,
+                    Text(lifted.title, style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.Bold), maxLines = 2,
                         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                     Text(
                         listOfNotNull(

@@ -1,5 +1,6 @@
 package com.olbyine.music.ui
 
+import androidx.compose.foundation.layout.PaddingValues
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -44,7 +45,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +60,8 @@ internal fun FolderScanSheet(
     loadSubfolders: suspend (Uri, String?) -> List<Pair<String, String>>,
     onAddFolder: () -> Unit,
     onRemoveFolder: (Uri) -> Unit,
+    autoScan: Boolean,
+    onAutoScan: (Boolean) -> Unit,
     onScan: (List<ScanTarget>) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -85,17 +87,32 @@ internal fun FolderScanSheet(
     val colors = MaterialTheme.colorScheme
     GlassBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-            Text("扫描文件夹", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text("扫描文件夹", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold))
             Text(
-                "可以勾选多个文件夹一起扫描；点文件夹右侧的箭头只选其中几个子文件夹；长按文件夹可以移除。",
+                "可以勾选多个文件夹一起扫描；点文件夹右侧的箭头只选其中几个子文件夹；长按文件夹可以移除。打开自动扫描后，每次启动软件都会导入这些文件夹里新增的歌。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
             Spacer(Modifier.height(12.dp))
-            PillButton("添加文件夹", onAddFolder, icon = Icons.Rounded.CreateNewFolder, style = PillStyle.TONAL, height = 40.dp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                PillButton("添加文件夹", onAddFolder, icon = Icons.Rounded.CreateNewFolder, style = PillStyle.TONAL, height = 40.dp)
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    "启动时自动扫描",
+                    Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                        .clickable(role = androidx.compose.ui.semantics.Role.Switch) { onAutoScan(!autoScan) }
+                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(6.dp))
+                OlbyineSwitch(checked = autoScan, onCheckedChange = onAutoScan)
+            }
             Spacer(Modifier.height(8.dp))
         }
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp)) {
+        LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp)) {
             if (folders.isEmpty()) {
                 item {
                     Text("还没有授权过的文件夹，点「添加文件夹」选择", Modifier.padding(20.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
@@ -106,22 +123,22 @@ internal fun FolderScanSheet(
                 val chosen = parts[key].orEmpty()
                 val open = expanded == key
                 Column(itemMotion()) {
-                    Row(
+                    LibraryListRow(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).combinedClickable(
                             onClick = { if (chosen.isNotEmpty()) parts.remove(key) else wholes[key] = wholes[key] != true },
                             onLongClick = { removing = folder },
-                        ).padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        ),
+                        PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     ) {
                         Tick(checked = wholes[key] == true || chosen.isNotEmpty(), partial = chosen.isNotEmpty())
                         Spacer(Modifier.width(12.dp))
                         StyledIcon(Icons.Rounded.Folder, null, Modifier.size(22.dp), tint = colors.primary)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(folder.name.substringAfterLast('/').ifBlank { folder.name }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(folder.name.substringAfterLast('/').ifBlank { folder.name }, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 if (chosen.isNotEmpty()) "已选 ${chosen.size} 个子文件夹" else folder.name,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = librarySummaryStyle(),
                                 color = colors.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -185,9 +202,9 @@ private fun SubfolderList(
             list.isEmpty() -> Text("没有子文件夹", Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             else -> list.forEach { (id, name) ->
                 val checked = id in chosen
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onToggle(id, name, !checked) }.padding(horizontal = 6.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                LibraryListRow(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onToggle(id, name, !checked) },
+                    PaddingValues(horizontal = 6.dp, vertical = 7.dp),
                 ) {
                     Tick(checked, partial = false, size = 20)
                     Spacer(Modifier.width(10.dp))
@@ -201,15 +218,17 @@ private fun SubfolderList(
 @Composable
 private fun Tick(checked: Boolean, partial: Boolean, size: Int = 24) {
     val colors = MaterialTheme.colorScheme
+    val accent = controlAccent()
+    val onAccent = onControlAccent()
     Box(
         Modifier.size(size.dp).clip(CircleShape)
-            .background(if (checked) colors.primary else Color.Transparent)
-            .border(1.5.dp, if (checked) colors.primary else colors.outline, CircleShape),
+            .background(if (checked) accent else Color.Transparent)
+            .border(1.5.dp, if (checked) accent else colors.outline, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         if (checked) {
-            if (partial) Box(Modifier.size((size / 2.4f).dp, 2.dp).background(colors.onPrimary))
-            else StyledIcon(Icons.Rounded.Check, null, Modifier.size((size * .66f).dp), tint = colors.onPrimary)
+            if (partial) Box(Modifier.size((size / 2.4f).dp, 2.dp).background(onAccent))
+            else StyledIcon(Icons.Rounded.Check, null, Modifier.size((size * .66f).dp), tint = onAccent)
         }
     }
 }

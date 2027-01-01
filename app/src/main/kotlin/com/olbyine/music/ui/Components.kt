@@ -19,6 +19,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -80,7 +81,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -166,6 +166,7 @@ internal fun controlGlass(corner: Dp, accent: Color? = null): GlassStyle? {
             highlightWidth = .8.dp,
             shadow = 6.dp,
             fallback = accent ?: colors.surfaceContainerHigh,
+            accent = accent,
         )
         else -> GlassStyle(
             cornerRadius = corner,
@@ -208,6 +209,33 @@ internal fun OlbyineIconButton(
     val uiStyle = LocalStyleSpec.current.style
     val burst = rememberHeartBurst(icon)
     val alpha by animateFloatAsState(if (enabled) 1f else .38f, tween(OlbyineTokens.Motion.quickMs), label = "icon-enabled")
+    if (container == null && LocalGlasmio.current && !LocalOnGlass.current) {
+        GlasmioPressable(
+            onClick = onClick,
+            modifier = modifier.size(size).drawBehind { drawHeartBurst(burst.value, tint) }.graphicsLayer { this.alpha = alpha },
+            source = controlGlassSource(),
+            enabled = enabled,
+            fill = MaterialTheme.colorScheme.surfaceContainerHigh,
+            circle = true,
+        ) { IconSwap(icon, contentDescription, iconSize, tint) }
+        return
+    }
+    if (container == null && miuixStyle()) {
+        MiuixIcon(
+            onClick,
+            modifier.drawBehind { drawHeartBurst(burst.value, tint) }.graphicsLayer { this.alpha = alpha },
+            size, enabled,
+        ) { IconSwap(icon, contentDescription, iconSize * 1.12f, tint) }
+        return
+    }
+    if (container == null && couiStyle()) {
+        CouiPlainIcon(
+            onClick,
+            modifier.drawBehind { drawHeartBurst(burst.value, tint) }.graphicsLayer { this.alpha = alpha },
+            size, enabled,
+        ) { IconSwap(icon, contentDescription, iconSize * 1.12f, tint) }
+        return
+    }
     if (uiStyle != com.olbyine.music.data.UiStyle.MATERIAL && container == null) {
         val haptics = rememberHaptics()
         val interaction = remember { MutableInteractionSource() }
@@ -229,6 +257,34 @@ internal fun OlbyineIconButton(
         return
     }
     val glass = controlGlass(size / 2, accent = container?.let { if (uiStyle == com.olbyine.music.data.UiStyle.IOS) MaterialTheme.colorScheme.onSurface else it })
+    if (glass != null && LocalGlasmio.current) {
+        GlasmioPressable(
+            onClick = onClick,
+            modifier = modifier.size(size).drawBehind { drawHeartBurst(burst.value, tint) }.graphicsLayer { this.alpha = alpha },
+            source = controlGlassSource(),
+            enabled = enabled,
+            accent = glass.accent,
+            circle = true,
+        ) { IconSwap(icon, contentDescription, iconSize, tint) }
+        return
+    }
+    // 播放页开了玻璃按钮时仍用玻璃，其它地方用库里的
+    if (glass == null && miuixStyle()) {
+        MiuixIcon(
+            onClick,
+            modifier.drawBehind { drawHeartBurst(burst.value, tint) }.graphicsLayer { this.alpha = alpha },
+            size, enabled, container ?: MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) { IconSwap(icon, contentDescription, iconSize, tint) }
+        return
+    }
+    if (glass == null && couiStyle()) {
+        CouiRoundIcon(
+            onClick,
+            modifier.drawBehind { drawHeartBurst(burst.value, tint) }.graphicsLayer { this.alpha = alpha },
+            size, enabled, container ?: MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) { IconSwap(icon, contentDescription, iconSize, tint) }
+        return
+    }
     Box(
         modifier
             .size(size)
@@ -255,9 +311,36 @@ internal fun GhostIconButton(
     iconSize: Dp = 22.dp,
     tint: Color = MaterialTheme.colorScheme.onSurface,
     enabled: Boolean = true,
+    /** 顶栏、播放页上单独放着的按钮用玻璃；列表行里的不用 */
+    glass: Boolean = false,
 ) {
     val burst = rememberHeartBurst(icon)
     val alpha by animateFloatAsState(if (enabled) 1f else .38f, tween(OlbyineTokens.Motion.quickMs), label = "icon-enabled")
+    if (glass && LocalGlasmio.current && !LocalOnGlass.current) {
+        GlasmioPressable(
+            onClick = onClick,
+            modifier = modifier.size(size).drawBehind { drawHeartBurst(burst.value, tint) }.graphicsLayer { this.alpha = alpha },
+            source = controlGlassSource(),
+            enabled = enabled,
+            fill = MaterialTheme.colorScheme.surfaceContainerHigh,
+            circle = true,
+        ) { IconSwap(icon, contentDescription, iconSize, tint) }
+        return
+    }
+    if (miuixStyle()) {
+        MiuixIcon(
+            onClick,
+            modifier.drawBehind { drawHeartBurst(burst.value, tint) }.graphicsLayer { this.alpha = alpha },
+            size, enabled,
+        ) { IconSwap(icon, contentDescription, iconSize, tint) }
+        return
+    }
+    if (couiStyle()) {
+        val look = modifier.drawBehind { drawHeartBurst(burst.value, tint) }.graphicsLayer { this.alpha = alpha }
+        if (glass && !LocalOnGlass.current) CouiRoundIcon(onClick, look, size, enabled, tint.copy(alpha = .09f)) { IconSwap(icon, contentDescription, iconSize, tint) }
+        else CouiPlainIcon(onClick, look, size, enabled) { IconSwap(icon, contentDescription, iconSize, tint) }
+        return
+    }
     Box(
         modifier
             .size(size)
@@ -275,9 +358,13 @@ internal fun GhostIconButton(
 internal fun IconSwap(icon: ImageVector, contentDescription: String?, iconSize: Dp, tint: Color) {
     val animatedTint by androidx.compose.animation.animateColorAsState(tint, tween(OlbyineTokens.Motion.standardMs), label = "icon-tint")
     val styled = styledVector(icon)
+    val swap = rememberSwap(styled)
+    if (swap == null) {
+        Icon(styled, contentDescription, Modifier.size(iconSize), tint = animatedTint)
+        return
+    }
     val reduce = LocalReduceMotion.current
-    AnimatedContent(
-        targetState = styled,
+    rememberTransition(swap, label = "icon-swap").AnimatedContent(
         transitionSpec = {
             val heart = targetState == Icons.Rounded.Favorite || glyphOf(targetState)?.first == GlyphKey.HEART_ON
             val enterSpring = if (heart) androidx.compose.animation.core.spring<Float>(dampingRatio = .62f, stiffness = 700f)
@@ -287,11 +374,9 @@ internal fun IconSwap(icon: ImageVector, contentDescription: String?, iconSize: 
                 .using(SizeTransform(clip = false))
         },
         contentAlignment = Alignment.Center,
-        label = "icon-swap",
     ) { shown ->
-        val glyph = glyphOf(shown)
         val changing = transition.currentState == androidx.compose.animation.EnterExitState.PreEnter
-        val strokes = remember(shown) { if (glyph != null) strokePathNames(shown) else emptyList() }
+        val strokes = remember(shown) { strokePathNames(shown) }
         val drawOn = strokes.isNotEmpty() && changing && !reduce
         val drawn = remember { androidx.compose.animation.core.Animatable(if (drawOn) 0f else 1f) }
         LaunchedEffect(Unit) { if (drawn.value < 1f) drawn.animateTo(1f, tween(220, easing = OlbyineTokens.Motion.easeOut)) }
@@ -321,6 +406,8 @@ internal fun IconSwap(icon: ImageVector, contentDescription: String?, iconSize: 
 }
 @Composable
 internal fun rememberHeartBurst(icon: ImageVector): State<Float> {
+    // 只有爱心会迸发，其他图标不用陪着跑
+    if (icon != Icons.Rounded.Favorite && icon != Icons.Rounded.FavoriteBorder) return NoBurst
     val burst = remember { androidx.compose.animation.core.Animatable(1f) }
     val previous = remember { arrayOf(icon) }
     val enabled = playerFx(com.olbyine.music.data.PlayerFx.HEART_BURST)
@@ -335,6 +422,10 @@ internal fun rememberHeartBurst(icon: ImageVector): State<Float> {
         }
     }
     return burst.asState()
+}
+
+private val NoBurst = object : State<Float> {
+    override val value = 1f
 }
 
 internal enum class PillStyle { FILLED, TONAL, OUTLINED }
@@ -362,7 +453,7 @@ private fun pillLook(style: PillStyle): PillLook {
     val clear = Color.Transparent
     return when (ui) {
         com.olbyine.music.data.UiStyle.IOS -> when (style) {
-            PillStyle.FILLED -> PillLook(colors.primary, clear, colors.onPrimary, .5f, .97f, .75f, clear, false, 0.dp, clear, false, FontWeight.SemiBold)
+            PillStyle.FILLED -> PillLook(controlAccent(), clear, onControlAccent(), .5f, .97f, .75f, clear, false, 0.dp, clear, false, FontWeight.SemiBold)
             PillStyle.TONAL -> PillLook(if (dark) Color(0xFF2C2C2E) else Color.White, if (dark) Color.White.copy(alpha = .10f) else Color.Black.copy(alpha = .07f), colors.onSurface, .5f, .97f, .7f, clear, false,
                 if (dark) 0.dp else 3.dp, Color.Black.copy(alpha = .10f), false, FontWeight.SemiBold)
             PillStyle.OUTLINED -> PillLook(clear, colors.outline, colors.primary, .5f, .97f, .7f, clear, false, 0.dp, clear, false, FontWeight.SemiBold)
@@ -371,11 +462,13 @@ private fun pillLook(style: PillStyle): PillLook {
             PillStyle.FILLED -> PillLook(colors.primary, clear, colors.onPrimary, .5f, .94f, 1f, Color.Black.copy(alpha = .08f), false,
                 if (dark) 0.dp else 10.dp, colors.primary.copy(alpha = .45f), false, FontWeight.Medium)
             PillStyle.TONAL -> PillLook(colors.primary.copy(alpha = if (dark) .20f else .11f), clear, colors.primary, .5f, .94f, 1f, colors.primary.copy(alpha = .08f), false, 0.dp, clear, false, FontWeight.Medium)
-            PillStyle.OUTLINED -> PillLook(clear, colors.primary.copy(alpha = .55f), colors.primary, .5f, .94f, 1f, colors.primary.copy(alpha = .06f), false, 0.dp, clear, false, FontWeight.Medium)
+            // COUI 没有描边按钮，次要操作是一块中性的浅底
+            PillStyle.OUTLINED -> if (couiStyle()) PillLook(colors.onSurface.copy(alpha = if (dark) .10f else .07f), clear, colors.onSurface, .5f, .94f, 1f, clear, false, 0.dp, clear, false, FontWeight.Medium)
+            else PillLook(clear, colors.primary.copy(alpha = .55f), colors.primary, .5f, .94f, 1f, colors.primary.copy(alpha = .06f), false, 0.dp, clear, false, FontWeight.Medium)
         }
         com.olbyine.music.data.UiStyle.HYPEROS -> when (style) {
             PillStyle.FILLED -> PillLook(colors.primary, clear, colors.onPrimary, .34f, .97f, 1f, Color.Black.copy(alpha = .12f), false, 0.dp, clear, false, FontWeight.SemiBold)
-            PillStyle.TONAL -> PillLook(colors.surfaceContainerHigh, clear, colors.onSurface, .34f, .97f, 1f, Color.Black.copy(alpha = if (dark) .2f else .06f), false, 0.dp, clear, false, FontWeight.SemiBold)
+            PillStyle.TONAL -> PillLook(if (LocalOnGlass.current) colors.onSurface.copy(alpha = if (dark) .12f else .07f) else colors.surfaceContainerHigh, clear, colors.onSurface, .34f, .97f, 1f, Color.Black.copy(alpha = if (dark) .2f else .06f), false, 0.dp, clear, false, FontWeight.SemiBold)
             PillStyle.OUTLINED -> PillLook(clear, colors.outline, colors.onSurface, .34f, .97f, 1f, Color.Black.copy(alpha = .05f), false, 0.dp, clear, false, FontWeight.SemiBold)
         }
         com.olbyine.music.data.UiStyle.MATERIAL -> when (style) {
@@ -396,18 +489,63 @@ internal fun PillButton(
     enabled: Boolean = true,
     height: Dp = 42.dp,
     horizontalPadding: Dp = 18.dp,
+    /** 正在忙时显示的字。iOS 风格下换成小菊花，按钮大小不变 */
+    busyText: String? = null,
 ) {
+    val spinning = busyText != null && LocalGlasmio.current
     val look = pillLook(style)
     val material = LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL
     val haptics = rememberHaptics()
     val interaction = remember { MutableInteractionSource() }
     val press = rememberPressProgress(interaction)
-    val alpha by animateFloatAsState(if (enabled) 1f else .4f, tween(OlbyineTokens.Motion.quickMs), label = "pill-enabled")
+    val alpha by animateFloatAsState(if (enabled || spinning) 1f else .4f, tween(OlbyineTokens.Motion.quickMs), label = "pill-enabled")
     val fill by animateColorAsState(look.fill, tween(OlbyineTokens.Motion.standardMs, easing = OlbyineTokens.Motion.easeOut), label = "pill-fill")
     val border by animateColorAsState(look.border, tween(OlbyineTokens.Motion.standardMs), label = "pill-border")
     val contentColor by animateColorAsState(look.content, tween(OlbyineTokens.Motion.standardMs), label = "pill-content")
     val radius = height * look.cornerFraction
     val shadowColor = look.shadowColor
+    val label: @Composable () -> Unit = {
+        AnimatedContent(
+            targetState = (if (spinning) text else busyText ?: text) to icon,
+            transitionSpec = {
+                (fadeIn(tween(180, easing = OlbyineTokens.Motion.easeOut)) + scaleIn(initialScale = .9f, animationSpec = tween(200, easing = OlbyineTokens.Motion.easeOut)))
+                    .togetherWith(fadeOut(tween(90)))
+                    .using(SizeTransform(clip = false) { _, _ -> OlbyineMotion.resize })
+            },
+            contentAlignment = Alignment.Center,
+            label = "pill-label",
+        ) { (shownText, shownIcon) ->
+            Row(Modifier.then(morphBlur()), verticalAlignment = Alignment.CenterVertically) {
+                if (shownIcon != null) {
+                    StyledIcon(shownIcon, null, Modifier.size(19.dp), tint = contentColor)
+                    Spacer(Modifier.width(7.dp))
+                }
+                Text(shownText, style = MaterialTheme.typography.labelLarge.copy(fontWeight = look.weight), color = contentColor, maxLines = 1)
+            }
+        }
+    }
+    // 主按钮是带主题色的玻璃，其它是透明玻璃；已经在玻璃面板上时不再叠一层，用半透明底
+    if (LocalGlasmio.current) {
+        val filled = style == PillStyle.FILLED
+        val onGlass = LocalOnGlass.current
+        GlasmioPressable(
+            onClick = onClick,
+            modifier = modifier.height(height).graphicsLayer { this.alpha = alpha },
+            source = controlGlassSource(),
+            enabled = enabled,
+            accent = if (filled && !onGlass) fill else null,
+            fill = if (filled) fill else if (onGlass) MaterialTheme.colorScheme.onSurface.copy(alpha = .12f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) { Box(Modifier.padding(horizontal = horizontalPadding)) { BusyLabel(spinning, contentColor, busyText ?: text) { label() } } }
+        return
+    }
+    if (miuixStyle()) {
+        MiuixPressable(onClick, modifier.graphicsLayer { this.alpha = alpha }, height, fill, enabled, horizontalPadding, border) { label() }
+        return
+    }
+    if (couiStyle()) {
+        CouiPressable(onClick, modifier.graphicsLayer { this.alpha = alpha }, height, fill, contentColor, enabled, horizontalPadding, primary = style == PillStyle.FILLED) { label() }
+        return
+    }
     Row(
         modifier
             .height(height)
@@ -455,26 +593,7 @@ internal fun PillButton(
             .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
-    ) {
-        AnimatedContent(
-            targetState = text to icon,
-            transitionSpec = {
-                (fadeIn(tween(180, easing = OlbyineTokens.Motion.easeOut)) + scaleIn(initialScale = .9f, animationSpec = tween(200, easing = OlbyineTokens.Motion.easeOut)))
-                    .togetherWith(fadeOut(tween(90)))
-                    .using(SizeTransform(clip = false) { _, _ -> OlbyineMotion.resize })
-            },
-            contentAlignment = Alignment.Center,
-            label = "pill-label",
-        ) { (shownText, shownIcon) ->
-            Row(Modifier.then(morphBlur()), verticalAlignment = Alignment.CenterVertically) {
-                if (shownIcon != null) {
-                    StyledIcon(shownIcon, null, Modifier.size(19.dp), tint = contentColor)
-                    Spacer(Modifier.width(7.dp))
-                }
-                Text(shownText, style = MaterialTheme.typography.labelLarge.copy(fontWeight = look.weight), color = contentColor, maxLines = 1)
-            }
-        }
-    }
+    ) { label() }
 }
 
 @Composable
@@ -484,6 +603,10 @@ internal fun ScreenHeader(
     insetStatusBar: Boolean = true,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    if (miuixStyle() || couiStyle()) {
+        VendorHeader(title, subtitle, insetStatusBar, actions = actions)
+        return
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -510,8 +633,23 @@ internal fun ScreenHeader(
 }
 
 @Composable
-internal fun Overline(text: String, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
-    Text(text.uppercase(), modifier, style = OverlineStyle, color = color, maxLines = 1)
+internal fun Overline(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    /** 大标题上面那行小字，不是列表的分组名 */
+    eyebrow: Boolean = false,
+) {
+    when {
+        miuixStyle() -> top.yukonga.miuix.kmp.basic.SmallTitle(text, modifier, color, PaddingValues(0.dp))
+        couiStyle() -> com.itos.coui.text.Text(modifier, text, com.itos.coui.text.CouiTextKind.GroupTitle, color,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        !eyebrow && iosLook() -> Text(
+            text, modifier, style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+            color = color, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        else -> Text(text.uppercase(), modifier, style = OverlineStyle, color = color, maxLines = 1)
+    }
 }
 
 @Composable
@@ -521,6 +659,29 @@ internal fun <T> PillTabs(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(horizontal = OlbyineTokens.Spacing.page),
+    couiBackdrop: com.itos.coui.backdrop.CouiBackdrop? = null,
+) {
+    if (miuixStyle()) {
+        MiuixTabs(items, selected, onSelect, modifier, contentPadding)
+        return
+    }
+    if (couiStyle()) {
+        CouiTabs(items, selected, onSelect, modifier, contentPadding, couiBackdrop) {
+            PillTabsRow(items, selected, onSelect, modifier, contentPadding)
+        }
+        return
+    }
+    PillTabsRow(items, selected, onSelect, modifier, contentPadding)
+}
+
+/** 左右可以滑的一排标签 */
+@Composable
+private fun <T> PillTabsRow(
+    items: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier,
+    contentPadding: PaddingValues,
 ) {
     val haptics = rememberHaptics()
     val colors = MaterialTheme.colorScheme
@@ -553,15 +714,22 @@ internal fun <T> PillTabs(
             }
         }
     }
-    val track = colors.surfaceContainerHigh
-    val ink = colors.onBackground
+    val dark = colors.background.luminance() < .5f
+    val coui = couiStyle()
+    val track = if (coui) colors.onSurface.copy(alpha = if (dark) .12f else .06f) else colors.surfaceContainerHigh
+    // 液态玻璃、COUI：整条是一块底板，选中的那格是里面滑动的亮块
+    val liquid = LocalGlasmio.current || coui
+    val ink = when {
+        coui -> Color.White.copy(alpha = if (dark) .20f else .70f)
+        liquid -> colors.onBackground.copy(alpha = if (dark) .20f else .12f)
+        else -> colors.onBackground
+    }
     Row(
-        modifier
-            .horizontalScroll(scroll)
-            .padding(contentPadding)
+        (if (liquid) modifier.padding(contentPadding).glassPlate(track).horizontalScroll(scroll).padding(3.dp)
+        else modifier.horizontalScroll(scroll).padding(contentPadding))
             .drawBehind {
                 val radius = CornerRadius(size.height / 2f)
-                for (index in items.indices) {
+                if (!liquid) for (index in items.indices) {
                     val (x, width) = bounds[index] ?: continue
                     drawRoundRect(track, topLeft = Offset(x, 0f), size = Size(width, size.height), cornerRadius = radius)
                 }
@@ -570,18 +738,18 @@ internal fun <T> PillTabs(
                     drawRoundRect(ink, topLeft = Offset(shown.first, 0f), size = Size(shown.second, size.height), cornerRadius = radius)
                 }
             },
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (liquid) 0.dp else 8.dp),
     ) {
         items.forEachIndexed { index, (key, label) ->
             val isSelected = key == selected
             val foreground by animateColorAsState(
-                if (isSelected) colors.background else colors.onSurfaceVariant,
+                if (isSelected) (if (liquid) colors.onBackground else colors.background) else colors.onSurfaceVariant,
                 tween(OlbyineTokens.Motion.standardMs, easing = OlbyineTokens.Motion.easeOut),
                 label = "tab-fg",
             )
             Box(
                 Modifier
-                    .height(36.dp)
+                    .height(if (liquid) 34.dp else 36.dp)
                     .onPlaced { bounds[index] = it.positionInParent().x to it.size.width.toFloat() }
                     .clip(CircleShape)
                     .clickable(role = Role.Tab) { haptics.tick(com.olbyine.music.data.HapticArea.MENUS); onSelect(key) }
@@ -596,15 +764,7 @@ internal fun <T> PillTabs(
 
 @Composable
 internal fun Badge(text: String, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.onSurfaceVariant, filled: Boolean = false) {
-    Box(
-        modifier
-            .clip(RoundedCornerShape(6.dp))
-            .then(
-                if (filled) Modifier.background(color.copy(alpha = .16f))
-                else Modifier.border(1.dp, color.copy(alpha = .45f), RoundedCornerShape(6.dp)),
-            )
-            .padding(horizontal = 6.dp, vertical = 1.5.dp),
-    ) {
+    val label: @Composable () -> Unit = {
         // 地方不够时不换行（换行会把后半截藏掉，只剩个空壳），而是把字号一点点缩到放得下
         val base = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.6.sp)
         var shrink by remember(text) { mutableStateOf(1f) }
@@ -616,6 +776,16 @@ internal fun Badge(text: String, modifier: Modifier = Modifier, color: Color = M
             softWrap = false,
             onTextLayout = { if (it.didOverflowWidth && shrink > .62f) shrink = (shrink - .06f).coerceAtLeast(.62f) },
         )
+    }
+    val shape = if (miuixStyle() || couiStyle()) CircleShape else RoundedCornerShape(6.dp)
+    val frame = if (filled) modifier else modifier.border(1.dp, color.copy(alpha = .45f), shape)
+    val fill = if (filled) color.copy(alpha = .16f) else Color.Transparent
+    if (miuixStyle()) {
+        top.yukonga.miuix.kmp.basic.Badge(modifier = frame, containerColor = fill, contentColor = color) { label() }
+    } else {
+        Box(frame.clip(shape).background(fill).padding(horizontal = if (couiStyle()) 8.dp else 6.dp, vertical = 1.5.dp)) {
+            label()
+        }
     }
 }
 
@@ -635,12 +805,23 @@ internal fun OlbyineSearchField(
     placeholder: String,
     modifier: Modifier = Modifier,
     onSubmit: (() -> Unit)? = null,
+    /** 放在放大镜和文字之间，只有 iOS 风格用 */
+    token: (@Composable () -> Unit)? = null,
 ) {
+    if (miuixStyle()) {
+        MiuixSearch(value, onValueChange, placeholder, modifier, onSubmit)
+        return
+    }
+    if (couiStyle()) {
+        CouiSearch(value, onValueChange, placeholder, modifier, onSubmit)
+        return
+    }
     val focusManager = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val rim by animateColorAsState(if (focused) colors.primary.copy(alpha = .55f) else colors.primary.copy(alpha = 0f), tween(OlbyineTokens.Motion.standardMs), label = "search-rim")
+    // iOS 的搜索框聚焦时不描边，只有光标是蓝的
+    val rim by animateColorAsState(if (focused && !iosLook()) colors.primary.copy(alpha = .55f) else colors.primary.copy(alpha = 0f), tween(OlbyineTokens.Motion.standardMs), label = "search-rim")
     val glyph by animateColorAsState(if (focused) colors.primary else colors.onSurfaceVariant, tween(OlbyineTokens.Motion.standardMs), label = "search-glyph")
     val shape = if (LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.HYPEROS) RoundedCornerShape(16.dp) else CircleShape
     var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
@@ -657,7 +838,7 @@ internal fun OlbyineSearchField(
         modifier = modifier,
         singleLine = true,
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-        cursorBrush = SolidColor(colors.primary),
+        cursorBrush = SolidColor(controlAccent()),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { onSubmit?.invoke(); focusManager.clearFocus() }),
         interactionSource = interaction,
@@ -666,14 +847,14 @@ internal fun OlbyineSearchField(
                 Modifier
                     .fillMaxWidth()
                     .height(46.dp)
-                    .clip(shape)
-                    .background(colors.surfaceContainerHigh)
+                    .glassPlate(colors.surfaceContainerHigh, shape = shape)
                     .border(1.5.dp, rim, shape)
                     .padding(start = 15.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 StyledIcon(Icons.Rounded.Search, null, Modifier.size(20.dp), tint = glyph)
                 Spacer(Modifier.width(10.dp))
+                token?.invoke()
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     SlideFade(visible = field.text.isEmpty()) {
                         Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant, maxLines = 1)
@@ -716,54 +897,6 @@ internal fun OlbyineDialog(
     dismissButton: (@Composable () -> Unit)? = null,
     text: @Composable () -> Unit,
 ) = GlassDialog(onDismissRequest, title, confirmButton, dismissButton, text)
-@Composable
-internal fun rememberWindowBlurSupported(): Boolean {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    return remember(context) {
-        android.os.Build.VERSION.SDK_INT >= 31 &&
-            context.getSystemService(android.view.WindowManager::class.java)?.isCrossWindowBlurEnabled == true
-    }
-}
-
-@Composable
-internal fun WindowBlurBehind(radius: Dp, progress: (() -> Float)? = null) {
-    val view = androidx.compose.ui.platform.LocalView.current
-    val radiusPx = with(androidx.compose.ui.platform.LocalDensity.current) { radius.roundToPx() }
-    fun apply(px: Int) {
-        if (android.os.Build.VERSION.SDK_INT < 31) return
-        runCatching {
-            val dialogWindow = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
-            if (dialogWindow != null) {
-                dialogWindow.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                dialogWindow.attributes = dialogWindow.attributes.apply { blurBehindRadius = px }
-            } else {
-                val root = view.rootView
-                val params = root.layoutParams as? android.view.WindowManager.LayoutParams
-                val manager = view.context.getSystemService(android.view.WindowManager::class.java)
-                if (params != null && manager != null && root.isAttachedToWindow) {
-                    params.flags = params.flags or android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                    params.blurBehindRadius = px
-                    manager.updateViewLayout(root, params)
-                }
-            }
-        }
-    }
-    androidx.compose.runtime.DisposableEffect(view, radiusPx) {
-        apply(if (progress == null) radiusPx else (radiusPx * progress().coerceIn(0f, 1f)).toInt())
-        onDispose { }
-    }
-    if (progress != null) {
-        LaunchedEffect(view, radiusPx) {
-            var last = -1
-            androidx.compose.runtime.snapshotFlow { (radiusPx * progress().coerceIn(0f, 1f)).toInt() }.collect { px ->
-                if (px != last) {
-                    apply(px)
-                    last = px
-                }
-            }
-        }
-    }
-}
 
 @Composable
 internal fun frostedBarStyle(): GlassStyle {
@@ -1012,6 +1145,7 @@ internal fun TrackArtwork(
     LaunchedEffect(key, decodeEdge) {
         if (bitmap != null || key == null) return@LaunchedEffect
         bitmap = withContext(Dispatchers.IO) {
+            if (embeddedSource != null && com.olbyine.music.data.RemoteCovers.handles(embeddedSource)) com.olbyine.music.data.RemoteCovers.load(embeddedSource)
             coverDecodeSemaphore.withPermit {
                 when {
                     filePath != null -> decodeCover(filePath, decodeEdge)
@@ -1213,7 +1347,7 @@ internal fun remoteArtworkFile(url: String): java.io.File? {
         ?: java.io.File(System.getProperty("java.io.tmpdir") ?: return null, "remote-art")
     val directory = base.apply { mkdirs() }
     val file = java.io.File(directory, url.hashCode().toUInt().toString(16) + "-" + url.length + ".img")
-    if (file.length() > 0L) return file
+    if (file.length() > 0L) return file.also(com.olbyine.music.data.CacheLimit::used)
     synchronized(remoteLocks.getOrPut(url) { Any() }) {
         if (file.length() > 0L) return file
         repeat(3) { attempt ->
@@ -1233,6 +1367,7 @@ internal fun remoteArtworkFile(url: String): java.io.File? {
                 val temporary = java.io.File(directory, file.name + ".part")
                 temporary.writeBytes(bytes)
                 check(temporary.renameTo(file))
+                com.olbyine.music.data.CacheLimit.wrote(bytes.size.toLong())
             }.isSuccess
             if (ok) return file
             Thread.sleep(400L * (attempt + 1))
@@ -1271,6 +1406,13 @@ private val embeddedMisses = java.util.Collections.synchronizedSet(HashSet<Strin
 private fun decodeEmbedded(context: android.content.Context, source: String, maxEdge: Int): android.graphics.Bitmap? {
     val key = source to maxEdge
     coverCache.get(key)?.let { return it }
+    if (com.olbyine.music.data.RemoteCovers.handles(source)) {
+        val file = com.olbyine.music.data.RemoteCovers.cached(source) ?: return null
+        return decodeCover(file.absolutePath, maxEdge)?.also {
+            coverCache.remove(file.absolutePath to maxEdge)
+            coverCache.put(key, it)
+        }
+    }
     if (source in embeddedMisses) return null
     return synchronized(remoteLocks.getOrPut("embedded:" + source) { Any() }) {
         coverCache.get(key)?.let { return@synchronized it }
@@ -1330,43 +1472,55 @@ internal const val SMALL_COVER_EDGE = 256
  * 封面底边的主色，压暗后用作全屏封面下方的纯色底（类似网易云的沉浸式播放页）。
  * 取封面最下面 14% 的像素平均值，保留色相，把亮度压到 8%–16%、饱和度不超过 45%。
  */
-private val COVER_EDGES = intArrayOf(LARGE_COVER_EDGE, 512, SMALL_COVER_EDGE)
-private val bottomColorCache = android.util.LruCache<String, Int>(256)
+private val COVER_EDGES = intArrayOf(WIDE_COVER_EDGE, LARGE_COVER_EDGE, 512, SMALL_COVER_EDGE)
+/**
+ * 封面边缘的颜色（未压暗）。[top] 是顶边的颜色，[accent] 是封面里和主色不同的另一种颜色（只有一种颜色时就是主色）。[bottom] 是底边的平均色；[wideBottom] 和 [sides]（右边从上到下三段）给平板横屏用，
+ * 取的时候偏向有颜色的像素，不会被大片黑白灰冲淡成灰褐色。
+ */
+internal class CoverEdges(val bottom: Int, val wideBottom: Int, val sides: List<Int>, val top: Int, val accent: Int)
+
+private val edgeColorCache = android.util.LruCache<String, CoverEdges>(256)
 
 private fun coverKey(track: Track): String? =
     track.coverPath ?: track.artworkUrl ?: if (track.coverPath == null && track.artworkUrl == null) track.uri.substringBefore("#cue=") else null
 
 /** 已经算过的封面底色（同步读取，打开全屏封面时直接用，不再从深色过渡）。 */
-internal fun cachedCoverBottomColor(track: Track): Int? = coverKey(track)?.let(bottomColorCache::get)
+internal fun cachedCoverEdges(track: Track): CoverEdges? = coverKey(track)?.let(edgeColorCache::get)
+
+internal fun cachedCoverBottomColor(track: Track): Int? = cachedCoverEdges(track)?.bottom
 
 /** 切歌时提前算好全屏封面要用的底色并解码大图，展开播放页时立即可用。 */
-internal suspend fun prewarmFullCover(context: android.content.Context, track: Track) {
+internal suspend fun prewarmFullCover(context: android.content.Context, track: Track, edge: Int = LARGE_COVER_EDGE) {
     coverBottomColor(context, track)
     val key = coverKey(track) ?: return
-    if (coverCache.get(key to LARGE_COVER_EDGE) != null) return
+    if (coverCache.get(key to edge) != null) return
     withContext(Dispatchers.IO) {
+        if (com.olbyine.music.data.RemoteCovers.handles(key)) com.olbyine.music.data.RemoteCovers.load(key)
         coverDecodeSemaphore.withPermit {
             when {
-                track.coverPath != null -> decodeCover(key, LARGE_COVER_EDGE)
-                track.artworkUrl != null -> runCatching { decodeRemote(key, LARGE_COVER_EDGE) }.getOrNull()
-                else -> decodeEmbedded(context.applicationContext, key, LARGE_COVER_EDGE)
+                track.coverPath != null -> decodeCover(key, edge)
+                track.artworkUrl != null -> runCatching { decodeRemote(key, edge) }.getOrNull()
+                else -> decodeEmbedded(context.applicationContext, key, edge)
             }
         }
     }
 }
 
-internal suspend fun coverBottomColor(context: android.content.Context, track: Track): Int? {
+internal suspend fun coverBottomColor(context: android.content.Context, track: Track): Int? = coverEdges(context, track)?.bottom
+
+internal suspend fun coverEdges(context: android.content.Context, track: Track): CoverEdges? {
     val key = coverKey(track) ?: return null
-    bottomColorCache.get(key)?.let { return it }
-    return computeCoverBottomColor(context, track)?.also { bottomColorCache.put(key, it) }
+    edgeColorCache.get(key)?.let { return it }
+    return computeCoverEdges(context, track)?.also { edgeColorCache.put(key, it) }
 }
 
-private suspend fun computeCoverBottomColor(context: android.content.Context, track: Track): Int? = withContext(Dispatchers.IO) {
+private suspend fun computeCoverEdges(context: android.content.Context, track: Track): CoverEdges? = withContext(Dispatchers.IO) {
     val filePath = track.coverPath
     val remotePath = track.artworkUrl
     val embeddedSource = if (filePath == null && remotePath == null) track.uri.substringBefore("#cue=") else null
     val key = filePath ?: remotePath ?: embeddedSource ?: return@withContext null
     val edge = 64
+    if (embeddedSource != null && com.olbyine.music.data.RemoteCovers.handles(embeddedSource)) com.olbyine.music.data.RemoteCovers.load(embeddedSource)
     val bitmap = coverCache.get(key to SMALL_COVER_EDGE) ?: coverDecodeSemaphore.withPermit {
         when {
             filePath != null -> decodeCover(filePath, edge)
@@ -1377,25 +1531,80 @@ private suspend fun computeCoverBottomColor(context: android.content.Context, tr
     val small = if (bitmap.width > edge || bitmap.height > edge) {
         android.graphics.Bitmap.createScaledBitmap(bitmap, edge, (edge * bitmap.height / bitmap.width.coerceAtLeast(1)).coerceAtLeast(1), true)
     } else bitmap
-    val top = (small.height * .86f).toInt().coerceIn(0, small.height - 1)
-    var r = 0L; var g = 0L; var b = 0L; var n = 0L
-    for (y in top until small.height) for (x in 0 until small.width) {
-        val c = small.getPixel(x, y)
-        r += android.graphics.Color.red(c); g += android.graphics.Color.green(c); b += android.graphics.Color.blue(c); n++
+    coverEdgesOf(small)
+}
+
+/** 从一张小图（封面或动态封面的一帧）里取底边和右边的颜色 */
+internal fun coverEdgesOf(small: android.graphics.Bitmap): CoverEdges {
+    fun average(xs: IntRange, ys: IntRange, vivid: Boolean = false): Int {
+        var r = 0L; var g = 0L; var b = 0L; var n = 0L
+        for (y in ys) for (x in xs) {
+            val c = small.getPixel(x, y)
+            val cr = android.graphics.Color.red(c); val cg = android.graphics.Color.green(c); val cb = android.graphics.Color.blue(c)
+            // 越鲜艳的像素分量越重；整片都没颜色时所有像素权重一样，结果仍是灰的
+            val weight = if (vivid) 40 + (maxOf(cr, cg, cb) - minOf(cr, cg, cb)) else 1
+            r += cr * weight; g += cg * weight; b += cb * weight; n += weight
+        }
+        n = n.coerceAtLeast(1L)
+        return android.graphics.Color.rgb((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
     }
-    if (n == 0L) return@withContext null
-    android.graphics.Color.rgb((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
+    val top = (small.height * .86f).toInt().coerceIn(0, small.height - 1)
+    val left = (small.width * .86f).toInt().coerceIn(0, small.width - 1)
+    fun mix(a: Int, b: Int, amount: Float) = androidx.core.graphics.ColorUtils.blendARGB(a, b, amount)
+    // 掺进整张封面和整条右边的色调：角落里一小块鲜艳的贴纸、文字不会把一大片底色染偏
+    val whole = average(0 until small.width, 0 until small.height, vivid = true)
+    val side = mix(average(left until small.width, 0 until small.height, vivid = true), whole, .35f)
+    return CoverEdges(
+        bottom = average(0 until small.width, top until small.height),
+        wideBottom = mix(average(0 until small.width, top until small.height, vivid = true), whole, .3f),
+        sides = (0 until 3).map { part ->
+            val from = small.height * part / 3
+            val ys = from until (small.height * (part + 1) / 3).coerceAtLeast(from + 1).coerceAtMost(small.height)
+            mix(average(left until small.width, ys, vivid = true), side, .6f)
+        },
+        top = mix(average(0 until small.width, 0 until (small.height - top).coerceAtLeast(1), vivid = true), whole, .2f),
+        accent = secondColor(small) ?: whole,
+    )
+}
+
+/** 封面的辅助色：把鲜艳的像素按色相分成 12 份，除开最多的那种颜色和它两边的，剩下里最多的一种。占比太小就不算 */
+private fun secondColor(small: android.graphics.Bitmap): Int? {
+    val pixels = IntArray(small.width * small.height)
+    small.getPixels(pixels, 0, small.width, 0, 0, small.width, small.height)
+    val weight = FloatArray(12)
+    val red = FloatArray(12)
+    val green = FloatArray(12)
+    val blue = FloatArray(12)
+    val hsv = FloatArray(3)
+    for (c in pixels) {
+        android.graphics.Color.colorToHSV(c, hsv)
+        val amount = hsv[1] * hsv[2]
+        if (amount < .08f) continue
+        val bin = (hsv[0] / 30f).toInt().coerceIn(0, 11)
+        weight[bin] += amount
+        red[bin] += android.graphics.Color.red(c) * amount
+        green[bin] += android.graphics.Color.green(c) * amount
+        blue[bin] += android.graphics.Color.blue(c) * amount
+    }
+    val main = weight.indices.maxBy { weight[it] }
+    val second = weight.indices.filter { bin -> (bin - main + 12) % 12 in 2..10 }.maxBy { weight[it] }
+    val picked = if (weight[second] >= weight[main] * .12f) second else main
+    val total = weight[picked]
+    if (total <= 0f) return null
+    return android.graphics.Color.rgb((red[picked] / total).toInt(), (green[picked] / total).toInt(), (blue[picked] / total).toInt())
 }
 
 /** 全屏封面页的底色：由封面底边的平均色压暗得到，保留色相（像 Apple Music 那样的深紫、深蓝），白字可读。 */
-internal fun fullCoverBaseColor(raw: Int): Int {
+internal fun fullCoverBaseColor(raw: Int, gain: Float = .42f, maxLight: Float = .19f): Int {
     val hsl = FloatArray(3)
     androidx.core.graphics.ColorUtils.colorToHSL(raw, hsl)
     hsl[1] = (hsl[1] * .85f).coerceAtMost(.42f)
-    hsl[2] = (hsl[2] * .42f).coerceIn(.11f, .19f)
+    hsl[2] = (hsl[2] * gain).coerceIn(.11f, maxLight)
     return androidx.core.graphics.ColorUtils.HSLToColor(hsl)
 }
 internal const val LARGE_COVER_EDGE = 1_024
+/** 平板横屏的全屏封面有上千像素宽，用更大的一档解码，1500 像素左右的原图不再缩小一半 */
+internal const val WIDE_COVER_EDGE = 1_600
 private val coverDecodeSemaphore = Semaphore(2)
 // 解好的图：按应用可用内存的 1/6 留（至少 32MB、最多 128MB）。原来固定 32MB，放不下几张大头图 / 大封面，
 // 来回切页就得反复解码、反复往 GPU 传，时不时卡一下

@@ -272,6 +272,7 @@ internal object ShareCard {
 
     private fun embedded(context: Context, source: String): Bitmap? {
         if (source.isBlank()) return null
+        if (com.olbyine.music.data.RemoteCovers.handles(source)) return decode(com.olbyine.music.data.RemoteCovers.bytes(source))
         val retriever = android.media.MediaMetadataRetriever()
         return try {
             val parsed = Uri.parse(source)

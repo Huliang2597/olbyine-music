@@ -10,11 +10,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import com.olbyine.music.ui.LockDesign
 import com.olbyine.music.ui.LockDesignStore
 import com.olbyine.music.ui.LockDesigner
+import com.olbyine.music.ui.StyleHost
+import com.olbyine.music.ui.IosBlue
+import com.olbyine.music.ui.boostFrames
+import com.olbyine.music.ui.iosLook
+import com.olbyine.music.ui.requestHighRefresh
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -26,6 +32,8 @@ class LockDesignerActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
+        window.decorView.post { requestHighRefresh() }
+        boostFrames()
         val id = intent.getStringExtra(EXTRA_ID)
         val template = intent.getStringExtra(EXTRA_TEMPLATE)
         val purpose = intent.getStringExtra(EXTRA_PURPOSE) ?: com.olbyine.music.ui.PURPOSE_LOCK
@@ -37,7 +45,17 @@ class LockDesignerActivity : ComponentActivity() {
                             ?: LockDesignStore.template(template, purpose)
                     }
                 }
-                design?.let { LockDesigner(it, onClose = ::finish) }
+                val settings by (application as OlbyineApplication).settings.settings.collectAsState()
+                design?.let {
+                    StyleHost(settings) {
+                        val colors = MaterialTheme.colorScheme
+                        MaterialTheme(
+                            colorScheme = if (iosLook()) colors.copy(primary = IosBlue, onPrimary = androidx.compose.ui.graphics.Color.White) else colors,
+                            shapes = MaterialTheme.shapes,
+                            typography = MaterialTheme.typography,
+                        ) { LockDesigner(it, onClose = ::finish) }
+                    }
+                }
             }
         }
     }

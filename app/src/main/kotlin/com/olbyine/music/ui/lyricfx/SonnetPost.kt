@@ -9,6 +9,7 @@
 // 着色器用 AGSL（RuntimeShader，Android 13+ 且硬件画布）；更早的系统没有镜头 / RGB 偏移 / 网点，暗角与对比度走画布近似。
 package com.olbyine.music.ui.lyricfx
 
+import io.github.neoruaa.glasmio.glass.render.ShaderPrograms
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
@@ -431,7 +432,7 @@ internal class SonnetShaders(
 
     init {
         if (Build.VERSION.SDK_INT >= 33) {
-            glitch = RuntimeShader(AGSL_GLITCH).apply { setFloatUniform("uSize", pxW, pxH) }
+            glitch = ShaderPrograms.create(AGSL_GLITCH).apply { setFloatUniform("uSize", pxW, pxH) }
             post = buildPost(density, lensDistortion, lensDispersion, contrast, rgbShift, halftone, vignette)
         } else {
             glitch = null
@@ -444,7 +445,7 @@ internal class SonnetShaders(
         var e: RenderEffect? = null
         fun add(next: RenderEffect) { e = e?.let { RenderEffect.createChainEffect(next, it) } ?: next }
         if (lensDistortion > 0 || lensDispersion > 0) {
-            val s = RuntimeShader(AGSL_LENS)
+            val s = ShaderPrograms.create(AGSL_LENS)
             s.setFloatUniform("uSize", pxW, pxH)
             s.setFloatUniform("uDistortion", lensDistortion.toFloat())
             s.setFloatUniform("uDispersion", lensDispersion.toFloat())
@@ -456,20 +457,20 @@ internal class SonnetShaders(
             add(RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(ColorMatrix(floatArrayOf(v, 0f, 0f, 0f, o, 0f, v, 0f, 0f, o, 0f, 0f, v, 0f, o, 0f, 0f, 0f, 1f, 0f)))))
         }
         if (rgbShift > 0) {
-            val s = RuntimeShader(AGSL_RGB_SHIFT)
+            val s = ShaderPrograms.create(AGSL_RGB_SHIFT)
             s.setFloatUniform("uSize", pxW, pxH)
             s.setFloatUniform("uAmount", rgbShift.toFloat())
             s.setFloatUniform("uDensity", density)
             add(RenderEffect.createRuntimeShaderEffect(s, "uTexture"))
         }
         if (halftone > 0) {
-            val s = RuntimeShader(AGSL_HALFTONE)
+            val s = ShaderPrograms.create(AGSL_HALFTONE)
             s.setFloatUniform("uAmount", halftone.toFloat())
             s.setFloatUniform("uDensity", density)
             add(RenderEffect.createRuntimeShaderEffect(s, "uTexture"))
         }
         if (vignette > 0) {
-            val s = RuntimeShader(AGSL_VIGNETTE)
+            val s = ShaderPrograms.create(AGSL_VIGNETTE)
             s.setFloatUniform("uSize", pxW, pxH)
             s.setFloatUniform("uAmount", vignette.toFloat())
             add(RenderEffect.createRuntimeShaderEffect(s, "uTexture"))

@@ -20,6 +20,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import com.olbyine.music.tv.LocalTvRefocus
 import com.olbyine.music.tv.TvRoot
 import com.olbyine.music.tv.TvStore
+import com.olbyine.music.ui.boostFrames
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -41,7 +42,14 @@ class TvActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        app.tvReceiver.start()
+        boostFrames()
+        if (com.olbyine.music.data.LocalNetwork.allowed()) app.tvReceiver.start()
+        else registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+            // 安卓 17 的电视：没有这个权限，手机连不进来
+            com.olbyine.music.data.LocalNetwork.answer(ok)
+            app.tvReceiver.stop()
+            app.tvReceiver.start()
+        }.launch(com.olbyine.music.data.LocalNetwork.PERMISSION)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 CompositionLocalProvider(LocalTvRefocus provides refocus.intValue) {

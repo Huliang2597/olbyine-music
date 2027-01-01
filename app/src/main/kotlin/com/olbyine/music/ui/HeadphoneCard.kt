@@ -33,8 +33,6 @@ import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -49,7 +47,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -193,7 +190,7 @@ internal fun HeadphoneCard(dacName: String?) {
     SettingsGroup("我的耳机") {
         // ---------- 立体模型
         Box(
-            Modifier.fillMaxWidth().padding(14.dp).height(280.dp).clip(RoundedCornerShape(OlbyineTokens.Corner.card))
+            Modifier.fillMaxWidth().padding(14.dp).height(280.dp).clip(softCorner(OlbyineTokens.Corner.card))
                 .background(
                     Brush.radialGradient(
                         listOf(MaterialTheme.colorScheme.surfaceContainerHighest, MaterialTheme.colorScheme.surfaceContainerLow),
@@ -232,14 +229,14 @@ internal fun HeadphoneCard(dacName: String?) {
                 )
             } else if (!busy) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                    Icon(Icons.Rounded.Headphones, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(56.dp))
+                    StyledIcon(Icons.Rounded.Headphones, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(56.dp))
                     Spacer(Modifier.height(8.dp))
                     Text("填写型号后点“自动找图”，会自动搜图、抠图，按耳机类型生成可转动的立体模型，并把产品图贴上去",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (busy && !bunny) {
-                CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 3.dp)
+                OlbyineSpinner(Modifier.size(32.dp), strokeWidth = 3.dp)
             }
             if (!bunny) status?.let {
                 Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -302,35 +299,33 @@ internal fun HeadphoneCard(dacName: String?) {
         }
 
         // ---------- 型号输入 + 联想
-        OutlinedTextField(
+        GlassTextField(
             value = model,
             onValueChange = {
                 model = it
                 showSuggestions = true
                 prefs(context).edit().putString(PREF_MODEL, it.trim()).apply()
             },
-            singleLine = true,
-            label = { Text("耳机型号") },
-            placeholder = { Text("例如：bunny、aria、hd600") },
-            leadingIcon = { Icon(Icons.Rounded.Headphones, null) },
+            label = "耳机型号",
+            placeholder = "例如：bunny、aria、hd600",
+            icon = Icons.Rounded.Headphones,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { search(model) }),
-            shape = RoundedCornerShape(OlbyineTokens.Corner.control),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
         )
         val suggestions = remember(model, catalogReady) { if (catalogReady) HeadphoneCatalog.suggest(model) else emptyList() }
         if (showSuggestions && suggestions.isNotEmpty() && suggestions.first() != model) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) {
                 suggestions.forEach { name ->
-                    Row(
+                    LibraryListRow(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
                             model = name
                             prefs(context).edit().putString(PREF_MODEL, name).apply()
                             search(name)
-                        }.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        },
+                        PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     ) {
-                        Icon(Icons.Rounded.Search, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        StyledIcon(Icons.Rounded.Search, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.width(10.dp))
                         Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -353,12 +348,16 @@ internal fun HeadphoneCard(dacName: String?) {
 
 @Composable
 private fun SuggestChip(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    if (miuixStyle() || couiStyle()) {
+        VendorChip(text, false, icon = icon, onClick = onClick)
+        return
+    }
     Row(
-        Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.secondaryContainer)
+        Modifier.glassPlate(MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(50), live = false)
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+        StyledIcon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
         Spacer(Modifier.width(6.dp))
         Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSecondaryContainer, maxLines = 1)
     }
@@ -373,11 +372,11 @@ private fun Thumb(hit: ImageHit, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier.size(72.dp).clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            .then(if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
+            .then(if (selected) Modifier.border(2.dp, controlAccent(), shape) else Modifier)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         image?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
-            ?: CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            ?: OlbyineSpinner(Modifier.size(18.dp), strokeWidth = 2.dp)
     }
 }

@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.olbyine.music.data.tags.SourceEdit
 import com.olbyine.music.data.AlbumInfo
 import com.olbyine.music.data.AppleMusicSettings
 import com.olbyine.music.data.MotionArtwork
@@ -35,9 +36,12 @@ import com.olbyine.music.playback.UsbBitPerfectStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -285,6 +289,8 @@ data class OnlineReveal(
 
 data class KuwoUiState(
     val query: String = "",
+    /** 搜索用哪个音乐源，见 LxSearchSource */
+    val searchSource: String = com.olbyine.music.data.LxSearchSource.DEFAULT,
     val searching: Boolean = false,
     val hot: List<String> = emptyList(),
     val results: List<com.olbyine.music.data.KuwoSong> = emptyList(),
@@ -301,6 +307,10 @@ data class KuwoUiState(
     val collection: com.olbyine.music.data.KuwoCollection? = null,
     val collectionId: String = "",
     val loadingCollection: Boolean = false,
+    /** 打开的歌单没读出来时的原因 */
+    val collectionMessage: String? = null,
+    /** 打开的歌单里，本地曲库已有的歌：歌曲 mediaId → 本地歌曲 id */
+    val localMatches: Map<String, String> = emptyMap(),
     val message: String? = null,
 )
 
@@ -322,6 +332,8 @@ data class NeteaseDownloadState(
     val fileName: String = "",
     val bytes: Long = 0L,
     val totalBytes: Long = 0L,
+    /** 还在排队，没轮到 */
+    val waiting: Boolean = false,
 )
 
 /** 下载过的歌又要下载时，等用户决定跳过还是重新下载 */
@@ -381,7 +393,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val duplicateDownloads: StateFlow<List<DuplicateDownloadPrompt>> = _duplicateDownloads
     private val _netease = MutableStateFlow(NeteaseUiState(account = app.netease.account.value))
     val neteaseState: StateFlow<NeteaseUiState> = _netease
-    private val _kuwo = MutableStateFlow(KuwoUiState())
+    private val _kuwo = MutableStateFlow(KuwoUiState(searchSource = app.settings.settings.value.lxSearchSource))
     val kuwoState: StateFlow<KuwoUiState> = _kuwo
     private var kuwoJob: Job? = null
     private val _backupState = MutableStateFlow(BackupUiState())
@@ -390,6 +402,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val appUpdate: StateFlow<com.olbyine.music.data.AppUpdate?> = _appUpdate
     private val _updateChecking = MutableStateFlow(false)
     val updateChecking: StateFlow<Boolean> = _updateChecking
+    /** 最近一次检查的结果，留在「检查更新」那一行里 */
+    private val _updateStatus = MutableStateFlow<String?>(null)
+    val updateStatus: StateFlow<String?> = _updateStatus
+    private var updateAsked = false
     private val _onlineReveal = MutableStateFlow<OnlineReveal?>(null)
     val onlineReveal: StateFlow<OnlineReveal?> = _onlineReveal
     private val _collectionResume = MutableStateFlow<Map<String, CollectionResumePoint>>(emptyMap())
@@ -421,6 +437,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val playlistId = MutableStateFlow<String?>(null)
     private val lyricsVisible = MutableStateFlow(false)
     private val importing = MutableStateFlow(false)
+    private lateinit var queueRestore: Deferred<Boolean>
+    private var launched = false
     private val onlineLyrics = MutableStateFlow(OnlineLyricsUiState())
     private val artworkColors = MutableStateFlow(ArtworkPaletteRepository.DefaultColors)
     private val message = MutableStateFlow<String?>(null)
@@ -442,7 +460,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 启用了洛雪自定义源且它没声明不支持网易云（wy）：网易云无版权/未开在线播放的歌可以交给洛雪取地址。 */
     fun lxCanPlayNetease(): Boolean = runCatching {
-        app.lxScripts.enabled().any { script -> !script.initialized || script.sources.isEmpty() || script.sources.any { it.key == "wy" } }
+        settingsRepository.settings.value.lxPlaybackSource != com.olbyine.music.data.LxPlaybackSource.BUILTIN && app.lxScripts.enabled().any { script -> !script.initialized || script.sources.isEmpty() || script.sources.any { it.key == "wy" } }
     }.getOrDefault(false)
 
     private fun com.olbyine.music.data.NeteaseSong.lxTrack(): Track = toTrack().copy(uri = "ncm://song/$id?lx=1")
@@ -569,8 +587,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { app.neteaseDownloader.clearPending() }
         readActiveCollection()
         if (settingsRepository.settings.value.autoUpdateCheck) checkForUpdates()
-        restorePlaybackQueue()
+        queueRestore = restorePlaybackQueue()
         persistPlaybackPosition()
+        if (settingsRepository.settings.value.autoScanFolders) importNewSongs()
         processAutomaticLyricsQueue()
         observeArtworkColors()
         viewModelScope.launch {
@@ -754,6 +773,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         when {
+            // 从洛雪歌单里播放的：回到那个歌单，包括里面来自网易云的歌
+            track.id.startsWith("kw:") || origin?.kind?.startsWith("kw:") == true -> {
+                _onlineReveal.value = OnlineReveal(
+                    provider = "kuwo",
+                    trackId = track.id,
+                    title = track.title,
+                    artist = track.artist,
+                )
+                when (origin?.kind) {
+                    "kw:BOARD" -> openKuwoBoard(origin.id)
+                    "kw:PLAYLIST" -> origin.id.toLongOrNull()?.let { openKuwoPlaylist(it) }
+                    "kw:LX" -> openLxPlaylist(origin.id)
+                    else -> {
+                        val source = origin?.kind.orEmpty().substringAfter("kw:PLAYLIST@", "")
+                        val id = origin?.id?.toLongOrNull()
+                        if (source.isNotEmpty() && id != null) openLxRemotePlaylist(source, id, origin.title, origin.cover)
+                    }
+                }
+            }
             track.id.startsWith("ncm:") -> {
                 val songId = track.id.removePrefix("ncm:").toLongOrNull() ?: return
                 _onlineReveal.value = OnlineReveal(provider = "netease", trackId = track.id, songId = songId, title = track.title)
@@ -795,20 +833,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             ),
                         )
                     }
-                }
-            }
-            track.id.startsWith("kw:") -> {
-                _onlineReveal.value = OnlineReveal(
-                    provider = "kuwo",
-                    trackId = track.id,
-                    title = track.title,
-                    artist = track.artist,
-                )
-                when (origin?.kind) {
-                    "kw:BOARD" -> openKuwoBoard(origin.id)
-                    "kw:PLAYLIST" -> origin.id.toLongOrNull()?.let { openKuwoPlaylist(it) }
-                    "kw:LX" -> openLxPlaylist(origin.id)
-                    else -> Unit
                 }
             }
             track.id.startsWith("sc:") -> {
@@ -1043,6 +1067,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLiquidGlassEnabled(value: Boolean) = settingsRepository.setLiquidGlassEnabled(value)
 
+    fun setLegacyGlassRenderer(value: Boolean) = settingsRepository.setLegacyGlassRenderer(value)
+
+    fun setDockMinimize(value: Boolean) = settingsRepository.setDockMinimize(value)
+    fun setScrollEdgeBar(value: Boolean) = settingsRepository.setScrollEdgeBar(value)
+    fun setHdrHighlights(value: Boolean) = settingsRepository.setHdrHighlights(value)
+
     fun setDynamicAccentEnabled(value: Boolean) = settingsRepository.setDynamicAccentEnabled(value)
 
     fun setUsbBitPerfectEnabled(value: Boolean) = settingsRepository.setUsbBitPerfectEnabled(value)
@@ -1054,10 +1084,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setGlassTuning(highlight: Float, blur: Float, opacity: Float, refraction: Float, gyro: Boolean) =
         settingsRepository.setGlassTuning(highlight, blur, opacity, refraction, gyro)
 
-    fun setGlassBlur(value: Float) {
-        val current = settingsRepository.settings.value
-        settingsRepository.setGlassTuning(current.glassHighlight, value, current.glassOpacity, current.glassRefraction, current.glassGyro)
-    }
+    fun setPopupBlur(value: Boolean) = settingsRepository.setPopupBlur(value)
 
     fun setCustomBackgroundBlur(value: Float) = settingsRepository.setCustomBackgroundBlur(value)
 
@@ -1154,6 +1181,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setUsbDirectDriver(value: Boolean) = settingsRepository.setUsbDirectDriver(value)
     fun setImportMinDuration(seconds: Int) = settingsRepository.setImportMinDuration(seconds)
     fun setImportSkipDuplicates(value: Boolean) = settingsRepository.setImportSkipDuplicates(value)
+    fun setAutoScanFolders(value: Boolean) = settingsRepository.setAutoScanFolders(value)
     fun setAutoCompleteMetadata(value: Boolean) = settingsRepository.setAutoCompleteMetadata(value)
     fun setHapticArea(area: Int, enabled: Boolean) = settingsRepository.setHapticArea(area, enabled)
     fun setArtworkBackdrop(value: Boolean) = settingsRepository.setArtworkBackdrop(value)
@@ -1172,7 +1200,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setUsbBitDepth(value: Int) = settingsRepository.setUsbBitDepth(value)
     fun setUsbDither(value: Boolean) = settingsRepository.setUsbDither(value)
     fun setUsbBufferMs(value: Int) = settingsRepository.setUsbBufferMs(value)
+    fun setUsbVolumeSteps(value: Int) = settingsRepository.setUsbVolumeSteps(value)
+    fun setUsbVolumeKeyStep(value: Int) = settingsRepository.setUsbVolumeKeyStep(value)
     fun setUsbVolumeMode(value: com.olbyine.music.data.UsbVolumeMode) = settingsRepository.setUsbVolumeMode(value)
+    fun setUsbDsdMode(value: com.olbyine.music.playback.usb.UsbDsdMode) = settingsRepository.setUsbDsdMode(value)
     fun setUsbMaxVolume(value: Int) = settingsRepository.setUsbMaxVolume(value)
     fun setNeteaseOnline(value: Boolean) = settingsRepository.setNeteaseOnline(value)
     fun setNeteaseQualityWifi(value: String) = settingsRepository.setNeteaseQualityWifi(value)
@@ -1201,6 +1232,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setDownloadSkipDuplicates(value: Boolean) = settingsRepository.setDownloadSkipDuplicates(value)
 
     fun setDownloadAskDuplicates(value: Boolean) = settingsRepository.setDownloadAskDuplicates(value)
+
+    fun setCacheLimit(value: Int): kotlinx.coroutines.Job? {
+        settingsRepository.setCacheLimit(value)
+        return com.olbyine.music.data.CacheLimit.setLimit(value)
+    }
+
+    fun setDownloadParallel(value: Int) {
+        settingsRepository.setDownloadParallel(value)
+        downloadGate.setLimit(value)
+    }
 
     fun backupJson(): String = app.backup.exportJson()
 
@@ -1280,17 +1321,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            val folderGone = withContext(Dispatchers.IO) {
-                listOfNotNull(record.audioUri.takeIf(String::isNotBlank), record.lyricsUri, record.coverUri).forEach { uri ->
-                    runCatching { app.contentResolver.delete(android.net.Uri.parse(uri), null, null) }
-                }
-                purgeDownloadFolder(record.folder)
-            }
+            val folderGone = app.neteaseDownloader.deleteFiles(record)
             app.downloadRecords.remove(record.songId)
             _downloadRecords.value = app.downloadRecords.all()
             _neteaseDownloads.value = _neteaseDownloads.value - record.songId
             message.value = if (folderGone) {
-                "已删除「${record.title}」及其文件夹"
+                "已删除「${record.title}」"
             } else {
                 "已删除文件，但文件夹需要「所有文件访问权限」才能移除，可在设置 → 下载里授权"
             }
@@ -1302,14 +1338,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             var foldersLeft = 0
             if (removeFiles) {
-                withContext(Dispatchers.IO) {
-                    records.forEach { record ->
-                        listOfNotNull(record.audioUri.takeIf(String::isNotBlank), record.lyricsUri, record.coverUri).forEach { uri ->
-                            runCatching { app.contentResolver.delete(android.net.Uri.parse(uri), null, null) }
-                        }
-                        if (!purgeDownloadFolder(record.folder)) foldersLeft++
-                    }
-                }
+                records.forEach { record -> if (!app.neteaseDownloader.deleteFiles(record)) foldersLeft++ }
             }
             app.downloadRecords.clear()
             _downloadRecords.value = emptyList()
@@ -1326,53 +1355,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _downloadRecords.value = app.downloadRecords.all()
     }
 
-    private fun purgeDownloadFolder(folder: String): Boolean {
-        if (folder.isBlank()) return true
-        val path = if (folder.endsWith("/")) folder else "$folder/"
-        val collections = listOf(
-            android.provider.MediaStore.Files.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY),
-            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-        )
-        collections.forEach { collection ->
-            runCatching {
-                app.contentResolver.delete(
-                    collection,
-                    "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ?",
-                    arrayOf(path),
-                )
-            }
-        }
-        runCatching {
-            val cursor = app.contentResolver.query(
-                android.provider.MediaStore.Files.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY),
-                arrayOf(android.provider.MediaStore.MediaColumns._ID),
-                "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
-                arrayOf("$path%"),
-                null,
-            )
-            cursor?.use { rows ->
-                val ids = ArrayList<Long>()
-                while (rows.moveToNext()) ids += rows.getLong(0)
-                ids.forEach { id ->
-                    runCatching {
-                        app.contentResolver.delete(
-                            android.provider.MediaStore.Files.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY, id),
-                            null,
-                            null,
-                        )
-                    }
+    val downloadFolder: StateFlow<com.olbyine.music.data.DownloadFolder> get() = app.downloadLocation.folder
+
+    fun chooseDownloadFolder(uri: Uri) {
+        viewModelScope.launch {
+            // 已经在扫描列表里的照样显示，不是的就别因为选作下载位置冒出来
+            val scanned = library.isGranted(uri)
+            runCatching { withContext(Dispatchers.IO) { app.downloadLocation.choose(uri) } }
+                .onSuccess {
+                    if (!scanned) library.hideFolder(uri)
+                    message.value = "之后的下载会保存到 ${downloadFolder.value.label}"
                 }
-            }
+                .onFailure { message.value = "这个文件夹不能用来保存下载，请换一个" }
         }
-        return deleteDirectoryOnDisk(folder)
     }
 
-    private fun deleteDirectoryOnDisk(folder: String): Boolean {
-        if (!canManageAllFiles()) return false
-        val root = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
-        val target = java.io.File(root, folder.removePrefix("Download/").trim('/'))
-        if (!target.exists()) return true
-        return runCatching { target.deleteRecursively() }.getOrDefault(false)
+    fun resetDownloadFolder() {
+        app.downloadLocation.reset()
+        message.value = "已恢复默认下载位置 ${downloadFolder.value.label}"
     }
 
     fun canManageAllFiles(): Boolean {
@@ -1383,17 +1383,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun hasFolderPermission(): Boolean = canManageAllFiles()
 
     private val downloadJobs = java.util.concurrent.ConcurrentHashMap<Long, kotlinx.coroutines.Job>()
+    private val downloadGate = com.olbyine.music.data.DownloadGate(settingsRepository.settings.value.downloadParallel)
     private val downloadSongs = java.util.concurrent.ConcurrentHashMap<Long, com.olbyine.music.data.NeteaseSong>()
 
     fun pauseDownload(songId: Long) {
+        val queued = _neteaseDownloads.value[songId]?.waiting == true
         downloadJobs.remove(songId)?.cancel()
         _neteaseDownloads.update { map ->
             val current = map[songId] ?: return@update map
             if (current.done || current.failed) return@update map
-            map + (songId to current.copy(paused = true))
+            map + (songId to current.copy(paused = true, waiting = false))
         }
         val state = _neteaseDownloads.value[songId] ?: return
-        app.downloadNotifier.paused(songId, state.title, state.bytes)
+        // 还没轮到的本来就没有通知，暂停时也不用发
+        if (!queued) app.downloadNotifier.paused(songId, state.title, state.bytes)
         message.value = "已暂停「${state.title}」"
     }
 
@@ -1408,6 +1411,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelDownload(songId: Long) {
         val job = downloadJobs.remove(songId)
         downloadSongs.remove(songId)
+        lxDownloads.remove(songId)
+        lxDownloadInfos.remove(songId)
         val state = _neteaseDownloads.value[songId]
         _neteaseDownloads.update { it - songId }
         app.downloadNotifier.cancel(songId)
@@ -1420,7 +1425,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pauseAllDownloads() {
         val running = _neteaseDownloads.value.values.filter { !it.done && !it.failed && !it.paused }
-        running.forEach { pauseDownload(it.songId) }
+        // 先停排队的，免得正在下的一停，它们又顶上来
+        running.sortedByDescending { it.waiting }.forEach { pauseDownload(it.songId) }
         if (running.isNotEmpty()) message.value = "已暂停 ${running.size} 个下载"
     }
 
@@ -1436,6 +1442,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _neteaseDownloads.value[songId]?.let { !it.done && !it.failed && !it.paused } == true
 
     fun downloadNeteaseSongs(songs: List<com.olbyine.music.data.NeteaseSong>, level: String) {
+        // 同一首之前从洛雪歌单里下过的话，这次改回走网易云
+        songs.filterNot { isDownloading(it.id) || _neteaseDownloads.value[it.id]?.paused == true }.forEach { lxDownloads.remove(it.id) }
+        queueDownloads(songs, level)
+    }
+
+    private fun queueDownloads(songs: List<com.olbyine.music.data.NeteaseSong>, level: String) {
         val wanted = songs.distinctBy { it.id }.filterNot { isDownloading(it.id) }
         if (wanted.isEmpty()) return
         val settings = settingsRepository.settings.value
@@ -1451,6 +1463,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             fresh.filterNot { isDownloading(it.id) }.forEach { startNeteaseDownload(it, level) }
             if (duplicates.isEmpty()) return@launch
             if (settings.downloadSkipDuplicates) {
+                recoverDownloadRecords(duplicates)
                 message.value = when {
                     wanted.size == 1 -> "「${duplicates.first().title}」已经下载过，已跳过"
                     fresh.isEmpty() -> "这 ${duplicates.size} 首都已经下载过，已跳过"
@@ -1470,6 +1483,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (prompt !in _duplicateDownloads.value) return
         _duplicateDownloads.update { it - prompt }
         if (downloadAgain) prompt.songs.filterNot { isDownloading(it.id) }.forEach { startNeteaseDownload(it, prompt.level) }
+        else recoverDownloadRecords(prompt.songs)
+    }
+
+    /** 跳过不下的歌，如果下载管理里没有它，就按已有的文件补回去 */
+    private fun recoverDownloadRecords(songs: List<com.olbyine.music.data.NeteaseSong>) {
+        viewModelScope.launch {
+            val before = app.downloadRecords.all()
+            val found = app.neteaseDownloader.recoverRecords(songs, before)
+            // 查文件的时候可能刚好下完了同一首，以新下的为准
+            val fresh = (app.downloadRecords.all() - before.toSet()).mapTo(HashSet()) { it.songId }
+            val missing = found.filter { it.songId !in fresh }
+            if (missing.isEmpty()) return@launch
+            app.downloadRecords.addAll(missing)
+            _downloadRecords.value = app.downloadRecords.all()
+        }
     }
 
     private fun startNeteaseDownload(song: com.olbyine.music.data.NeteaseSong, level: String) {
@@ -1477,6 +1505,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val settings = settingsRepository.settings.value
         val saveLyrics = settings.neteaseDownloadLyrics
         val saveCover = settings.neteaseDownloadCover
+        downloadGate.setLimit(settings.downloadParallel)
         val existing = _neteaseDownloads.value[song.id]
         val resumeBytes = if (existing?.paused == true) existing.bytes else 0L
         _neteaseDownloads.update {
@@ -1485,57 +1514,94 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 title = song.title,
                 level = level,
                 bytes = resumeBytes,
+                waiting = true,
             ))
         }
-        app.downloadNotifier.progress(song.id, song.title, resumeBytes, 0L)
-        val job = viewModelScope.launch {
+        if (existing?.paused == true) app.downloadNotifier.cancel(song.id)
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
-                val info = netease.downloadInfo(song.id, level)
-                val lyrics = if (saveLyrics) runCatching { netease.lyrics(song.id) }.getOrNull() else null
-                var lastReport = 0L
-                val result = app.neteaseDownloader.download(song, info, lyrics, saveLyrics, saveCover) { written, total ->
-                    val now = System.currentTimeMillis()
-                    if (now - lastReport < 350L && (total <= 0L || written < total)) return@download
-                    lastReport = now
-                    val fraction = if (total > 0L) (written.toFloat() / total).coerceIn(0f, 1f) else 0f
+                downloadGate.withSlot {
                     _neteaseDownloads.update { map ->
                         val current = map[song.id] ?: return@update map
-                        map + (song.id to current.copy(progress = fraction, bytes = written, totalBytes = total, paused = false))
+                        map + (song.id to current.copy(waiting = false))
                     }
-                    app.downloadNotifier.progress(song.id, song.title, written, total)
+                    app.downloadNotifier.progress(song.id, song.title, resumeBytes, 0L)
+                    val lx = lxDownloads[song.id]
+                    val lyrics = when {
+                        !saveLyrics -> null
+                        lx != null && (!lx.isMatched || lx.source in com.olbyine.music.data.LxSongRef.SOURCES) -> runCatching { neteaseSongFor(lx)?.let { netease.lyrics(it.id) } }.getOrNull()
+                        lx != null && lx.source != "wy" -> runCatching { app.kuwo.lyrics(lx.id) }.getOrNull()
+                        else -> runCatching { netease.lyrics(song.id) }.getOrNull()
+                    }
+                    var lastReport = 0L
+                    suspend fun fetch(info: com.olbyine.music.data.NeteaseDownloadInfo) =
+                        app.neteaseDownloader.download(song, info, lyrics, saveLyrics, saveCover) { written, total ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastReport < 350L && (total <= 0L || written < total)) return@download
+                        lastReport = now
+                        val fraction = if (total > 0L) (written.toFloat() / total).coerceIn(0f, 1f) else 0f
+                        _neteaseDownloads.update { map ->
+                            val current = map[song.id] ?: return@update map
+                            map + (song.id to current.copy(progress = fraction, bytes = written, totalBytes = total, paused = false))
+                        }
+                        app.downloadNotifier.progress(song.id, song.title, written, total)
+                    }
+                    suspend fun fetchLx(target: com.olbyine.music.data.KuwoSong): com.olbyine.music.data.DownloadedSong {
+                        val info = lxDownloadInfo(target, level)
+                        app.neteaseDownloader.discard(song.id)
+                        lxDownloadInfos[song.id] = info
+                        return fetch(info)
+                    }
+                    val resumed = lxDownloadInfos[song.id]?.takeIf { lx != null && resumeBytes > 0L }
+                    val result = when {
+                        lx == null -> fetch(netease.downloadInfo(song.id, level))
+                        resumed != null -> try {
+                            fetch(resumed)
+                        } catch (error: Exception) {
+                            // 暂停太久地址会过期，重新取一个从头下
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            fetchLx(lx)
+                        }
+                        else -> fetchLx(lx)
+                    }.let { done ->
+                        // 音源有时说是无损，给的却是 mp3，按实际文件标音质
+                        if (lx != null && done.fileName.endsWith(".mp3", true) && done.level in setOf("lossless", "hires")) done.copy(level = "exhigh") else done
+                    }
+                    lxDownloadInfos.remove(song.id)
+                    app.downloadRecords.add(
+                        com.olbyine.music.data.DownloadRecord(
+                            songId = song.id,
+                            title = song.title,
+                            artist = song.artist,
+                            album = song.album,
+                            fileName = result.fileName,
+                            folder = result.folder,
+                            bytes = result.bytes,
+                            level = result.level,
+                            audioUri = result.audioUri,
+                            lyricsUri = result.lyricsUri,
+                            coverUri = result.coverUri,
+                            at = System.currentTimeMillis(),
+                            tagged = result.tagged,
+                            coverEmbedded = result.coverEmbedded,
+                        folderUri = result.folderUri,
+                        ),
+                    )
+                    _downloadRecords.value = app.downloadRecords.all()
+                    _neteaseDownloads.update { map ->
+                        val current = map[song.id] ?: NeteaseDownloadState(song.id, song.title, level)
+                        map + (song.id to current.copy(progress = 1f, done = true, fileName = result.fileName, bytes = result.bytes))
+                    }
+                    val summary = buildString {
+                        append(com.olbyine.music.data.NeteaseClient.qualityBadge(result.level))
+                        if (result.tagged) append(" · 已写入标签")
+                        if (result.coverEmbedded) append("和封面")
+                        if (result.coverUri != null) append(" · 封面已单独保存")
+                        if (result.lyricsSaved) append(" · 含歌词")
+                    }
+                    app.downloadNotifier.done(song.id, song.title, summary)
+                    message.value = "已下载「${song.title}」· $summary · ${result.folder}"
                 }
-                app.downloadRecords.add(
-                    com.olbyine.music.data.DownloadRecord(
-                        songId = song.id,
-                        title = song.title,
-                        artist = song.artist,
-                        album = song.album,
-                        fileName = result.fileName,
-                        folder = result.folder,
-                        bytes = result.bytes,
-                        level = result.level,
-                        audioUri = result.audioUri,
-                        lyricsUri = result.lyricsUri,
-                        coverUri = result.coverUri,
-                        at = System.currentTimeMillis(),
-                        tagged = result.tagged,
-                        coverEmbedded = result.coverEmbedded,
-                    ),
-                )
-                _downloadRecords.value = app.downloadRecords.all()
-                _neteaseDownloads.update { map ->
-                    val current = map[song.id] ?: NeteaseDownloadState(song.id, song.title, level)
-                    map + (song.id to current.copy(progress = 1f, done = true, fileName = result.fileName, bytes = result.bytes))
-                }
-                val summary = buildString {
-                    append(com.olbyine.music.data.NeteaseClient.qualityBadge(result.level))
-                    if (result.tagged) append(" · 已写入标签")
-                    if (result.coverEmbedded) append("和封面")
-                    if (result.coverUri != null) append(" · 封面已单独保存")
-                    if (result.lyricsSaved) append(" · 含歌词")
-                }
-                app.downloadNotifier.done(song.id, song.title, summary)
-                message.value = "已下载「${song.title}」· $summary · ${result.folder}"
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 _neteaseDownloads.update { map ->
@@ -1546,29 +1612,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 app.downloadNotifier.failed(song.id, song.title, reason)
                 message.value = reason
             } finally {
-                downloadJobs.remove(song.id)
+                // 暂停后马上继续时，这里已经是新任务了，不能把它删掉
+                coroutineContext[kotlinx.coroutines.Job]?.let { downloadJobs.remove(song.id, it) }
             }
         }
         downloadJobs[song.id] = job
+        job.start()
+    }
+
+    /** 换音乐源：旧结果是别的平台的，先清掉 */
+    fun setLxSearchSource(source: String) {
+        val value = com.olbyine.music.data.LxSearchSource.normalize(source)
+        if (value == _kuwo.value.searchSource) return
+        settingsRepository.setLxSearchSource(value)
+        kuwoJob?.cancel()
+        _kuwo.update {
+            it.copy(searchSource = value, results = emptyList(), playlists = emptyList(), searching = false, searchingPlaylists = false, message = null)
+        }
     }
 
     fun searchKuwo(query: String) {
-        _kuwo.value = _kuwo.value.copy(query = query, searching = true, message = null)
         kuwoJob?.cancel()
+        _kuwo.update { it.copy(query = query, searching = query.isNotBlank(), searchingPlaylists = false, message = null) }
         if (query.isBlank()) {
-            _kuwo.value = _kuwo.value.copy(searching = false, results = emptyList())
+            _kuwo.update { it.copy(results = emptyList()) }
             return
         }
+        val source = _kuwo.value.searchSource
         kuwoJob = viewModelScope.launch {
+            delay(LX_SEARCH_DEBOUNCE_MS)
             try {
-                val results = app.kuwo.search(query)
-                _kuwo.value = _kuwo.value.copy(searching = false, results = results)
-                if (results.isEmpty()) _kuwo.value = _kuwo.value.copy(message = "没有找到相关歌曲")
+                app.lxSearch.songs(source, query.trim()).collect { results -> _kuwo.update { it.copy(searching = false, results = results) } }
+                if (_kuwo.value.results.isEmpty()) _kuwo.update { it.copy(message = "没有找到相关歌曲") }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                _kuwo.value = _kuwo.value.copy(searching = false, message = error.message ?: "搜索失败")
+                _kuwo.update { it.copy(searching = false, message = lxSearchFailure(source, error)) }
             }
         }
+    }
+
+    private fun lxSearchFailure(source: String, error: Throwable): String {
+        val name = com.olbyine.music.data.LxSearchSource.NAMES[source].orEmpty()
+        return if (error is java.io.IOException) "${name}连不上，检查网络或换一个音乐源" else "${name}搜索失败：${error.message ?: "未知错误"}"
     }
 
     fun loadKuwoHot() {
@@ -1580,52 +1665,209 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openKuwoBoard(id: String) {
-        _kuwo.value = _kuwo.value.copy(loadingCollection = true, message = null)
-        kuwoJob?.cancel()
-        kuwoJob = viewModelScope.launch {
-            try {
-                val collection = app.kuwo.board(id)
-                _kuwo.value = _kuwo.value.copy(collection = collection, collectionId = "kw:BOARD:$id", loadingCollection = false)
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                _kuwo.value = _kuwo.value.copy(loadingCollection = false, message = error.message ?: "读取榜单失败")
-            }
-        }
+        val known = _kuwo.value.boards.firstOrNull { it.id == id }
+            ?: com.olbyine.music.data.KuwoClient.BOARDS.firstOrNull { it.id == id }
+        openKuwoRemote(
+            "kw:BOARD:$id",
+            com.olbyine.music.data.KuwoCollection(known?.name.orEmpty(), known?.coverUrl, emptyList()),
+            app.kuwo.boardPages(id),
+            "读取榜单失败",
+        )
     }
 
     fun openKuwoPlaylist(id: Long) {
-        _kuwo.value = _kuwo.value.copy(loadingCollection = true, message = null)
+        val known = (_kuwo.value.recommend + _kuwo.value.playlists).firstOrNull { it.id == id }
+        openKuwoRemote(
+            "kw:PLAYLIST:$id",
+            com.olbyine.music.data.KuwoCollection(known?.name.orEmpty(), known?.coverUrl, emptyList()),
+            app.kuwo.playlistPages(id),
+            "读取歌单失败",
+        )
+    }
+
+    /** 搜索结果里的歌单，可能来自任何一个音乐源 */
+    fun openLxSearchPlaylist(playlist: com.olbyine.music.data.KuwoPlaylist) {
+        if (playlist.source == "kw") openKuwoPlaylist(playlist.id)
+        else openLxRemotePlaylist(playlist.source, playlist.id, playlist.name, playlist.coverUrl, playlist.description)
+    }
+
+    private fun openLxRemotePlaylist(source: String, id: Long, title: String, cover: String?, description: String = "") = openKuwoRemote(
+        "kw:PLAYLIST@$source:$id",
+        com.olbyine.music.data.KuwoCollection(title, cover, emptyList(), description),
+        app.lxSearch.playlistPages(source, id),
+        "读取歌单失败",
+    )
+
+    /** 点开就先进页面（用已知的名字和封面占位），歌曲读到多少显示多少 */
+    private fun openKuwoRemote(
+        key: String,
+        stub: com.olbyine.music.data.KuwoCollection,
+        pages: kotlinx.coroutines.flow.Flow<com.olbyine.music.data.KuwoCollection>,
+        failure: String,
+    ) {
         kuwoJob?.cancel()
+        _kuwo.update {
+            it.copy(
+                collection = stub, collectionId = key, loadingCollection = true, collectionMessage = null,
+                localMatches = emptyMap(), searching = false, searchingPlaylists = false, message = null,
+            )
+        }
+        // 页面已经关掉或换成别的歌单时，晚到的内容不能再写进去
+        fun change(block: (KuwoUiState) -> KuwoUiState) = _kuwo.update { if (it.collectionId == key) block(it) else it }
         kuwoJob = viewModelScope.launch {
             try {
-                val collection = app.kuwo.playlist(id)
-                _kuwo.value = _kuwo.value.copy(collection = collection, collectionId = "kw:PLAYLIST:$id", loadingCollection = false)
+                pages.collect { page ->
+                    change {
+                        it.copy(
+                            collection = page.copy(
+                                title = page.title.ifBlank { stub.title },
+                                coverUrl = page.coverUrl ?: stub.coverUrl,
+                                description = page.description.ifBlank { stub.description },
+                            ),
+                        )
+                    }
+                }
+                change { it.copy(loadingCollection = false, collectionMessage = if (it.collection?.songs.isNullOrEmpty()) "这里没有歌曲" else null) }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                _kuwo.value = _kuwo.value.copy(loadingCollection = false, message = error.message ?: "读取歌单失败")
+                change { it.copy(loadingCollection = false, collectionMessage = error.message ?: failure) }
             }
         }
     }
 
     fun closeKuwoCollection() {
-        _kuwo.value = _kuwo.value.copy(collection = null, collectionId = "")
+        if (_kuwo.value.loadingCollection) kuwoJob?.cancel()
+        _kuwo.value = _kuwo.value.copy(collection = null, collectionId = "", loadingCollection = false, collectionMessage = null, localMatches = emptyMap())
+    }
+
+    /** 打开的洛雪歌单里有哪些歌本地曲库已经有了，规则和网易云歌单一样 */
+    private suspend fun matchLxLocally(songs: List<com.olbyine.music.data.KuwoSong>): Map<String, String> = withContext(Dispatchers.Default) {
+        matchSongs(
+            songs.map {
+                RemoteSong(it.mediaId, it.title, com.olbyine.music.ui.PlaylistFilter.splitArtists(it.artist), it.album, it.durationMs, it.coverUrl)
+            },
+            library.tracks.value,
+        )
+    }
+
+    init {
+        viewModelScope.launch {
+            _kuwo.map { it.collectionId to it.collection?.songs.orEmpty() }
+                .distinctUntilChanged { a, b -> a.first == b.first && a.second === b.second }
+                .collectLatest { (key, songs) ->
+                    if (key.isEmpty() || songs.isEmpty()) return@collectLatest
+                    library.loaded.first { it }
+                    val found = matchLxLocally(songs)
+                    _kuwo.update { if (it.collectionId == key) it.copy(localMatches = found) else it }
+                }
+        }
+    }
+
+    fun saveLxCollectionLocally() {
+        val state = _kuwo.value
+        val collection = state.collection ?: return
+        val ids = collection.songs.mapNotNull { state.localMatches[it.mediaId] }.distinct()
+        if (ids.isEmpty()) {
+            message.value = "本地曲库里没有这个歌单的歌曲"
+            return
+        }
+        viewModelScope.launch {
+            runCatching { library.createPlaylistWithTracks("洛雪 · ${collection.title}".take(80), ids) }
+                .onSuccess { message.value = "已创建本地歌单（${ids.size}/${collection.songs.size} 首）" }
+                .onFailure { message.value = "创建歌单失败：${it.message ?: "未知错误"}" }
+        }
+    }
+
+    /** 洛雪歌曲在网易云上对应的那一首：评论、歌手页、专辑页和下载的备用音源都用它；没有对应的返回 null */
+    suspend fun neteaseSongFor(song: com.olbyine.music.data.KuwoSong): com.olbyine.music.data.NeteaseSong? {
+        val id = (if (song.source == "wy" && song.isMatched) song.id else neteaseSongIdOf(song.toTrack())) ?: return null
+        return runCatching { netease.song(id) }.getOrElse { if (it is CancellationException) throw it else null }
+    }
+
+    suspend fun lxCover(song: com.olbyine.music.data.KuwoSong): String? = app.kuwo.rowCover(song.id)
+
+    /** 洛雪歌曲按下载编号记着：下载时靠它知道该走洛雪音源 */
+    private val lxDownloads = java.util.concurrent.ConcurrentHashMap<Long, com.olbyine.music.data.KuwoSong>()
+    /** 暂停后接着下要用同一个文件，换了地址就接不上了 */
+    private val lxDownloadInfos = java.util.concurrent.ConcurrentHashMap<Long, com.olbyine.music.data.NeteaseDownloadInfo>()
+
+    fun downloadLxSongs(songs: List<com.olbyine.music.data.KuwoSong>, level: String) {
+        val ready = songs.distinctBy { it.downloadId }
+        if (ready.isEmpty()) return
+        if (ready.size > 1) message.value = "开始下载 ${ready.size} 首"
+        val targets = ready.map { song ->
+            com.olbyine.music.data.NeteaseSong(
+                id = song.downloadId,
+                title = song.title,
+                artists = song.artist.split('、').map(String::trim).filter(String::isNotBlank),
+                album = song.album,
+                durationMs = song.durationMs,
+                coverUrl = song.coverUrl,
+                unavailable = false,
+            )
+        }
+        ready.filterNot { isDownloading(it.downloadId) }.forEach { lxDownloads[it.downloadId] = it }
+        queueDownloads(targets, level)
+    }
+
+    /** 先用自定义源，再试网易云里的同一首，酷我的歌最后退回内置直链（只有 mp3）；「播放音源」限定了哪种就只用哪种 */
+    private suspend fun lxDownloadInfo(song: com.olbyine.music.data.KuwoSong, level: String): com.olbyine.music.data.NeteaseDownloadInfo {
+        val resolver = com.olbyine.music.data.LxUrlResolver
+        val quality = resolver.fromNeteaseLevel(level)
+        val cover = song.coverUrl?.takeIf(String::isNotBlank)
+            ?: when {
+                !song.isMatched -> neteaseSongFor(song)?.coverUrl
+                song.source == "wy" -> null
+                else -> runCatching { app.kuwo.rowCover(song.id) }.getOrNull()
+            }.orEmpty()
+        fun info(url: String, lxLevel: String) = com.olbyine.music.data.NeteaseDownloadInfo(
+            url = url, type = "", sizeBytes = 0L, bitrate = 0, level = resolver.toNeteaseLevel(lxLevel), coverUrl = cover,
+        )
+        val stream = try {
+            kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                app.lxUrls.resolve(app.lxUrls.candidate(song), quality)
+            }
+        } catch (error: Exception) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (settingsRepository.settings.value.lxPlaybackSource == com.olbyine.music.data.LxPlaybackSource.CUSTOM) throw error
+            null
+        }
+        if (stream != null) return info(stream.url, stream.level)
+        val reasons = ArrayList<String>()
+        suspend fun <T> attempt(block: suspend () -> T?): T? = try {
+            block()
+        } catch (error: Exception) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            error.message?.let(reasons::add)
+            null
+        }
+        attempt {
+            val id = if (song.source == "wy" && song.isMatched) song.id else neteaseSongFor(song)?.id
+            id?.let { netease.downloadInfo(it, level) }
+        }?.let { return if (it.coverUrl.isBlank()) it.copy(coverUrl = cover) else it }
+        if (song.source != "wy" && song.isMatched) attempt {
+            kotlinx.coroutines.runInterruptible(Dispatchers.IO) { app.lxUrls.builtinUrl(app.lxUrls.candidate(song), quality) }
+        }
+            ?.let { return info(it, com.olbyine.music.data.KuwoClient.builtinQuality(quality)) }
+        error("没有拿到「${song.title}」的下载地址" + reasons.lastOrNull()?.let { "：$it" }.orEmpty())
     }
 
     fun searchKuwoPlaylists(query: String) {
-        _kuwo.value = _kuwo.value.copy(query = query, searchingPlaylists = true, message = null)
         kuwoJob?.cancel()
+        _kuwo.update { it.copy(query = query, searchingPlaylists = query.isNotBlank(), searching = false, message = null) }
         if (query.isBlank()) {
-            _kuwo.value = _kuwo.value.copy(searchingPlaylists = false, playlists = emptyList())
+            _kuwo.update { it.copy(playlists = emptyList()) }
             return
         }
+        val source = _kuwo.value.searchSource
         kuwoJob = viewModelScope.launch {
+            delay(LX_SEARCH_DEBOUNCE_MS)
             try {
-                val playlists = app.kuwo.searchPlaylists(query)
-                _kuwo.value = _kuwo.value.copy(searchingPlaylists = false, playlists = playlists)
-                if (playlists.isEmpty()) _kuwo.value = _kuwo.value.copy(message = "没有找到相关歌单")
+                app.lxSearch.playlists(source, query.trim()).collect { playlists -> _kuwo.update { it.copy(searchingPlaylists = false, playlists = playlists) } }
+                if (_kuwo.value.playlists.isEmpty()) _kuwo.update { it.copy(message = "没有找到相关歌单") }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                _kuwo.value = _kuwo.value.copy(searchingPlaylists = false, message = error.message ?: "搜索歌单失败")
+                _kuwo.update { it.copy(searchingPlaylists = false, message = lxSearchFailure(source, error)) }
             }
         }
     }
@@ -1716,7 +1958,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openLxPlaylist(id: String) {
         val playlist = app.lxPlaylists.find(id) ?: return
-        _kuwo.value = _kuwo.value.copy(collection = playlist.toCollection(), collectionId = "lx:$id")
+        if (_kuwo.value.loadingCollection) kuwoJob?.cancel()
+        _kuwo.value = _kuwo.value.copy(
+            collection = playlist.toCollection(), collectionId = "lx:$id",
+            loadingCollection = false, collectionMessage = null, localMatches = emptyMap(),
+        )
         backfillLxCovers(id)
     }
 
@@ -1790,34 +2036,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 播放页「加入歌单」对洛雪曲目走这里：把 Track 还原成 KuwoSong 再入库。 */
     fun addTrackToLxPlaylist(playlistId: String, track: Track) {
-        val identity = com.olbyine.music.data.LxTrackRouting.favoriteId(track.id, track.uri) ?: return
-        val songId = if (identity < 0L) -identity else identity
+        val restored = com.olbyine.music.data.LxSongRef.songOf(track) ?: return
         val song = app.lxPlaylists.all().asSequence().flatMap { it.songs.asSequence() }.firstOrNull { it.mediaId == track.id }
-            ?: (if (identity > 0L) app.kuwo.song(songId) else null) ?: com.olbyine.music.data.KuwoSong(
-            id = songId,
-            title = track.title,
-            artist = track.artist,
-            album = track.album,
-            durationMs = track.durationMs,
-            coverUrl = track.artworkUrl,
-            source = if (identity < 0L) "wy" else "kw",
-        )
+            ?: (if (restored.source != "wy") app.kuwo.song(restored.id) else null) ?: restored
         addSongsToLxPlaylist(playlistId, listOf(song))
     }
 
     fun createLxPlaylistWithTrack(name: String, track: Track) {
-        val identity = com.olbyine.music.data.LxTrackRouting.favoriteId(track.id, track.uri) ?: return
-        val songId = if (identity < 0L) -identity else identity
+        val restored = com.olbyine.music.data.LxSongRef.songOf(track) ?: return
         val song = app.lxPlaylists.all().asSequence().flatMap { it.songs.asSequence() }.firstOrNull { it.mediaId == track.id }
-            ?: (if (identity > 0L) app.kuwo.song(songId) else null) ?: com.olbyine.music.data.KuwoSong(
-            id = songId,
-            title = track.title,
-            artist = track.artist,
-            album = track.album,
-            durationMs = track.durationMs,
-            coverUrl = track.artworkUrl,
-            source = if (identity < 0L) "wy" else "kw",
-        )
+            ?: (if (restored.source != "wy") app.kuwo.song(restored.id) else null) ?: restored
         createLxPlaylistWithSongs(name, listOf(song))
     }
 
@@ -1943,44 +2171,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playKuwo(songs: List<com.olbyine.music.data.KuwoSong>, index: Int, shuffle: Boolean = false) {
+    fun playKuwo(songs: List<com.olbyine.music.data.KuwoSong>, index: Int, shuffle: Boolean = false, startMs: Long = 0L) {
         if (songs.isEmpty()) return
+        val state = _kuwo.value
+        val key = state.collectionId
         val selected = index.coerceIn(0, songs.lastIndex)
-        if (!shuffle && !songs[selected].isMatched) {
+        // 本地曲库里有的直接放本地文件，和网易云歌单一样
+        val local = if (state.localMatches.isEmpty()) emptyMap() else library.tracks.value.associateBy(Track::id)
+        val routed = songs.map { song ->
+            (if (key.isBlank()) null else state.localMatches[song.mediaId]?.let(local::get)) ?: song.takeIf { it.isMatched }?.toTrack()
+        }
+        if (!shuffle && routed[selected] == null) {
             message.value = "这首歌尚未匹配，点击「重新匹配」重试"
             return
         }
-        val playable = songs.filter { it.isMatched }
-        if (playable.isEmpty()) {
+        val queue = routed.filterNotNull()
+        if (queue.isEmpty()) {
             message.value = "暂无已匹配曲目，请先重新匹配"
             return
         }
-        val queue = playable.map { it.toTrack() }
-        onlineTracks.value = onlineTracks.value + queue.associateBy(Track::id)
-        val start = songs.take(selected).count { it.isMatched }.coerceIn(0, queue.lastIndex)
+        onlineTracks.value = onlineTracks.value + queue.filter(Track::isOnline).associateBy(Track::id)
+        val start = routed.take(selected).count { it != null }.coerceIn(0, queue.lastIndex)
         if (!shuffle && openPlayerIfCurrent(queue[start])) return
         if (shuffle && !uiState.value.playback.shuffleEnabled) playback.toggleShuffle()
-        val key = _kuwo.value.collectionId
+        _activeCollection.value = key.ifBlank { null }
+        activeQueueIds = if (key.isBlank()) emptySet() else queue.mapTo(HashSet(), Track::id)
+        activeSongByTrack = if (key.isBlank()) emptyMap() else songs.indices.mapNotNull { i -> routed[i]?.let { it.id to songs[i].storageId } }.toMap()
+        activeCollectionAt = System.currentTimeMillis()
+        persistActiveCollection()
         setPlayOrigin(
             if (key.isBlank()) {
                 null
             } else {
-                val parts = key.split(":")
+                val mine = key.startsWith("lx:")
                 PlayOrigin(
-                    kind = parts.getOrNull(0) + ":" + parts.getOrNull(1),
-                    id = parts.drop(2).joinToString(":"),
-                    title = _kuwo.value.collection?.title.orEmpty(),
-                    cover = _kuwo.value.collection?.coverUrl,
+                    kind = if (mine) "kw:LX" else key.substringBeforeLast(':'),
+                    id = if (mine) key.removePrefix("lx:") else key.substringAfterLast(':'),
+                    title = state.collection?.title.orEmpty(),
+                    cover = state.collection?.coverUrl,
                 )
             },
         )
         playback.playQueue(queue, if (shuffle) queue.indices.random() else start)
+        if (startMs > 1_000L) viewModelScope.launch {
+            delay(700)
+            playback.seekTo(startMs)
+        }
         openPlayerForPlayback()
+    }
+
+    /** 接着上次在这个歌单里听到的位置播放；那首歌已经不在了就从头开始 */
+    fun resumeLxCollection() {
+        val state = _kuwo.value
+        val songs = state.collection?.songs.orEmpty()
+        val point = _collectionResume.value[state.collectionId] ?: return
+        if (songs.isEmpty()) return
+        val index = songs.indexOfFirst { it.storageId == point.songId && (it.isMatched || it.mediaId in state.localMatches) }
+        if (index >= 0) playKuwo(songs, index, startMs = point.positionMs)
+        else playKuwo(songs, songs.indexOfFirst { it.isMatched || it.mediaId in state.localMatches }.coerceAtLeast(0))
     }
 
     fun setKuwoQualityWifi(value: String) = settingsRepository.setKuwoQualityWifi(value)
 
     fun setKuwoQualityMobile(value: String) = settingsRepository.setKuwoQualityMobile(value)
+
+    fun setLxPlaybackSource(value: String) {
+        if (value == settingsRepository.settings.value.lxPlaybackSource) return
+        settingsRepository.setLxPlaybackSource(value)
+        // 暂停中的下载记着旧音源的地址，继续时要重新取
+        lxDownloadInfos.clear()
+        val track = uiState.value.currentTrack ?: return
+        if (track.id.startsWith("kw:") || com.olbyine.music.data.LxTrackRouting.isImportedNetease(track.id, track.uri)) playback.reloadCurrent()
+    }
 
     fun setAutoUpdateCheck(value: Boolean) {
         settingsRepository.setAutoUpdateCheck(value)
@@ -1992,17 +2254,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun checkForUpdates(manual: Boolean = false) {
+        // 启动时的自动检查还没回来就点了手动：等那一次的结果，出来后照样要给回应
+        if (manual) updateAsked = true
         if (_updateChecking.value) return
+        _updateChecking.value = true
         viewModelScope.launch {
-            _updateChecking.value = true
             val result = runCatching { app.updateChecker.check() }
             _updateChecking.value = false
+            val asked = updateAsked
+            updateAsked = false
             result.onSuccess { update ->
                 _appUpdate.value = update
-                if (manual) message.value = if (update == null) "已是最新版本" else "发现新版本 ${update.version}"
+                _updateStatus.value = if (update == null) "已是最新版本 ${com.olbyine.music.BuildConfig.VERSION_NAME}" else "发现新版本 ${update.version}"
+                if (asked && update == null) message.value = "已是最新版本"
             }.onFailure { error ->
                 if (error is CancellationException) throw error
-                if (manual) message.value = "检查更新失败：${error.message ?: "网络不可用"}"
+                val reason = "检查失败：${error.message ?: "网络不可用"}"
+                if (asked) {
+                    _updateStatus.value = reason
+                    message.value = reason
+                }
             }
         }
     }
@@ -2627,6 +2898,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (listenTogether.state.value.room != null) return false
         val current = playback.state.value
         if (!com.olbyine.music.data.LxTrackRouting.sameRoute(track.id, track.uri, current.currentMediaId, current.currentUri)) return false
+        // 刚才没放出来的歌再点一次就是要重试，只打开播放页等于没反应
+        if (current.error != null && !current.isPlaying) return false
         if (settingsRepository.settings.value.openPlayerOnPlay) navigateTo(AppDestination.NOW_PLAYING)
         return true
     }
@@ -2636,6 +2909,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setOpenPlayerOnPlay(value: Boolean) = settingsRepository.setOpenPlayerOnPlay(value)
+    fun setAutoPlayOnLaunch(value: Boolean) = settingsRepository.setAutoPlayOnLaunch(value)
 
     fun playTrack(track: Track) {
         if (listenTogether.state.value.room != null) {
@@ -2797,6 +3071,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 启动软件时自动扫描：没有新歌就不出声，也不占用导入进度条 */
+    private fun importNewSongs() {
+        viewModelScope.launch {
+            library.loaded.first { it }
+            // 让界面先出来，再去翻文件夹
+            delay(AUTO_SCAN_DELAY_MS)
+            var started = false
+            try {
+                val existingTrackIds = library.tracks.value.mapTo(mutableSetOf()) { it.id }
+                val report = library.importNewSongs(importOptions()) {
+                    while (!importing.compareAndSet(expect = false, update = true)) importing.first { !it }
+                    started = true
+                }
+                if (report.imported == 0) return@launch
+                message.value = "自动扫描到 ${report.imported} 首新歌，已加入音乐库"
+                viewModelScope.launch { enqueueAutomaticLyrics(existingTrackIds) }
+                completeMetadata(report.importedIds)
+            } finally {
+                if (started) importing.value = false
+            }
+        }
+    }
+
     val webDav: com.olbyine.music.data.WebDavRepository get() = app.webDav
 
     fun importWebDav(server: com.olbyine.music.data.WebDavServer, folderUrl: String) {
@@ -2851,13 +3148,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun cacheDirectories(): List<File> {
         val app = getApplication<Application>()
-        return listOf(
-            File(app.cacheDir, "external-covers"),
-            File(app.cacheDir, "remote-art"),
-            File(app.cacheDir, "ncm-lists"),
-            File(app.filesDir, "meta"),
-            File(app.filesDir, "nim"),
-        )
+        return com.olbyine.music.data.CacheLimit.folders(app.cacheDir) + File(app.filesDir, "nim")
     }
 
     private fun readableSize(bytes: Long): String {
@@ -2883,23 +3174,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun cacheUsageBytes(): Long = withContext(Dispatchers.IO) {
-        val motion = runCatching { (getApplication<Application>() as OlbyineApplication).motionCache.cacheSpace }.getOrDefault(0L)
-        motion + cacheDirectories().sumOf { dir -> dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
+    suspend fun cacheShares(): List<com.olbyine.music.data.CacheLimit.Share> = withContext(Dispatchers.IO) {
+        com.olbyine.music.data.CacheLimit.shares(getApplication<Application>().cacheDir, metadataRepository.cacheBytes())
     }
 
-    fun clearCaches() {
-        viewModelScope.launch(Dispatchers.IO) {
+    suspend fun cacheUsageBytes(): Long = withContext(Dispatchers.IO) {
+        val motion = runCatching { (getApplication<Application>() as OlbyineApplication).motionCache.cacheSpace }.getOrDefault(0L)
+        motion + metadataRepository.cacheBytes() + cacheDirectories().sumOf { dir -> dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
+    }
+
+    fun clearCaches(): kotlinx.coroutines.Job {
+        return viewModelScope.launch(Dispatchers.IO) {
             val motionFreed = runCatching {
                 val cache = (getApplication<Application>() as OlbyineApplication).motionCache
                 val before = cache.cacheSpace
                 cache.keys.toList().forEach { key -> runCatching { cache.removeResource(key) } }
                 (before - cache.cacheSpace).coerceAtLeast(0L)
             }.getOrDefault(0L)
-            var freed = motionFreed
+            var freed = motionFreed + runCatching { metadataRepository.clearCache() }.getOrDefault(0L)
             cacheDirectories().forEach { dir ->
-                freed += dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-                runCatching { dir.deleteRecursively() }
+                // 只删文件、留着文件夹：清理后新的缓存还要往里写
+                dir.walkTopDown().filter { it.isFile }.toList().forEach { file ->
+                    val size = file.length()
+                    if (file.delete()) freed += size
+                }
             }
             val text = if (freed > 0L) "已清理 ${readableSize(freed)} 缓存" else "没有需要清理的缓存"
             withContext(Dispatchers.Main) { message.value = text }
@@ -2940,12 +3238,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val unknownAlbum = track.album.isBlank() || track.album == "未知专辑"
         val artistKey = track.artist.split(" / ", "/", "、", ";", "&").first().trim()
         val needsArtistInfo = !unknownArtist && artistKey !in seenArtists && metadataRepository.artist(artistKey) == null
-        if (track.coverPath != null && !unknownArtist && !unknownAlbum && !needsArtistInfo) return
+        // 音频里自带封面的不再联网匹配封面
+        val needCover = track.coverPath == null && !library.hasOwnCover(track)
+        if (!needCover && !unknownArtist && !unknownAlbum && !needsArtistInfo) return
         val candidates = metadataRepository.search(track.title, track.artist.takeUnless { unknownArtist }.orEmpty(), track.album.takeUnless { unknownAlbum }.orEmpty())
         fun agrees(candidate: MetadataCandidate) = candidateAgrees(track, candidate)
         val best = listOf(MetadataSource.NETEASE, MetadataSource.APPLE, MetadataSource.QQ)
             .firstNotNullOfOrNull { source -> candidates.firstOrNull { it.source == source && agrees(it) } } ?: return
-        if (track.coverPath == null && best.coverUrl != null) {
+        if (needCover && best.coverUrl != null) {
             runCatching { library.setCover(track.id, metadataRepository.downloadCover(best)) }
         }
         if (unknownArtist || unknownAlbum) {
@@ -3014,7 +3314,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val artistKey = track.artist.split(" / ", "/", "、", ";", "&").first().trim()
                 val needArtist = !unknownArtist && metadataRepository.artist(artistKey) == null
                 val needAlbum = !unknownAlbum && metadataRepository.album(track.album, track.artist).let { it == null || (it.coverPath == null && it.description.isBlank()) }
-                val needCover = !track.isOnline && track.uri.isNotBlank() && track.coverPath == null
+                val needCover = !track.isOnline && track.uri.isNotBlank() && track.coverPath == null && !library.hasOwnCover(track)
                 if (!needArtist && !needAlbum && !needCover) return@runCatching
                 val candidates = metadataRepository.search(track.title, track.artist.takeUnless { unknownArtist }.orEmpty(), track.album.takeUnless { unknownAlbum }.orEmpty())
                 val best = listOf(MetadataSource.NETEASE, MetadataSource.APPLE, MetadataSource.QQ)
@@ -3305,24 +3605,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleFavorite(track: Track) {
-        val lxFavoriteId = com.olbyine.music.data.LxTrackRouting.favoriteId(track.id, track.uri)
-        if (lxFavoriteId != null) {
-            val source = if (lxFavoriteId < 0L) "wy" else "kw"
-            val songId = if (lxFavoriteId < 0L) -lxFavoriteId else lxFavoriteId
+        val lxSong = com.olbyine.music.data.LxSongRef.songOf(track)
+        if (lxSong != null) {
             val known = _kuwo.value.results.firstOrNull { it.mediaId == track.id }
                 ?: _kuwo.value.collection?.songs?.firstOrNull { it.mediaId == track.id }
                 ?: _kuwo.value.mine.asSequence().flatMap { it.songs.asSequence() }.firstOrNull { it.mediaId == track.id }
-            val song = known ?: com.olbyine.music.data.KuwoSong(
-                id = songId,
-                title = track.title,
-                artist = track.artist,
-                album = track.album,
-                durationMs = track.durationMs,
-                coverUrl = track.artworkUrl ?: track.coverPath,
-                albumId = 0L,
-                source = source,
-            )
-            toggleLxFavorite(song)
+            toggleLxFavorite(known ?: lxSong.copy(coverUrl = track.artworkUrl ?: track.coverPath))
             return
         }
         if (track.id.startsWith("nd:")) {
@@ -3980,8 +4268,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         message.value = "已退出网易云音乐"
     }
 
-    fun updateMetadata(track: Track, title: String, artist: String, album: String) {
-        viewModelScope.launch { library.updateMetadata(track.id, title, artist, album, edited = true) }
+    internal val trackEditor = com.olbyine.music.ui.TrackEditor(
+        loadCover = { uri -> withContext(Dispatchers.IO) { com.olbyine.music.data.CoverPicture.load(app, uri) } },
+        save = { track, title, artist, album, cover ->
+            viewModelScope.launch {
+                runCatching { library.saveEdit(track.id, title, artist, album, cover) }
+                    .onSuccess { refreshPlaying(track.id) }
+                    .onFailure { message.value = "保存失败：${it.message ?: "未知错误"}" }
+            }
+        },
+        writeSource = ::writeSource,
+        allowFolder = library::allowEditing,
+    )
+
+    private suspend fun writeSource(track: Track, title: String, artist: String, album: String, cover: ByteArray?): SourceEdit {
+        val work = viewModelScope.async {
+            val result = library.writeSource(track.id, title, artist, album, cover) { block -> playback.releasing(track, block) }
+            when (result) {
+                SourceEdit.Done -> message.value = "已写入源文件"
+                SourceEdit.Unchanged -> message.value = "源文件里已经是这些内容"
+                else -> Unit
+            }
+            if (result == SourceEdit.Done || result == SourceEdit.Unchanged) refreshPlaying(track.id)
+            result
+        }
+        try {
+            return work.await()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            // 弹窗已经关了，写入照样做完，失败的话用提示条告诉用户
+            viewModelScope.launch { (runCatching { work.await() }.getOrNull() as? SourceEdit.Failed)?.let { message.value = it.reason } }
+            throw cancelled
+        }
+    }
+
+    /** 正在放的就是这首时，通知栏、锁屏上的歌名和封面也跟着换 */
+    private fun refreshPlaying(id: String) {
+        library.tracks.value.firstOrNull { it.id == id }?.let(playback::refreshTrack)
     }
 
     private var composerJob: Job? = null
@@ -4059,6 +4381,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setLyricAlignPosition(value: Float) = settingsRepository.setLyricAlignPosition(value)
     fun setHapticsEnabled(value: Boolean) = settingsRepository.setHapticsEnabled(value)
     fun setStatusBarLyricsEnabled(value: Boolean) = settingsRepository.setStatusBarLyricsEnabled(value)
+
+    fun setLyriconLyrics(value: Boolean) = settingsRepository.setLyriconLyrics(value)
+    fun setLockScreenLyrics(value: Boolean) = settingsRepository.setLockScreenLyrics(value)
     fun setAutomaticLyricsEnabled(value: Boolean) = settingsRepository.setAutomaticLyricsEnabled(value)
 
     fun showMessage(text: String) {
@@ -4091,7 +4416,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             rows.keys().asSequence().mapNotNull { key ->
                 val row = rows.optJSONObject(key) ?: return@mapNotNull null
                 val songId = row.optLong("songId", 0L)
-                if (songId <= 0L) return@mapNotNull null
+                // 洛雪歌单里来自网易云的歌用负数编号
+                if (songId == 0L) return@mapNotNull null
                 key to CollectionResumePoint(
                     songId = songId,
                     title = row.optString("title"),
@@ -4128,24 +4454,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeSongByTrack = runCatching {
             val raw = savedPlayback.getString(KEY_ACTIVE_SONG_MAP, null)?.takeIf(String::isNotBlank) ?: return@runCatching emptyMap()
             val rows = org.json.JSONObject(raw)
-            rows.keys().asSequence().mapNotNull { track -> rows.optLong(track, 0L).takeIf { it > 0L }?.let { track to it } }.toMap()
+            rows.keys().asSequence().mapNotNull { track -> rows.optLong(track, 0L).takeIf { it != 0L }?.let { track to it } }.toMap()
         }.getOrDefault(emptyMap())
     }
 
-    private fun restorePlaybackQueue() {
+    /** 结果为 true 表示播放器里本来就有歌（软件界面关了，播放服务还在），不用恢复 */
+    private fun restorePlaybackQueue(): Deferred<Boolean> {
         _playOrigin.value = readPersistedOrigin()
-        viewModelScope.launch {
+        return viewModelScope.async {
             playback.state.filter { it.connected }.first()
-            if (playback.state.value.mediaItemCount != 0) return@launch
-            val savedId = savedPlayback.getString(KEY_MEDIA_ID, null) ?: return@launch
+            if (playback.state.value.mediaItemCount != 0) return@async true
+            val savedId = savedPlayback.getString(KEY_MEDIA_ID, null) ?: return@async false
             val stored = decodeQueue(savedPlayback.getString(KEY_QUEUE_JSON, null))
             val byId = library.tracks.value.associateBy(Track::id)
             val restored = stored.map { byId[it.id] ?: it }
-            if (restored.isEmpty()) return@launch
+            if (restored.isEmpty()) return@async false
             onlineTracks.value = onlineTracks.value + restored.filter(Track::isOnline).associateBy(Track::id)
+            app.kuwo.remember(restored.mapNotNull(com.olbyine.music.data.LxSongRef::songOf).filter { com.olbyine.music.data.LxSongRef.isForeign(it.id) })
             val index = restored.indexOfFirst { it.id == savedId }
-            if (index < 0) return@launch
+            if (index < 0) return@async false
             playback.restoreQueue(restored, index, savedPlayback.getLong(KEY_POSITION, 0L))
+            false
+        }
+    }
+
+    /**
+     * 软件界面打开时调一次。[returning]：是从后台恢复，或是点播放通知、小组件进来的，
+     * 这时播放器里已经有歌的话，软件其实一直开着，暂停着的就让它继续暂停。
+     */
+    fun onLaunched(returning: Boolean) {
+        if (launched) return
+        launched = true
+        if (!settingsRepository.settings.value.autoPlayOnLaunch) return
+        viewModelScope.launch {
+            val alreadyLoaded = queueRestore.await()
+            if (returning && alreadyLoaded) return@launch
+            // 一起听的进度由房间决定
+            if (listenTogether.state.value.room != null) return@launch
+            playback.resumeIfPaused()
         }
     }
 
@@ -4157,7 +4503,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val editor = savedPlayback.edit().putString(KEY_MEDIA_ID, id)
                 val signature = state.queueIds.joinToString(",")
                 if (signature != lastQueueSignature) {
-                    val known = onlineTracks.value + library.tracks.value.associateBy(Track::id)
+                    // 加进音乐库歌单的在线歌曲不在 tracks 里，漏掉的话重启后队列就少了这些歌
+                    val known = onlineTracks.value + (library.streamedTracks.value + library.tracks.value).associateBy(Track::id)
                     val queue = state.queueIds.mapNotNull(known::get)
                     if (queue.isNotEmpty()) {
                         editor.putString(KEY_QUEUE_JSON, encodeQueue(queue))
@@ -4297,7 +4644,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val onlineTrack = online[mediaId]
                     val fullCover = player.currentArtwork?.takeIf { it.startsWith("file://") }?.let { Uri.parse(it).path }
                     val embedded = local?.uri?.substringBefore("#cue=")?.let {
-                        if (it.startsWith("content://") || it.startsWith("file://")) "embedded:$it" else null
+                        if (it.startsWith("content://") || it.startsWith("file://") || com.olbyine.music.data.RemoteCovers.handles(it)) "embedded:$it" else null
                     }
                     val path = local?.coverPath ?: onlineTrack?.coverPath?.takeIf(String::isNotBlank) ?: fullCover ?: embedded
                     val url = path?.takeIf { it.startsWith("http", true) } ?: currentOnlineCoverUrl(mediaId)
@@ -4344,6 +4691,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun automaticMatch(track: Track) {
         try {
+            if (library.adoptLocalLyrics(track)) return
             val result = onlineLyricsRepository.match(track, includeCandidates = false)
             val selected = result.selected
             if (result.status == LyricsMatchStatus.MATCHED && selected != null) {
@@ -4547,8 +4895,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private companion object {
+        /** 打字时等停一下再搜，不用每个字都去问一遍各个平台 */
+        const val LX_SEARCH_DEBOUNCE_MS = 250L
         const val KEY_MEDIA_ID = "media_id"
         const val KEY_POSITION = "position"
+        const val AUTO_SCAN_DELAY_MS = 1_500L
         const val KEY_QUEUE = "queue"
     const val KEY_QUEUE_JSON = "queue_json"
     const val KEY_ORIGIN_KIND = "origin_kind"

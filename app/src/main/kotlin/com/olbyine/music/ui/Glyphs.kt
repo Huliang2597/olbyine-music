@@ -62,7 +62,9 @@ internal fun glyphVector(key: GlyphKey, style: UiStyle): ImageVector? {
 
 internal fun glyphOf(vector: ImageVector): Pair<GlyphKey, UiStyle>? = keys[vector]
 
+/** 描边图标出现时从头画到尾，只认自己这几套图标里的描边路径 */
 internal fun strokePathNames(vector: ImageVector): List<String> {
+    if (!vector.name.startsWith("Glyph.")) return emptyList()
     val names = ArrayList<String>()
     fun walk(group: VectorGroup) {
         for (i in 0 until group.size) {
@@ -88,19 +90,54 @@ private val byFullName = mapOf(
     "Filled.Settings" to GlyphKey.SETTINGS_ON,
 )
 
-private fun keyFor(icon: ImageVector): GlyphKey? {
-    val name = icon.name
-    if (name.startsWith("Glyph.")) return null
+private fun keyFor(name: String): GlyphKey? {
     val family = name.removePrefix("AutoMirrored.")
     return byFullName[family] ?: GlyphMaterialNames[family.substringAfterLast('.')]
 }
 
+private val lines = HashMap<String, ImageVector?>()
+
+private fun lineVector(name: String): ImageVector? = lines.getOrPut(name) {
+    val paths = GlyphLines.of(name) ?: return@getOrPut null
+    val black = SolidColor(Color.Black)
+    ImageVector.Builder("Glyph.LINE.$name", 24.dp, 24.dp, 24f, 24f).apply {
+        paths.forEachIndexed { index, path ->
+            val filled = path.startsWith("!")
+            addPath(
+                addPathNodes(path.removePrefix("!")), name = if (filled) "b$index" else "s$index", fill = if (filled) black else null,
+                stroke = black, strokeLineWidth = 1.75f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+            )
+        }
+    }.build()
+}
+
+private fun resolveGlyph(icon: ImageVector, style: UiStyle, legacy: Boolean): ImageVector {
+    val full = icon.name
+    val key = keyFor(full)
+    // 老版界面保持 1.5.1 的图标
+    if (!legacy && (style == UiStyle.HYPEROS || style == UiStyle.COLOROS)) {
+        val name = full.substringAfterLast('.')
+        if (style == UiStyle.HYPEROS) MiuixGlyphs.of(name, full.contains("Outlined."))?.let { vector ->
+            if (key != null) keys[vector] = key to style
+            return vector
+        }
+        lineVector(name)?.let { return it }
+        GlyphLines.alias(name)?.let { same -> glyphVector(same, style)?.let { return it } }
+    }
+    return key?.let { glyphVector(it, style) } ?: icon
+}
+
+private val resolved = HashMap<Pair<UiStyle, Boolean>, IdentityHashMap<ImageVector, ImageVector>>()
+
+internal fun styledVector(icon: ImageVector, style: UiStyle, legacy: Boolean): ImageVector {
+    if (style == UiStyle.MATERIAL || icon.name.startsWith("Glyph.")) return icon
+    return resolved.getOrPut(style to legacy) { IdentityHashMap() }.getOrPut(icon) { resolveGlyph(icon, style, legacy) }
+}
+
 @Composable
 internal fun styledVector(icon: ImageVector): ImageVector {
-    val style = LocalStyleSpec.current.style
-    if (style == UiStyle.MATERIAL) return icon
-    val key = keyFor(icon) ?: return icon
-    return glyphVector(key, style) ?: icon
+    val spec = LocalStyleSpec.current
+    return styledVector(icon, spec.style, spec.legacy)
 }
 
 @Composable

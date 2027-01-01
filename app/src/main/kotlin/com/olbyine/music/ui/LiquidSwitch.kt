@@ -25,7 +25,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -44,18 +43,19 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-private val TrackWidth = 58.dp
-private val TrackHeight = 32.dp
-private val ThumbInset = 2.5.dp
-private val ThumbHeight = TrackHeight - ThumbInset * 2
-private val ThumbWidth = 36.dp
-
 @Composable
 internal fun LiquidSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    // iOS 27 的开关更扁更长；旧版控件保持原来的比例和颜色
+    val ios = iosLook()
+    val trackWidth = if (ios) 63.dp else 58.dp
+    val trackHeight = if (ios) 28.dp else 32.dp
+    val thumbInset = if (ios) 2.dp else 2.5.dp
+    val thumbHeight = trackHeight - thumbInset * 2
+    val thumbWidth = if (ios) 37.dp else 36.dp
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
-    val travel = with(density) { (TrackWidth - ThumbWidth - ThumbInset * 2).toPx() }
+    val travel = with(density) { (trackWidth - thumbWidth - thumbInset * 2).toPx() }
     val position = remember { Animatable(if (checked) 1f else 0f) }
     val press = remember { Animatable(0f) }
     val stretch = remember { Animatable(0f) }
@@ -65,13 +65,13 @@ internal fun LiquidSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, 
     LaunchedEffect(checked) {
         if (!lifted) position.animateTo(if (checked) 1f else 0f, spring(dampingRatio = .68f, stiffness = 420f))
     }
-    val onColor = MaterialTheme.colorScheme.primary
-    val offColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .14f)
-    val thumbOn = if (onColor.luminance() > .6f) Color(0xFF1C1C1E) else Color.White
+    val onColor = controlAccent()
+    val offColor = if (ios) switchOffTrack() else MaterialTheme.colorScheme.onSurface.copy(alpha = .14f)
+    val thumbOn = if (!ios && onColor.luminance() > .6f) Color(0xFF1C1C1E) else Color.White
     val trackSource = rememberBackdropSource()
-    val lensStyle = remember {
+    val lensStyle = remember(thumbHeight) {
         GlassStyle(
-            cornerRadius = ThumbHeight / 2,
+            cornerRadius = thumbHeight / 2,
             blur = 0.dp,
             tint = Color.White.copy(alpha = .06f),
             saturation = 1.6f,
@@ -88,7 +88,7 @@ internal fun LiquidSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, 
 
     Box(
         modifier
-            .size(TrackWidth, TrackHeight)
+            .size(trackWidth, trackHeight)
             .semantics {
                 role = Role.Switch
                 toggleableState = ToggleableState(checked)
@@ -150,6 +150,7 @@ internal fun LiquidSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, 
                     val base = lerp(offColor, onColor, p)
                     val radius = CornerRadius(size.height / 2)
                     drawRoundRect(base, cornerRadius = radius)
+                    if (ios) return@drawBehind
                     drawRoundRect(
                         brush = androidx.compose.ui.graphics.Brush.verticalGradient(
                             0f to Color.White.copy(alpha = .16f),
@@ -168,7 +169,7 @@ internal fun LiquidSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, 
         Box(
             Modifier
                 .align(Alignment.CenterStart)
-                .padding(start = ThumbInset)
+                .padding(start = thumbInset)
                 .graphicsLayer {
                     val p = press.value
                     val s = stretch.value
@@ -176,8 +177,8 @@ internal fun LiquidSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, 
                     scaleX = 1f + .34f * p + s
                     scaleY = 1f + .42f * p - s * .45f
                 }
-                .size(ThumbWidth, ThumbHeight)
-                .shadow((3 - press.value * 2).coerceAtLeast(1f).dp, RoundedCornerShape(ThumbHeight / 2), clip = false)
+                .size(thumbWidth, thumbHeight)
+                .shadow((3 - press.value * 2).coerceAtLeast(1f).dp, RoundedCornerShape(thumbHeight / 2), clip = false)
                 .glass(trackSource, lensStyle, dynamics = lensDynamics)
                 .drawBehind {
                     val rest = lerp(Color.White, thumbOn, position.value.coerceIn(0f, 1f))
@@ -188,8 +189,16 @@ internal fun LiquidSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, 
 }
 @Composable
 internal fun OlbyineSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    if (miuixStyle()) {
+        MiuixToggle(checked, onCheckedChange)
+        return
+    }
+    if (couiStyle()) {
+        CouiToggle(checked, onCheckedChange)
+        return
+    }
     when (LocalStyleSpec.current.switch) {
-        SwitchKind.LIQUID -> LiquidSwitch(checked, onCheckedChange)
+        SwitchKind.LIQUID -> if (LocalGlasmio.current) GlasmioToggle(checked, onCheckedChange) else LiquidSwitch(checked, onCheckedChange)
         SwitchKind.MATERIAL -> androidx.compose.material3.Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,

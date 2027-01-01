@@ -2,7 +2,6 @@ package com.olbyine.music.ui
 
 import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -44,7 +43,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
@@ -93,17 +91,8 @@ import androidx.compose.material.icons.rounded.Tonality
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -113,7 +102,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -132,7 +120,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.olbyine.music.OlbyineApplication
 import com.olbyine.music.data.LockScreenPrefs
 import kotlinx.coroutines.Dispatchers
@@ -142,6 +129,7 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import io.github.neoruaa.glasmio.ui.GlasmioColorWell
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -221,7 +209,9 @@ private enum class Panel(val label: String, val icon: ImageVector) {
 
 private val EditorBg = Color(0xFF0E0E11)
 private val PanelBg = Color(0xFF18181C)
-private val Accent = Color(0xFF7C9CFF)
+/** 设计器自己的强调色；iOS 风格时和别的控件一样用系统蓝 */
+private val Accent: Color
+    @Composable get() = if (iosLook()) IosBlue else Color(0xFF7C9CFF)
 private val Muted = Color.White.copy(alpha = .55f)
 
 private fun kindIcon(kind: LayerKind): ImageVector = when (kind) {
@@ -266,7 +256,7 @@ internal fun LockDesigner(initial: LockDesign, onClose: () -> Unit) {
     fun save(toast: Boolean = true) {
         LockDesignStore.save(context, state.design)
         state.saved = state.design
-        if (toast) Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
+        if (toast) notice(context, "已保存")
     }
 
     fun addLayer(layer: DesignLayer) {
@@ -280,7 +270,7 @@ internal fun LockDesigner(initial: LockDesign, onClose: () -> Unit) {
         scope.launch {
             val result = withContext(Dispatchers.IO) { LockDesignStore.importImage(context, state.design.id, uri) }
             if (result == null) {
-                Toast.makeText(context, "这张图片读不出来", Toast.LENGTH_SHORT).show()
+                notice(context, "这张图片读不出来")
                 return@launch
             }
             val (name, ratio) = result
@@ -299,10 +289,10 @@ internal fun LockDesigner(initial: LockDesign, onClose: () -> Unit) {
         scope.launch {
             val ok = withContext(Dispatchers.IO) { LockDesignStore.export(context, state.design, uri) }
             if (!ok) {
-                Toast.makeText(context, "导出失败", Toast.LENGTH_SHORT).show()
+                notice(context, "导出失败")
                 return@launch
             }
-            Toast.makeText(context, "模板已导出", Toast.LENGTH_SHORT).show()
+            notice(context, "模板已导出")
             runCatching {
                 context.startActivity(
                     Intent.createChooser(
@@ -329,49 +319,48 @@ internal fun LockDesigner(initial: LockDesign, onClose: () -> Unit) {
             Modifier.fillMaxWidth().statusBarsPadding().height(52.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = { if (state.dirty) confirmExit = true else onClose() }) { Icon(Icons.Rounded.Close, "关闭", tint = Color.White) }
+            EditorButton(Icons.Rounded.Close, "关闭") { if (state.dirty) confirmExit = true else onClose() }
             Row(
                 Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { renaming = true }.padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(state.design.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (state.dirty) Text(" ·", color = Accent, fontSize = 16.sp)
-                Icon(Icons.Rounded.Edit, "改名", tint = Muted, modifier = Modifier.padding(start = 4.dp).size(14.dp))
+                StyledIcon(Icons.Rounded.Edit, "改名", tint = Muted, modifier = Modifier.padding(start = 4.dp).size(14.dp))
             }
-            IconButton(onClick = state::undo, enabled = state.canUndo) {
-                Icon(Icons.AutoMirrored.Rounded.Undo, "撤销", tint = if (state.canUndo) Color.White else Color.White.copy(alpha = .25f))
-            }
-            IconButton(onClick = state::redo, enabled = state.canRedo) {
-                Icon(Icons.AutoMirrored.Rounded.Redo, "重做", tint = if (state.canRedo) Color.White else Color.White.copy(alpha = .25f))
-            }
-            IconButton(onClick = { playing = !playing; state.introKey++ }) {
-                Icon(if (playing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, if (playing) "停止预览" else "实机预览", tint = if (playing) Accent else Color.White)
+            ButtonGroup(0.dp, Modifier.padding(horizontal = if (LocalGlasmio.current) 3.dp else 0.dp)) {
+            EditorButton(Icons.AutoMirrored.Rounded.Undo, "撤销", state.canUndo, onClick = state::undo)
+            EditorButton(Icons.AutoMirrored.Rounded.Redo, "重做", state.canRedo, onClick = state::redo)
+            EditorButton(if (playing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, if (playing) "停止预览" else "实机预览", tint = if (playing) Accent else Color.White) {
+                playing = !playing
+                state.introKey++
             }
             Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "更多", tint = Color.White) }
-                DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("保存") }, onClick = { menu = false; save() })
-                    DropdownMenuItem(text = { Text("保存并设为锁屏") }, onClick = {
+                EditorButton(Icons.Rounded.MoreVert, "更多") { menu = true }
+                OlbyineDropdownMenu(menu, onDismissRequest = { menu = false }) {
+                    GlassMenuItem("保存", onClick = { menu = false; save() })
+                    GlassMenuItem("保存并设为锁屏", onClick = {
                         menu = false
                         save(toast = false)
                         LockScreenPrefs.get(context).setCustomDesign(state.design.id)
                         app.settings.setLockScreenStyle(LockStyle.CUSTOM.id)
                         app.settings.setLockScreenPlayer(true)
-                        Toast.makeText(context, "已设为锁屏样式", Toast.LENGTH_SHORT).show()
+                        notice(context, "已设为锁屏样式")
                     })
-                    DropdownMenuItem(text = { Text("导出模板（可分享）") }, onClick = {
+                    GlassMenuItem("导出模板（可分享）", onClick = {
                         menu = false
                         exportTemplate.launch(state.design.name.replace(Regex("[\\\\/:*?\"<>|]"), "_") + "." + purposeExtension(state.design.purpose))
                     })
-                    DropdownMenuItem(text = { Text("另存为副本") }, onClick = {
+                    GlassMenuItem("另存为副本", onClick = {
                         menu = false
                         save(toast = false)
                         val copy = LockDesignStore.duplicate(context, state.design)
-                        Toast.makeText(context, "已另存为“${copy.name}”", Toast.LENGTH_SHORT).show()
+                        notice(context, "已另存为“${copy.name}”")
                     })
                 }
             }
-            TextButton(onClick = { save() }) { Text("保存", color = Accent, fontWeight = FontWeight.SemiBold) }
+            }
+            GlassTextButton(onClick = { save() }) { Text("保存", color = Accent, fontWeight = FontWeight.SemiBold) }
         }
 
         // ---------------- 画布
@@ -422,7 +411,7 @@ internal fun LockDesigner(initial: LockDesign, onClose: () -> Unit) {
                             }.padding(horizontal = 10.dp, vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Icon(tab.icon, null, tint = if (on) Accent else Muted, modifier = Modifier.size(20.dp))
+                            StyledIcon(tab.icon, null, tint = if (on) Accent else Muted, modifier = Modifier.size(20.dp))
                             Text(tab.label, color = if (on) Accent else Muted, fontSize = 11.sp)
                         }
                     }
@@ -430,7 +419,7 @@ internal fun LockDesigner(initial: LockDesign, onClose: () -> Unit) {
                         Modifier.clip(RoundedCornerShape(10.dp)).clickable { panelSize = if (panelSize == 2) 1 else 2 }.padding(horizontal = 8.dp, vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Icon(if (panelSize == 2) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore, null, tint = Muted, modifier = Modifier.size(20.dp))
+                        StyledIcon(if (panelSize == 2) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore, null, tint = Muted, modifier = Modifier.size(20.dp))
                         Text(if (panelSize == 2) "收小" else "拉高", color = Muted, fontSize = 11.sp)
                     }
                 }
@@ -455,27 +444,27 @@ internal fun LockDesigner(initial: LockDesign, onClose: () -> Unit) {
             renameLayer = null
         } else {
             var text by remember(id) { mutableStateOf(layer.name) }
-            AlertDialog(
+            OlbyineDialog(
                 onDismissRequest = { renameLayer = null },
-                title = { Text("图层名称") },
-                text = { OutlinedTextField(text, { text = it.take(30) }, singleLine = true) },
+                title = "图层名称",
+                text = { GlassTextField(text, { text = it.take(30) }, "图层名称") },
                 confirmButton = {
-                    TextButton(onClick = {
+                    GlassTextButton(onClick = {
                         renameLayer = null
                         if (text.isNotBlank()) state.update(layer.with("name" to text.trim()))
                     }) { Text("确定") }
                 },
-                dismissButton = { TextButton(onClick = { renameLayer = null }) { Text("取消") } },
+                dismissButton = { GlassTextButton(onClick = { renameLayer = null }) { Text("取消") } },
             )
         }
     }
     applyTemplate?.let { (id, name) ->
-        AlertDialog(
+        OlbyineDialog(
             onDismissRequest = { applyTemplate = null },
-            title = { Text("套用“$name”？") },
+            title = "套用“$name”？",
             text = { Text("会用模板替换当前画布上的所有图层，可以撤销。") },
             confirmButton = {
-                TextButton(onClick = {
+                GlassTextButton(onClick = {
                     applyTemplate = null
                     val t = LockDesignStore.template(id)
                     state.selected = null
@@ -483,35 +472,37 @@ internal fun LockDesigner(initial: LockDesign, onClose: () -> Unit) {
                     state.introKey++
                 }) { Text("套用") }
             },
-            dismissButton = { TextButton(onClick = { applyTemplate = null }) { Text("取消") } },
+            dismissButton = { GlassTextButton(onClick = { applyTemplate = null }) { Text("取消") } },
         )
     }
     if (renaming) {
         var text by remember { mutableStateOf(state.design.name) }
-        AlertDialog(
+        OlbyineDialog(
             onDismissRequest = { renaming = false },
-            title = { Text("设计名称") },
-            text = { OutlinedTextField(text, { text = it.take(40) }, singleLine = true) },
+            title = "设计名称",
+            text = { GlassTextField(text, { text = it.take(40) }, "设计名称") },
             confirmButton = {
-                TextButton(onClick = {
+                GlassTextButton(onClick = {
                     renaming = false
                     if (text.isNotBlank()) state.commit(state.design.copy(name = text.trim()))
                 }) { Text("确定") }
             },
-            dismissButton = { TextButton(onClick = { renaming = false }) { Text("取消") } },
+            dismissButton = { GlassTextButton(onClick = { renaming = false }) { Text("取消") } },
         )
     }
     if (confirmExit) {
-        AlertDialog(
+        OlbyineDialog(
             onDismissRequest = { confirmExit = false },
-            title = { Text("保存修改？") },
-            text = { Text("这个设计有没保存的修改。") },
-            confirmButton = { TextButton(onClick = { confirmExit = false; save(toast = false); onClose() }) { Text("保存并退出") } },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { confirmExit = false; onClose() }) { Text("不保存") }
-                    TextButton(onClick = { confirmExit = false }) { Text("继续编辑") }
+            title = "保存修改？",
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("这个设计有没保存的修改。")
+                    PillButton("继续编辑", { confirmExit = false }, Modifier.padding(top = 14.dp), style = PillStyle.TONAL)
                 }
+            },
+            confirmButton = { GlassTextButton(onClick = { confirmExit = false; save(toast = false); onClose() }) { Text("保存并退出") } },
+            dismissButton = {
+                GlassTextButton(onClick = { confirmExit = false; onClose() }) { Text("不保存") }
             },
         )
     }
@@ -546,6 +537,7 @@ private fun SelectionOverlay(state: DesignerState, modifier: Modifier, onSelecte
     var guidesX by remember { mutableStateOf(emptyList<Float>()) }
     var guidesY by remember { mutableStateOf(emptyList<Float>()) }
     val handleRadius = with(LocalDensity.current) { 26.dp.toPx() }
+    val accent = Accent
     Canvas(
         modifier.pointerInput(Unit) {
             awaitEachGesture {
@@ -657,15 +649,15 @@ private fun SelectionOverlay(state: DesignerState, modifier: Modifier, onSelecte
         rotate(layer.f("rot"), c) {
             val tl = Offset(c.x - w / 2, c.y - h / 2)
             drawRect(Color.Black.copy(alpha = .5f), tl, Size(w, h), style = Stroke(3.dp.toPx()))
-            drawRect(Accent, tl, Size(w, h), style = Stroke(1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))))
+            drawRect(accent, tl, Size(w, h), style = Stroke(1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))))
             if (!layer.locked) {
                 val corner = Offset(c.x + w / 2, c.y + h / 2)
                 drawCircle(Color.White, 8.dp.toPx(), corner)
-                drawCircle(Accent, 6.dp.toPx(), corner)
+                drawCircle(accent, 6.dp.toPx(), corner)
                 val knob = Offset(c.x, c.y - h / 2 - 30f * k)
-                drawLine(Accent, Offset(c.x, c.y - h / 2), knob, 1.5.dp.toPx())
+                drawLine(accent, Offset(c.x, c.y - h / 2), knob, 1.5.dp.toPx())
                 drawCircle(Color.White, 8.dp.toPx(), knob)
-                drawCircle(Accent, 3.dp.toPx(), knob)
+                drawCircle(accent, 3.dp.toPx(), knob)
             }
         }
     }
@@ -702,7 +694,7 @@ private fun QuickBar(state: DesignerState, layer: DesignLayer, onRename: () -> U
             Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onRename).padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(kindIcon(layer.kind), null, tint = Accent, modifier = Modifier.size(16.dp))
+            StyledIcon(kindIcon(layer.kind), null, tint = Accent, modifier = Modifier.size(16.dp))
             Text(layer.name, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 6.dp).width(84.dp))
         }
         BarDivider()
@@ -762,7 +754,7 @@ private fun normalizeAngle(value: Float): Float {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AddPanel(purpose: String, onAdd: (DesignLayer) -> Unit, onImage: () -> Unit, onTemplate: (Pair<String, String>) -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp)) {
+    Column(Modifier.fillMaxSize().pageVerticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp)) {
         SectionLabel("套用模板")
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             LockDesignStore.templates(purpose).forEach { template -> Chip(template.second, false) { onTemplate(template) } }
@@ -808,10 +800,10 @@ private fun AddPanel(purpose: String, onAdd: (DesignLayer) -> Unit, onImage: () 
 @Composable
 private fun AddTile(icon: ImageVector, label: String, onClick: () -> Unit) {
     Column(
-        Modifier.width(76.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = .06f)).clickable(onClick = onClick).padding(vertical = 10.dp),
+        Modifier.width(76.dp).glassPlate(Color.White.copy(alpha = .06f), shape = RoundedCornerShape(12.dp), live = false).clickable(onClick = onClick).padding(vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(icon, null, tint = Color.White, modifier = Modifier.size(22.dp))
+        StyledIcon(icon, null, tint = Color.White, modifier = Modifier.size(22.dp))
         Spacer(Modifier.height(4.dp))
         Text(label, color = Color.White.copy(alpha = .85f), fontSize = 11.sp, maxLines = 1)
     }
@@ -826,7 +818,7 @@ private fun LayersPanel(state: DesignerState, onRename: (String) -> Unit) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("还没有图层，去“添加”里加一个", color = Muted) }
         return
     }
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
+    LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
         val reversed = layers.asReversed()
         itemsIndexed(reversed, key = { _, layer -> layer.id }) { index, layer ->
             val selected = layer.id == state.selected
@@ -836,7 +828,7 @@ private fun LayersPanel(state: DesignerState, onRename: (String) -> Unit) {
                     .clickable { if (selected) onRename(layer.id) else state.selected = layer.id }.padding(start = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(kindIcon(layer.kind), null, tint = if (selected) Accent else Muted, modifier = Modifier.size(18.dp))
+                StyledIcon(kindIcon(layer.kind), null, tint = if (selected) Accent else Muted, modifier = Modifier.size(18.dp))
                 Text(
                     layer.name, color = if (layer.visible) Color.White else Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
@@ -865,11 +857,17 @@ private fun moveLayer(design: LockDesign, id: String, direction: Int): LockDesig
     return design.copy(layers = list)
 }
 
+/** 设计器顶栏的按钮 */
+@Composable
+private fun EditorButton(icon: ImageVector, label: String, enabled: Boolean = true, tint: Color = Color.White, onClick: () -> Unit) {
+    // 合成一组时间距由组来排
+    val grouped = io.github.neoruaa.glasmio.glass.LocalIosToolbarActionGroup.current != null
+    GhostIconButton(icon, label, onClick, Modifier.padding(horizontal = if (grouped) 0.dp else 3.dp), size = 40.dp, iconSize = 20.dp, tint = tint, enabled = enabled, glass = true)
+}
+
 @Composable
 private fun SmallIcon(icon: ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(36.dp)) {
-        Icon(icon, label, tint = if (enabled) Color.White.copy(alpha = .8f) else Color.White.copy(alpha = .2f), modifier = Modifier.size(18.dp))
-    }
+    GhostIconButton(icon, label, onClick, size = 36.dp, iconSize = 18.dp, tint = Color.White.copy(alpha = .8f), enabled = enabled)
 }
 
 // ================================================================ 属性
@@ -877,7 +875,7 @@ private fun SmallIcon(icon: ImageVector, label: String, enabled: Boolean = true,
 @Composable
 private fun PropsPanel(state: DesignerState, accent: Color, onPickImage: () -> Unit) {
     val layer = state.layer
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp)) {
+    Column(Modifier.fillMaxSize().pageVerticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp)) {
         if (layer == null) {
             SectionLabel("画布")
             ColorRow("背景色", state.design.background, accent) { state.commit(state.design.copy(background = it)) }
@@ -1057,7 +1055,7 @@ internal val SpectrumShapes = listOf("circle" to "环形", "bars" to "条形", "
 @Composable
 private fun MotionPanel(state: DesignerState) {
     val layer = state.layer
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp)) {
+    Column(Modifier.fillMaxSize().pageVerticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp)) {
         if (layer == null) {
             Box(Modifier.fillMaxWidth().padding(top = 40.dp), contentAlignment = Alignment.Center) { Text("先在画布上选中一个元素", color = Muted) }
             return@Column
@@ -1117,7 +1115,7 @@ private fun MotionPanel(state: DesignerState) {
 @Composable
 private fun FilterPanel(state: DesignerState) {
     val layer = state.layer
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp)) {
+    Column(Modifier.fillMaxSize().pageVerticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp)) {
         if (layer == null) {
             Box(Modifier.fillMaxWidth().padding(top = 40.dp), contentAlignment = Alignment.Center) { Text("先在画布上选中一个元素", color = Muted) }
             return@Column
@@ -1167,15 +1165,23 @@ private fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 
 @Composable
 private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
+    if (miuixStyle() || couiStyle()) {
+        VendorChip(label, selected, onClick = onClick)
+        return
+    }
     Text(
-        label, color = if (selected) Color.Black else Color.White, fontSize = 13.sp,
-        modifier = Modifier.clip(RoundedCornerShape(50)).background(if (selected) Accent else Color.White.copy(alpha = .09f))
+        label, color = if (selected && !iosLook()) Color.Black else Color.White, fontSize = 13.sp,
+        modifier = Modifier.glassPlate(if (selected) Accent else Color.White.copy(alpha = .09f), shape = RoundedCornerShape(50), live = false)
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
     )
 }
 
 @Composable
 private fun ChoiceRow(label: String, options: List<Pair<String, String>>, value: String, onPick: (String) -> Unit) {
+    if (iosLook()) return IosOptionRow(
+        label, options, value, onPick, padding = androidx.compose.foundation.layout.PaddingValues(top = 8.dp, bottom = 4.dp),
+        titleStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp), titleColor = Color.White.copy(alpha = .8f),
+    )
     Column(Modifier.padding(top = 6.dp)) {
         Text(label, color = Color.White.copy(alpha = .8f), fontSize = 13.sp)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1188,19 +1194,14 @@ private fun ChoiceRow(label: String, options: List<Pair<String, String>>, value:
 private fun SwitchRow(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = Color.White.copy(alpha = .8f), fontSize = 13.sp, modifier = Modifier.weight(1f))
-        Switch(value, onChange)
+        OlbyineSwitch(value, onChange)
     }
 }
 
 @Composable
 private fun TextRow(value: String, onChange: (String) -> Unit) {
     var text by remember(value) { mutableStateOf(value) }
-    OutlinedTextField(
-        text, { text = it; onChange(it) },
-        modifier = Modifier.fillMaxWidth(),
-        textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 15.sp),
-        placeholder = { Text("输入文字，可以插入下面的动态内容") },
-    )
+    GlassTextField(text, { text = it; onChange(it) }, "输入文字，可以插入下面的动态内容", maxLines = 6)
 }
 
 /** 带数值显示的滑杆：拖动时实时更新画布，松手才记一步撤销。 */
@@ -1218,9 +1219,9 @@ private fun SliderRow(
     Column(Modifier.padding(top = 2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, color = Color.White.copy(alpha = .8f), fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Text(format(layer.f(key)), color = Accent, fontSize = 12.sp)
+            Text(format(layer.f(key)), color = if (iosLook()) Muted else Accent, fontSize = 12.sp)
         }
-        Slider(
+        OlbyineSlider(
             value = value,
             onValueChange = { raw ->
                 val v = if (step > 0f) (raw / step).roundToInt() * step else raw
@@ -1229,8 +1230,7 @@ private fun SliderRow(
             },
             onValueChangeFinished = { state.end() },
             valueRange = range,
-            modifier = Modifier.height(30.dp),
-            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Accent, inactiveTrackColor = Color.White.copy(alpha = .15f)),
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
@@ -1238,14 +1238,32 @@ private fun SliderRow(
 @Composable
 private fun ColorRow(label: String, color: Long, accent: Color, allowNone: Boolean = false, onPick: (Long) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { open = true }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    val glasmio = LocalGlasmio.current
+    // 打开过就留着，收起的动画才放得完
+    var opened by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { open = true; opened = true }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = Color.White.copy(alpha = .8f), fontSize = 13.sp, modifier = Modifier.weight(1f))
         if (color == 0L && allowNone) {
             Text("无", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(end = 8.dp))
         } else {
+            if (glasmio && allowNone) Text(
+                "清除", color = accent, fontSize = 13.sp,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onPick(0L) }.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
             Text("#%08X".format(color and 0xFFFFFFFFL), color = Muted, fontSize = 12.sp, modifier = Modifier.padding(end = 8.dp))
         }
-        Box(Modifier.size(26.dp).clip(CircleShape).checker().background(Color(color)).border(1.dp, Color.White.copy(alpha = .3f), CircleShape))
+        if (glasmio) GlasmioColorWell(Color(color), { open = true; opened = true }, "选择颜色：$label", Modifier.size(30.dp))
+        else Box(Modifier.size(26.dp).clip(CircleShape).checker().background(Color(color)).border(1.dp, Color.White.copy(alpha = .3f), CircleShape))
+    }
+    if (glasmio) {
+        if (opened) ColorSheet(
+            visible = open,
+            title = label,
+            color = Color(if (color == 0L) 0xFFFFFFFFL else color),
+            onPick = { onPick(it.toArgb().toLong() and 0xFFFFFFFFL) },
+            onDismiss = { open = false },
+        )
+        return
     }
     if (open) ColorPickerDialog(color, accent, allowNone, onDismiss = { open = false }) {
         open = false
@@ -1271,10 +1289,13 @@ private fun ColorPickerDialog(initial: Long, accent: Color, allowNone: Boolean, 
     var alpha by remember { mutableStateOf(start.alpha) }
     val current = Color.hsv(hue, sat, value, alpha)
     var hex by remember(current) { mutableStateOf("%08X".format(current.toArgb())) }
-    Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.clip(RoundedCornerShape(20.dp)).background(Color(0xFF202024)).padding(18.dp)) {
-            Text("选择颜色", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(12.dp))
+    OlbyineDialog(
+        onDismissRequest = onDismiss,
+        title = "选择颜色",
+        confirmButton = { GlassTextButton(onClick = { onPick(current.toArgb().toLong() and 0xFFFFFFFFL) }) { Text("确定") } },
+        dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消") } },
+    ) {
+        Column {
             Box(
                 Modifier.fillMaxWidth().aspectRatio(1.5f).clip(RoundedCornerShape(12.dp))
                     .pointerInput(Unit) {
@@ -1301,7 +1322,7 @@ private fun ColorPickerDialog(initial: Long, accent: Color, allowNone: Boolean, 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).checker().background(current))
                 Spacer(Modifier.width(10.dp))
-                OutlinedTextField(
+                GlassTextField(
                     hex,
                     { text ->
                         hex = text.uppercase().filter { it in "0123456789ABCDEF" }.take(8)
@@ -1314,8 +1335,7 @@ private fun ColorPickerDialog(initial: Long, accent: Color, allowNone: Boolean, 
                             alpha = ((argb ushr 24) and 0xFF) / 255f
                         }
                     },
-                    prefix = { Text("#") },
-                    singleLine = true,
+                    "色值 #",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
                     modifier = Modifier.weight(1f),
                 )
@@ -1336,11 +1356,7 @@ private fun ColorPickerDialog(initial: Long, accent: Color, allowNone: Boolean, 
                     )
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.End) {
-                if (allowNone) TextButton(onClick = { onPick(0L) }) { Text("不用") }
-                TextButton(onClick = onDismiss) { Text("取消") }
-                TextButton(onClick = { onPick(current.toArgb().toLong() and 0xFFFFFFFFL) }) { Text("确定") }
-            }
+            if (allowNone) PillButton("不用颜色", { onPick(0L) }, Modifier.padding(top = 12.dp).align(Alignment.CenterHorizontally), style = PillStyle.TONAL)
         }
     }
 }

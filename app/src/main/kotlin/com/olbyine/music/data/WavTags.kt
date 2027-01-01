@@ -10,6 +10,9 @@ internal data class WavTags(
     val albumArtist: String?,
     val year: Int,
     val track: Int,
+    val disc: Int = 0,
+    val composer: String? = null,
+    val picture: ByteArray? = null,
 ) {
     companion object {
         fun read(input: InputStream): WavTags? {
@@ -37,8 +40,8 @@ internal data class WavTags(
             if (info.isEmpty() && id3 == null) return null
             val (infoTitle, infoArtist, infoAlbum) = TagCharset.decode(listOf(info["INAM"], info["IART"], info["IPRD"]))
                 .map { it?.takeIf(String::isNotBlank) }
-            val (id3Title, id3Artist, id3Album, id3AlbumArtist) = TagCharset.repair(
-                listOf("TIT2", "TPE1", "TALB", "TPE2").map { (id3?.get(it) as? String)?.takeIf(String::isNotBlank) },
+            val (id3Title, id3Artist, id3Album, id3AlbumArtist, id3Composer) = TagCharset.repair(
+                listOf("TIT2", "TPE1", "TALB", "TPE2", "TCOM").map { (id3?.get(it) as? String)?.takeIf(String::isNotBlank) },
             )
             val year = info["ICRD"]?.let { String(it, Charsets.ISO_8859_1) }?.let { Regex("\\d{4}").find(it)?.value?.toIntOrNull() }
                 ?: ((id3?.get("TDRC") ?: id3?.get("TYER")) as? String)?.take(4)?.toIntOrNull() ?: 0
@@ -51,6 +54,9 @@ internal data class WavTags(
                 albumArtist = id3AlbumArtist,
                 year = year,
                 track = track,
+                disc = (id3?.get("TPOS") as? String)?.substringBefore('/')?.trim()?.toIntOrNull() ?: 0,
+                composer = id3Composer,
+                picture = id3?.get("APIC") as? ByteArray,
             )
         }
 

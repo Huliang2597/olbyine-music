@@ -40,7 +40,6 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -286,12 +285,15 @@ private fun CoverPreviewScene(
                 }
             }
         }
+        MarkFrameScene("封面预览")
+        GlasmioWindow { capture ->
+        val coverGlass = rememberGlassLayer()
         Box(
-            Modifier.fillMaxSize().onGloballyPositioned { screenOrigin = it.positionInWindow() + view.coverPreviewScreenOffset() }
+            capture.fillMaxSize().onGloballyPositioned { screenOrigin = it.positionInWindow() + view.coverPreviewScreenOffset() }
                 .semantics { paneTitle = "封面预览" }
                 .pointerInput(Unit) { detectTapGestures(onTap = { dismiss() }) },
         ) {
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = scrim.value }.background(Color(0xFF08080B))) {
+            Box(Modifier.fillMaxSize().glassLayer(coverGlass).sharedRaster(coverGlass).graphicsLayer { alpha = scrim.value }.background(Color(0xFF08080B))) {
                 val backdrop = bitmap
                 if (backdrop != null) {
                     Image(
@@ -312,11 +314,14 @@ private fun CoverPreviewScene(
                     )
                 }
             }
+            GlassFrom(coverGlass) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 24.dp, vertical = 16.dp)) {
                 Row(Modifier.fillMaxWidth().graphicsLayer { alpha = scrim.value }, verticalAlignment = Alignment.CenterVertically) {
                     Text("封面预览", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = Color.White.copy(alpha = .78f))
-                    IconButton(onClick = dismiss, modifier = Modifier.size(48.dp).background(Color.White.copy(alpha = .10f), CircleShape)) {
-                        Icon(Icons.Rounded.Close, "关闭封面预览", Modifier.size(22.dp), tint = Color.White)
+                    if (LocalGlasmio.current) GhostIconButton(Icons.Rounded.Close, "关闭封面预览", dismiss, size = 46.dp, iconSize = 22.dp, tint = Color.White, glass = true)
+                    else if (miuixStyle() || couiStyle()) OlbyineIconButton(Icons.Rounded.Close, "关闭封面预览", dismiss, size = 48.dp, iconSize = 22.dp, container = Color.White.copy(alpha = .10f), tint = Color.White)
+                    else IconButton(onClick = dismiss, modifier = Modifier.size(48.dp).background(Color.White.copy(alpha = .10f), CircleShape)) {
+                        StyledIcon(Icons.Rounded.Close, "关闭封面预览", Modifier.size(22.dp), tint = Color.White)
                     }
                 }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
@@ -336,7 +341,7 @@ private fun CoverPreviewScene(
                         Box(Modifier.size(width, height).onGloballyPositioned { target = it.boundsInRoot() }, contentAlignment = Alignment.Center) {
                             if (image == null) {
                                 if (loadFailed) Text("封面加载失败，请稍后重试", color = Color.White.copy(alpha = .7f), textAlign = TextAlign.Center)
-                                else CircularProgressIndicator(Modifier.size(28.dp), color = Color.White.copy(alpha = .7f), strokeWidth = 2.dp)
+                                else OlbyineSpinner(Modifier.size(28.dp), color = Color.White.copy(alpha = .7f), strokeWidth = 2.dp)
                             }
                         }
                     }
@@ -359,6 +364,7 @@ private fun CoverPreviewScene(
                     }
                 }
             }
+            }
             val image = bitmap
             val destination = target
             if (image != null && destination != null && destination.width > 0f && destination.height > 0f) {
@@ -376,6 +382,7 @@ private fun CoverPreviewScene(
                     request.title,
                 )
             }
+        }
         }
     }
 }
@@ -429,7 +436,7 @@ private fun CoverPreviewDetails(
     status: String?, onSave: () -> Unit, onShare: () -> Unit, modifier: Modifier,
 ) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(request.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Color.White, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(request.title, style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold), color = Color.White, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (request.artist.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(request.artist, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = .68f), textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -437,11 +444,58 @@ private fun CoverPreviewDetails(
         if (bitmap != null) Text("${bitmap.width} × ${bitmap.height}", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = .42f))
         Spacer(Modifier.height(20.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (LocalGlasmio.current) {
+                val source = controlGlassSource()
+                val look = Modifier.weight(1f).height(52.dp).graphicsLayer { alpha = if (enabled) 1f else .5f }
+                GlasmioPressable(onSave, look, source, enabled = enabled, accent = Color.White, fill = Color.White) {
+                    BusyLabel(exporting, Color(0xFF151518), "处理中") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            StyledIcon(if (saved) Icons.Rounded.Done else Icons.Rounded.FileDownload, null, Modifier.size(19.dp), tint = Color(0xFF151518))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (saved) "已保存" else "保存到相册", color = Color(0xFF151518), maxLines = 1)
+                        }
+                    }
+                }
+                GlasmioPressable(onShare, look, source, enabled = enabled, fill = Color.White.copy(alpha = .14f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        StyledIcon(Icons.Rounded.Share, null, Modifier.size(19.dp), tint = Color.White)
+                        Spacer(Modifier.width(8.dp))
+                        Text("分享", color = Color.White, maxLines = 1)
+                    }
+                }
+                return@Row
+            }
+            if (miuixStyle()) {
+                MiuixPressable(onSave, Modifier.weight(1f).graphicsLayer { alpha = if (enabled) 1f else .45f }, 52.dp, Color.White, enabled, 12.dp) {
+                    StyledIcon(if (saved) Icons.Rounded.Done else Icons.Rounded.FileDownload, null, Modifier.size(19.dp), tint = Color(0xFF151518))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (exporting) "处理中…" else if (saved) "已保存" else "保存到相册", color = Color(0xFF151518), maxLines = 1)
+                }
+                MiuixPressable(onShare, Modifier.weight(1f).graphicsLayer { alpha = if (enabled) 1f else .45f }, 52.dp, Color.White.copy(alpha = .14f), enabled, 12.dp) {
+                    StyledIcon(Icons.Rounded.Share, null, Modifier.size(19.dp), tint = Color.White)
+                    Spacer(Modifier.width(8.dp))
+                    Text("分享", color = Color.White, maxLines = 1)
+                }
+                return@Row
+            }
+            if (couiStyle()) {
+                CouiPressable(onSave, Modifier.weight(1f).graphicsLayer { alpha = if (enabled) 1f else .45f }, 52.dp, Color.White, Color(0xFF151518), enabled, 12.dp, primary = true) {
+                    StyledIcon(if (saved) Icons.Rounded.Done else Icons.Rounded.FileDownload, null, Modifier.size(19.dp), tint = Color(0xFF151518))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (exporting) "处理中…" else if (saved) "已保存" else "保存到相册", color = Color(0xFF151518), maxLines = 1)
+                }
+                CouiPressable(onShare, Modifier.weight(1f).graphicsLayer { alpha = if (enabled) 1f else .45f }, 52.dp, Color.White.copy(alpha = .14f), Color.White, enabled, 12.dp) {
+                    StyledIcon(Icons.Rounded.Share, null, Modifier.size(19.dp), tint = Color.White)
+                    Spacer(Modifier.width(8.dp))
+                    Text("分享", color = Color.White, maxLines = 1)
+                }
+                return@Row
+            }
             Button(
                 onClick = onSave, enabled = enabled, modifier = Modifier.weight(1f).height(52.dp), shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF151518), disabledContainerColor = Color.White.copy(alpha = .2f), disabledContentColor = Color.White.copy(alpha = .5f)),
             ) {
-                Icon(if (saved) Icons.Rounded.Done else Icons.Rounded.FileDownload, null, Modifier.size(19.dp))
+                StyledIcon(if (saved) Icons.Rounded.Done else Icons.Rounded.FileDownload, null, Modifier.size(19.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(if (exporting) "处理中…" else if (saved) "已保存" else "保存到相册", maxLines = 1)
             }
@@ -450,7 +504,7 @@ private fun CoverPreviewDetails(
                 border = BorderStroke(1.dp, Color.White.copy(alpha = .18f)),
                 colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White.copy(alpha = .06f), contentColor = Color.White, disabledContentColor = Color.White.copy(alpha = .4f)),
             ) {
-                Icon(Icons.Rounded.Share, null, Modifier.size(19.dp))
+                StyledIcon(Icons.Rounded.Share, null, Modifier.size(19.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("分享", maxLines = 1)
             }

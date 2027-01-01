@@ -45,7 +45,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddReaction
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,7 +57,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -151,14 +149,15 @@ internal fun EmojiPanel(onPick: (String) -> Unit, modifier: Modifier = Modifier,
             tabs.forEach { item ->
                 val selected = item == tab
                 val fill by androidx.compose.animation.animateColorAsState(
-                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .14f) else Color.Transparent, label = "emojiTabFill",
+                    if (selected) controlAccent().copy(alpha = .14f) else Color.Transparent, label = "emojiTabFill",
                 )
                 val ink by androidx.compose.animation.animateColorAsState(
-                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, label = "emojiTabInk",
+                    if (selected) controlAccent() else MaterialTheme.colorScheme.onSurfaceVariant, label = "emojiTabInk",
                 )
-                Text(
+                if (vendorSettings()) VendorChip(item.label, selected, subtle = true) { tab = item }
+                else Text(
                     item.label,
-                    Modifier.clip(RoundedCornerShape(50)).background(fill).clickable { tab = item }.padding(horizontal = 12.dp, vertical = 6.dp),
+                    Modifier.glassPlate(fill, shape = RoundedCornerShape(50), live = false).clickable { tab = item }.padding(horizontal = 12.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.labelLarge,
                     color = ink,
                 )
@@ -176,8 +175,9 @@ internal fun EmojiPanel(onPick: (String) -> Unit, modifier: Modifier = Modifier,
         ) { current ->
             when (current) {
                 EmojiTab.OFFICIAL -> LazyVerticalGrid(
-                    GridCells.Adaptive(46.dp),
-                    Modifier.fillMaxWidth().height(216.dp),
+                    overscrollEffect = pageOverscroll(),
+                    columns = GridCells.Adaptive(46.dp),
+                    modifier = Modifier.fillMaxWidth().height(216.dp),
                 ) {
                     items(NeteaseEmoji.glyphs.entries.toList(), key = { it.key }) { (name, glyph) ->
                         androidx.compose.foundation.layout.Column(
@@ -190,8 +190,9 @@ internal fun EmojiPanel(onPick: (String) -> Unit, modifier: Modifier = Modifier,
                     }
                 }
                 EmojiTab.UNICODE -> LazyVerticalGrid(
-                    GridCells.Adaptive(42.dp),
-                    Modifier.fillMaxWidth().height(216.dp),
+                    overscrollEffect = pageOverscroll(),
+                    columns = GridCells.Adaptive(42.dp),
+                    modifier = Modifier.fillMaxWidth().height(216.dp),
                 ) {
                     items(NeteaseEmoji.unicode, key = { it }) { glyph ->
                         Box(Modifier.aspectRatio(1f).clip(RoundedCornerShape(10.dp)).clickable { onPick(glyph) }, contentAlignment = Alignment.Center) {
@@ -286,22 +287,22 @@ private fun StickerGrid(context: Context, onSticker: (String) -> Unit) {
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(20),
     ) { uris -> scope.launch { uris.forEach { StickerStore.import(context, it) } } }
-    LazyVerticalGrid(GridCells.Adaptive(76.dp), Modifier.fillMaxWidth().height(216.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    LazyVerticalGrid(overscrollEffect = pageOverscroll(), columns = GridCells.Adaptive(76.dp), modifier = Modifier.fillMaxWidth().height(216.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         item(key = "add") {
             Box(
-                Modifier.aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .06f))
+                Modifier.aspectRatio(1f).glassPlate(MaterialTheme.colorScheme.onSurface.copy(alpha = .06f), shape = RoundedCornerShape(12.dp), live = false)
                     .clickable { picker.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 contentAlignment = Alignment.Center,
             ) {
                 androidx.compose.foundation.layout.Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Rounded.Add, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    StyledIcon(Icons.Rounded.Add, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("导入", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
         if (items.isNotEmpty()) item(key = "edit") {
             Box(
-                Modifier.aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .06f)).clickable { editing = !editing },
+                Modifier.aspectRatio(1f).glassPlate(MaterialTheme.colorScheme.onSurface.copy(alpha = .06f), shape = RoundedCornerShape(12.dp), live = false).clickable { editing = !editing },
                 contentAlignment = Alignment.Center,
             ) { Text(if (editing) "完成" else "整理", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
         }
@@ -310,7 +311,7 @@ private fun StickerGrid(context: Context, onSticker: (String) -> Unit) {
                 StickerImage(uri, Modifier.fillMaxSize().padding(4.dp))
                 androidx.compose.animation.AnimatedVisibility(editing, Modifier.align(Alignment.TopEnd), enter = androidx.compose.animation.scaleIn() + androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.scaleOut() + androidx.compose.animation.fadeOut()) {
                     Box(Modifier.padding(3.dp).size(20.dp).clip(CircleShape).background(Color.Black.copy(alpha = .6f)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Close, "移除", Modifier.size(13.dp), tint = Color.White)
+                        StyledIcon(Icons.Rounded.Close, "移除", Modifier.size(13.dp), tint = Color.White)
                     }
                 }
             }
@@ -416,6 +417,8 @@ internal fun ImageViewer(urls: List<String>, start: Int, onDismiss: () -> Unit) 
     }
     androidx.compose.runtime.LaunchedEffect(Unit) { appear.animateTo(1f, spring(dampingRatio = .86f, stiffness = 420f)) }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        KeepWindowSmooth()
+        MarkFrameScene("图片查看")
         BackHandler(onBack = close)
         val pager = rememberPagerState(initialPage = start.coerceIn(0, urls.lastIndex)) { urls.size }
         val heightPx = with(LocalDensity.current) { 640.dp.toPx() }
@@ -455,18 +458,20 @@ internal fun ImageViewer(urls: List<String>, start: Int, onDismiss: () -> Unit) 
                 Spacer(Modifier.weight(1f))
                 ViewerButton(Icons.Rounded.AddReaction, "添加到表情包", {
                     val added = StickerStore.add(context, urls[pager.currentPage])
-                    android.widget.Toast.makeText(context, if (added) "已添加到表情包" else "表情包里已经有了", android.widget.Toast.LENGTH_SHORT).show()
+                    notice(context, if (added) "已添加到表情包" else "表情包里已经有了")
                 })
                 Spacer(Modifier.width(8.dp))
                 ViewerButton(Icons.Rounded.Download, "保存图片", {
                     val url = urls[pager.currentPage]
                     scope.launch {
                         val ok = saveRemoteImage(context, url)
-                        android.widget.Toast.makeText(context, if (ok) "已保存到 图片/Olbyine" else "保存失败", android.widget.Toast.LENGTH_SHORT).show()
+                        notice(context, if (ok) "已保存到 图片/Olbyine" else "保存失败")
                     }
                 })
             }
-            if (urls.size > 1) {
+            if (urls.size > 1 && LocalGlasmio.current) {
+                GlasmioPageDots(pager, urls.size, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().graphicsLayer { alpha = chromeAlpha })
+            } else if (urls.size > 1) {
                 Row(
                     Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 18.dp).graphicsLayer { alpha = chromeAlpha },
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -487,7 +492,7 @@ private fun ViewerButton(icon: androidx.compose.ui.graphics.vector.ImageVector, 
     Box(
         Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = .14f)).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, desc, Modifier.size(20.dp), tint = Color.White) }
+    ) { StyledIcon(icon, desc, Modifier.size(20.dp), tint = Color.White) }
 }
 
 @Composable

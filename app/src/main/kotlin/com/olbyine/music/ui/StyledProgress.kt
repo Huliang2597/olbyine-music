@@ -7,6 +7,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.progressSemantics
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.runtime.State
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Row
@@ -22,7 +24,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.olbyine.music.data.UiStyle
+import io.github.neoruaa.glasmio.ui.GlasmioActivityIndicator
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -46,6 +48,18 @@ internal fun OlbyineSpinner(modifier: Modifier = Modifier, color: Color = Color.
     val style = LocalStyleSpec.current.style
     if (style == UiStyle.MATERIAL) {
         androidx.compose.material3.CircularProgressIndicator(modifier, color = if (color.isSpecified) color else MaterialTheme.colorScheme.primary, strokeWidth = strokeWidth)
+        return
+    }
+    if (miuixStyle()) {
+        top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator(modifier, color = ink, size = 24.dp, strokeWidth = minOf(strokeWidth, 2.5.dp), orbitingDotSize = minOf(strokeWidth, 2.5.dp))
+        return
+    }
+    if (couiStyle()) {
+        CouiArc(null, modifier, ink, strokeWidth)
+        return
+    }
+    if (LocalGlasmio.current) {
+        GlasmioActivityIndicator(modifier, ink, 24.dp)
         return
     }
     val transition = rememberInfiniteTransition(label = "spinner")
@@ -84,11 +98,58 @@ internal fun OlbyineSpinner(modifier: Modifier = Modifier, color: Color = Color.
     }
 }
 
+// COUI 只在加载对话框内部提供转圈动画。按同样的周期、弧长和缓动适配行内尺寸。
+private val arcIn = CubicBezierEasing(.167f, .167f, .833f, 1f)
+private val arcOut = CubicBezierEasing(.167f, 0f, .833f, .833f)
+
+@Composable
+private fun CouiArc(progress: (() -> Float)?, modifier: Modifier, color: Color, thickness: Dp) {
+    val phase = if (progress == null) rememberInfiniteTransition(label = "coui-spin").animateFloat(
+        0f, 1f, infiniteRepeatable(tween(1267, easing = LinearEasing)), label = "coui-arc",
+    ) else null
+    val value = progress?.invoke()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+    val semantics = if (progress == null) Modifier.progressSemantics() else Modifier.progressSemantics(value)
+    Canvas(modifier.defaultMinSize(24.dp, 24.dp).then(semantics)) {
+        val width = minOf(thickness.toPx(), size.minDimension / 5f)
+        val radius = (size.minDimension - width) / 2f
+        val corner = center - Offset(radius, radius)
+        val bounds = Size(radius * 2, radius * 2)
+        val pen = Stroke(width, cap = StrokeCap.Round)
+        if (phase == null) {
+            drawCircle(color.copy(alpha = .16f), radius, style = pen)
+            drawArc(color, -90f, value * 360f, false, corner, bounds, style = pen)
+        } else {
+            val t = phase.value
+            val split = 37f / 75f
+            val part = if (t < split) t / split else (t - split) / (1f - split)
+            val trim = if (t < split) .24f + .62f * arcIn.transform(part) else .86f - .62f * arcOut.transform(part)
+            val offset = if (t < split) 49f * part else 49f + 311f * part
+            drawArc(color, offset + 360f * (t + trim), 360f * (1f - trim), false, corner, bounds, style = pen)
+        }
+    }
+}
+
+/** 有确定进度的小圆环，下载这类地方用 */
+@Composable
+internal fun OlbyineRing(progress: () -> Float, modifier: Modifier = Modifier, strokeWidth: Dp = 2.dp) {
+    if (miuixStyle()) MiuixRing(progress, modifier, strokeWidth)
+    else if (couiStyle()) CouiArc(progress, modifier, MaterialTheme.colorScheme.primary, strokeWidth)
+    else androidx.compose.material3.CircularProgressIndicator(progress = progress, modifier = modifier, strokeWidth = strokeWidth)
+}
+
 @Composable
 internal fun OlbyineProgressBar(progress: (() -> Float)?, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.primary, trackColor: Color = color.copy(alpha = .16f)) {
     if (LocalStyleSpec.current.style == UiStyle.MATERIAL) {
         if (progress != null) androidx.compose.material3.LinearProgressIndicator(progress = progress, modifier = modifier, color = color, trackColor = trackColor)
         else androidx.compose.material3.LinearProgressIndicator(modifier, color = color, trackColor = trackColor)
+        return
+    }
+    if (miuixStyle()) {
+        MiuixProgress(progress, modifier.defaultMinSize(minHeight = 4.dp), color, trackColor)
+        return
+    }
+    if (android.os.Build.VERSION.SDK_INT >= 33 && progress != null && couiStyle()) {
+        CouiProgress(progress, modifier, color, trackColor)
         return
     }
     // 有确定进度时不需要来回滑动的那段动画，别让它每帧白跑
@@ -113,19 +174,26 @@ internal fun OlbyineProgressBar(progress: (() -> Float)?, modifier: Modifier = M
 }
 
 @Composable
-internal fun StyledToast(data: SnackbarData) {
+internal fun StyledToast(data: SnackbarData, source: BackdropSource) {
+    if (miuixStyle()) return MiuixMessage(data, source)
+    if (couiStyle()) return CouiMessage(data, source)
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance2() < .5f
-    val fill = if (dark) Color(0xFF2C2C2E).copy(alpha = .96f) else Color(0xFF1C1C1E).copy(alpha = .92f)
+    val liquid = LocalGlasmio.current
+    val ink = if (liquid) colors.onSurface else Color.White
+    val fill = when {
+        dark -> Color(0xFF2C2C2E).copy(alpha = .96f)
+        else -> Color(0xFF1C1C1E).copy(alpha = .92f)
+    }
+    val shape = RoundedCornerShape(22.dp)
     Row(
         Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
-            .shadow(14.dp, RoundedCornerShape(22.dp), clip = false)
-            .clip(RoundedCornerShape(22.dp))
-            .background(fill)
+            .then(if (liquid) Modifier else Modifier.shadow(14.dp, shape, clip = false))
+            .glassPlate(fill, shape = shape, corner = 22.dp)
             .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(data.visuals.message, style = MaterialTheme.typography.bodyMedium, color = Color.White, modifier = Modifier.weight(1f, fill = false))
+        Text(data.visuals.message, style = MaterialTheme.typography.bodyMedium, color = ink, modifier = Modifier.weight(1f, fill = false))
         data.visuals.actionLabel?.let { label ->
             Spacer(Modifier.width(14.dp))
             Text(
@@ -133,7 +201,7 @@ internal fun StyledToast(data: SnackbarData) {
                 Modifier.clip(RoundedCornerShape(8.dp)).pressable(label = label) { data.performAction() }.padding(horizontal = 4.dp, vertical = 2.dp),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
-                color = if (LocalStyleSpec.current.style == UiStyle.IOS) Color.White else colors.primary.let { if (it.luminance2() < .35f) Color(0xFF8AB4FF) else it },
+                color = if (LocalStyleSpec.current.style == UiStyle.IOS) ink else colors.primary.let { if (it.luminance2() < .35f) Color(0xFF8AB4FF) else it },
             )
         }
     }

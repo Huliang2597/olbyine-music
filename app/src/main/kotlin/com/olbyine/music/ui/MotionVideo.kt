@@ -56,6 +56,8 @@ internal fun MotionVideo(
     onVideoAspect: ((Float) -> Unit)? = null,
     /** 只作模糊背景用时选低清晰度的一档，省流量和解码 */
     lowQuality: Boolean = false,
+    /** 播放时每隔一小会儿取一帧的边缘颜色，让页面底色跟着画面变 */
+    onFrameEdges: ((CoverEdges) -> Unit)? = null,
     onReady: (Boolean) -> Unit = {},
 ) {
     if (LocalReduceMotion.current) return
@@ -110,6 +112,20 @@ internal fun MotionVideo(
         onDispose { lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(playing, resumed) { player.playWhenReady = playing && resumed }
+    val latestEdges by androidx.compose.runtime.rememberUpdatedState(onFrameEdges)
+    LaunchedEffect(ready, playing, resumed, onFrameEdges != null) {
+        if (!ready || !playing || !resumed || onFrameEdges == null) return@LaunchedEffect
+        // 只要一张 32×32 的小图，读回很快；颜色在后台算
+        val frame = android.graphics.Bitmap.createBitmap(FRAME_EDGE, FRAME_EDGE, android.graphics.Bitmap.Config.ARGB_8888)
+        while (true) {
+            val view = viewRef[0]
+            if (view != null && view.isAvailable && runCatching { view.getBitmap(frame) }.isSuccess) {
+                val edges = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { runCatching { coverEdgesOf(frame) }.getOrNull() }
+                edges?.let { latestEdges?.invoke(it) }
+            }
+            kotlinx.coroutines.delay(FRAME_SAMPLE_MS)
+        }
+    }
 
     AndroidView(
         factory = { viewContext ->
@@ -207,6 +223,9 @@ private class CropTextureView(context: Context) : TextureView(context) {
         setTransform(cropMatrix)
     }
 }
+
+private const val FRAME_EDGE = 32
+private const val FRAME_SAMPLE_MS = 450L
 
 private const val MOTION_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Mobile Safari/537.36"

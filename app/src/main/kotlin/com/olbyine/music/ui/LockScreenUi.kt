@@ -1,5 +1,6 @@
 package com.olbyine.music.ui
 
+import io.github.neoruaa.glasmio.glass.render.ShaderPrograms
 import android.app.Activity
 import android.graphics.BitmapFactory
 import android.graphics.PorterDuff
@@ -12,7 +13,6 @@ import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -95,7 +95,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
@@ -309,6 +308,42 @@ private fun CustomStyle(m: LockModel) {
     LockDesignCanvas(shown, m, Modifier.fillMaxSize(), interactive = !LocalLockPreview.current)
 }
 
+/**
+ * 上滑离开时画面的位移。拖动直接改数值，动画同一时间只留最新的一个。
+ * 以前每一小段拖动都另起协程去改，松手那一刻收尾动画先开始，排在后面的最后一小段又把它取消，画面就停在半路、越滑越黑。
+ */
+private class LockLift(private val scope: kotlinx.coroutines.CoroutineScope) {
+    var offset by androidx.compose.runtime.mutableFloatStateOf(0f)
+        private set
+    private var motion: kotlinx.coroutines.Job? = null
+
+    fun drag(delta: Float, farthest: Float) {
+        motion?.cancel()
+        offset = (offset + delta).coerceIn(-farthest, 0f)
+    }
+
+    /** 回到原位 */
+    fun settle(velocity: Float = 0f) = play { moveTo(0f, spring(dampingRatio = .8f, stiffness = 400f), velocity) }
+
+    /** 推走并请求解锁；解锁成功页面就关了，没成功（取消、没反应）过一会儿自己回到原位 */
+    fun leave(target: Float, onGone: () -> Unit) = play {
+        moveTo(target, tween(220))
+        onGone()
+        delay(400)
+        moveTo(0f, spring(dampingRatio = .8f, stiffness = 380f))
+    }
+
+    private fun play(block: suspend () -> Unit) {
+        motion?.cancel()
+        motion = scope.launch { block() }
+    }
+
+    private suspend fun moveTo(target: Float, spec: androidx.compose.animation.core.AnimationSpec<Float>, velocity: Float = 0f) {
+        if (offset == target) return
+        androidx.compose.animation.core.animate(offset, target, velocity, spec) { value, _ -> offset = value.coerceAtMost(0f) }
+    }
+}
+
 @Composable
 internal fun LockScreenPlayer(
     onDismiss: () -> Unit,
@@ -338,16 +373,16 @@ internal fun LockScreenPlayer(
 
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val lift = remember { Animatable(0f) }
+    val lift = remember(scope) { LockLift(scope) }
     val threshold = with(density) { 120.dp.toPx() }
-    val dragState = rememberDraggableState { delta -> scope.launch { lift.snapTo((lift.value + delta).coerceAtMost(0f)) } }
+    val dragState = rememberDraggableState { delta -> lift.drag(delta, farthest = threshold * 2.4f) }
     // 解锁被取消 / 重新回到前台 / 再次熄屏拉起：把上滑推走的画面放回原位。
     // 原来只靠上滑后固定等 400ms 再弹回，可页面在后台时动画时钟是停的，经常卡在推走（几乎全透明）的状态 = 黑屏
     LaunchedEffect(resets) {
         var first = true
         resets.collect {
             if (first) { first = false; return@collect }
-            if (lift.value != 0f) lift.animateTo(0f, spring(dampingRatio = .8f, stiffness = 380f))
+            lift.settle()
         }
     }
     var toast by remember { mutableStateOf<String?>(style.title + " · 双击空白处换样式") }
@@ -362,15 +397,8 @@ internal fun LockScreenPlayer(
                 dragState,
                 Orientation.Vertical,
                 onDragStopped = { velocity ->
-                    if (lift.value < -threshold || velocity < -1_800f) {
-                        lift.animateTo(-threshold * 2.4f, tween(220))
-                        onDismiss()
-                        // 解锁被取消时回到原位
-                        delay(400)
-                        lift.animateTo(0f, spring(dampingRatio = .8f, stiffness = 380f))
-                    } else {
-                        lift.animateTo(0f, spring(dampingRatio = .75f, stiffness = 420f))
-                    }
+                    if (lift.offset < -threshold || velocity < -1_800f) lift.leave(-threshold * 2.4f, onDismiss)
+                    else lift.settle(velocity)
                 },
             )
             .pointerInput(Unit) {
@@ -386,8 +414,8 @@ internal fun LockScreenPlayer(
         Crossfade(style, animationSpec = tween(420), label = "lock-style") { current ->
             Box(
                 Modifier.fillMaxSize().graphicsLayer {
-                    translationY = lift.value
-                    alpha = (1f + lift.value / (threshold * 2.6f)).coerceIn(0f, 1f)
+                    translationY = lift.offset
+                    alpha = (1f + lift.offset / (threshold * 2.6f)).coerceIn(0f, 1f)
                 },
             ) {
                 LockStyleContent(current, model)
@@ -1501,7 +1529,7 @@ half4 main(float2 coord) {
 @Composable
 private fun edgeEffect(top: Dp, bottom: Dp, glow: Color? = null, radius: Dp = 16.dp): Modifier {
     if (Build.VERSION.SDK_INT >= 33) {
-        val shader = remember { runCatching { RuntimeShader(EDGE_SHADER) }.getOrNull() }
+        val shader = remember { runCatching { ShaderPrograms.create(EDGE_SHADER) }.getOrNull() }
         if (shader != null) return shaderEdge(shader, top, bottom, radius, glow)
     }
     val halo = if (glow != null && Build.VERSION.SDK_INT >= 31) {
@@ -1736,9 +1764,12 @@ private suspend fun lockCoverPath(app: OlbyineApplication, mediaId: String?, art
         source.startsWith("http", ignoreCase = true) -> remoteArtworkPath(source)
         source.startsWith("content:") -> runCatching {
             val file = File(app.cacheDir, "lock-cover/${abs(source.hashCode())}-${source.length}.jpg")
-            if (!(file.exists() && file.length() > 0)) {
+            if (file.exists() && file.length() > 0) {
+                com.olbyine.music.data.CacheLimit.used(file)
+            } else {
                 file.parentFile?.mkdirs()
                 app.contentResolver.openInputStream(Uri.parse(source))?.use { input -> file.outputStream().use { input.copyTo(it) } }
+                com.olbyine.music.data.CacheLimit.wrote(file.length())
             }
             file.absolutePath.takeIf { file.length() > 0 }
         }.getOrNull()

@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
@@ -37,7 +36,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -64,7 +62,7 @@ internal fun ScTrackInfoPage(
     val ink = MaterialTheme.colorScheme.onBackground
     val context = LocalContext.current
     androidx.compose.foundation.text.selection.SelectionContainer { Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().navigationBarsPadding().padding(horizontal = 26.dp),
+        Modifier.fillMaxSize().pageVerticalScroll(rememberScrollState()).statusBarsPadding().navigationBarsPadding().padding(horizontal = 26.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
@@ -82,7 +80,7 @@ internal fun ScTrackInfoPage(
             return@Column
         }
         val (info, user) = data
-        Overline("创作者", color = ink.copy(alpha = .6f), modifier = Modifier.rise(progress, 0))
+        Overline("创作者", color = ink.copy(alpha = .6f), eyebrow = true, modifier = Modifier.rise(progress, 0))
         Spacer(Modifier.height(16.dp))
         Box(
             Modifier.rise(progress, 1, scaleFrom = .82f).size(156.dp)
@@ -95,7 +93,7 @@ internal fun ScTrackInfoPage(
             }
         }
         Spacer(Modifier.height(16.dp))
-        Text(user.username, Modifier.rise(progress, 2), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = ink, textAlign = TextAlign.Center)
+        Text(user.username, Modifier.rise(progress, 2), style = MaterialTheme.typography.headlineSmall, fontWeight = titleWeight(FontWeight.Bold), color = ink, textAlign = TextAlign.Center)
         Text(
             listOfNotNull(
                 "${playCountLabel(user.followers.toLong())} 粉丝",
@@ -115,13 +113,13 @@ internal fun ScTrackInfoPage(
         }
 
         Spacer(Modifier.height(30.dp))
-        Overline("曲目简介", color = ink.copy(alpha = .6f), modifier = Modifier.rise(progress, 4))
+        Overline("曲目简介", color = ink.copy(alpha = .6f), eyebrow = true, modifier = Modifier.rise(progress, 4))
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth().rise(progress, 5), verticalAlignment = Alignment.CenterVertically) {
             UrlImage(info.track.artworkUrl ?: user.avatarUrl, Modifier.size(104.dp).shadow(16.dp, RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp)))
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
-                Text(info.track.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(info.track.title, style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold), color = ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconStat(androidx.compose.material.icons.Icons.Rounded.PlayArrow, playCountLabel(info.track.playCount), ink.copy(alpha = .6f))
                     IconStat(androidx.compose.material.icons.Icons.Rounded.Favorite, playCountLabel(info.track.likeCount), ink.copy(alpha = .6f))
@@ -146,7 +144,7 @@ internal fun ScTrackInfoPage(
                 Spacer(Modifier.height(10.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     info.tags.take(16).forEach { tag ->
-                        Text("#$tag", Modifier.clip(CircleShape).background(ink.copy(alpha = .1f)).padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium, color = ink.copy(alpha = .85f))
+                        Text("#$tag", Modifier.glassPlate(ink.copy(alpha = .1f), live = false).padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium, color = ink.copy(alpha = .85f))
                     }
                 }
             }

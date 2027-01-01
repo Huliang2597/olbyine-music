@@ -24,6 +24,8 @@ internal data class UacAlt(
     val implicitFeedbackEndpoint: Int = 0,
     val implicitFeedbackInterval: Int = 0,
     val implicitFeedbackMaxPacket: Int = 0,
+    /** UAC2 的 RAW_DATA 接口：DAC 用它收原生 DSD（每帧每声道 32 个 DSD 位） */
+    val raw: Boolean = false,
 ) {
     val frameBytes: Int get() = subslot * channels
 }
@@ -53,6 +55,7 @@ internal data class UacTopology(
     val clockControls: Map<Int, Int> = emptyMap(),
     val clockSelectorControls: Map<Int, Int> = emptyMap(),
     val clockMultiplierControls: Map<Int, Int> = emptyMap(),
+    val dsdAlts: List<UacAlt> = emptyList(),
 ) {
     fun volumeUnit(terminal: Int): UacFeatureUnit? =
         featureUnits.firstOrNull { it.sourceId == terminal && (it.masterVolume || it.channelVolumes.isNotEmpty()) }
@@ -156,7 +159,10 @@ internal object UacDescriptors {
                             } else if (alt.version == 2) {
                                 alt.terminalLink = u8(d + 3)
                                 val formatType = u8(d + 5)
-                                alt.pcm = formatType == 1 && (u32(d + 6) and 1) != 0
+                                val formats = u32(d + 6)
+                                alt.pcm = formatType == 1 && (formats and 1) != 0
+                                // 最高位 = RAW_DATA
+                                alt.raw = formatType == 1 && !alt.pcm && formats < 0
                                 alt.channels = u8(d + 10)
                             } else {
                                 alt.terminalLink = u8(d + 3)
@@ -231,6 +237,7 @@ internal object UacDescriptors {
             clockControls = clockControls,
             clockSelectorControls = clockSelectorControls,
             clockMultiplierControls = clockMultiplierControls,
+            dsdAlts = alts.filter { it.raw && it.dataEndpoint != 0 && it.channels in 1..8 && it.subslot == 4 },
         )
     }
 
@@ -283,6 +290,7 @@ internal object UacDescriptors {
     private class AltBuilder(val interfaceNumber: Int, val alternate: Int, val version: Int) {
         var terminalLink = 0
         var pcm = true
+        var raw = false
         var channels = 0
         var subslot = 0
         var bits = 0
@@ -326,6 +334,7 @@ internal object UacDescriptors {
             implicitFeedbackEndpoint = implicitFeedbackEndpoint,
             implicitFeedbackInterval = implicitFeedbackInterval,
             implicitFeedbackMaxPacket = implicitFeedbackMaxPacket,
+            raw = raw,
         )
     }
 }

@@ -58,7 +58,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -107,15 +106,17 @@ internal fun NeteaseAlbumShowcaseScreen(
     LaunchedEffect(playingHere) { if (playingHere) discOut = true }
     val background = MaterialTheme.colorScheme.background
     Box(Modifier.fillMaxSize().background(background)) {
+        val heroGlass = rememberGlassLayer()
         // 模糊背景放大后会溢出，必须裁在自己的范围里，再整段渐变到页面底色
-        Box(Modifier.fillMaxWidth().height(560.dp).clipToBounds()) {
+        Box(Modifier.fillMaxWidth().height(560.dp).clipToBounds().glassLayer(heroGlass).sharedRaster(heroGlass)) {
             UrlImage(
                 cover?.let { "$it?param=200y200" },
                 Modifier.fillMaxSize().graphicsLayer { scaleX = 1.4f; scaleY = 1.4f; alpha = .55f }.blur(72.dp),
             )
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(background.copy(alpha = .05f), background.copy(alpha = .5f), background))))
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp + LocalOverlayMiniInset.current)) {
+        GlassFrom(heroGlass) {
+        LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp + LocalOverlayMiniInset.current)) {
             item(key = "top") {
                 Row(Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
                     OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 40.dp, iconSize = 20.dp)
@@ -173,6 +174,7 @@ internal fun NeteaseAlbumShowcaseScreen(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -735,12 +737,11 @@ private class AlbumRenderer {
 @Composable
 private fun ShowcaseTrackRow(index: Int, song: NeteaseSong, current: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val ink = rowInk(current)
-    Row(
-        modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(14.dp))
+    LibraryListRow(
+        modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(softCorner(14.dp))
             .background(rowFill(selected = false, current = current))
-            .clickable(enabled = !song.unavailable, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .clickable(enabled = !song.unavailable, onClick = onClick),
+        PaddingValues(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Text(
             "${index + 1}",
@@ -749,8 +750,8 @@ private fun ShowcaseTrackRow(index: Int, song: NeteaseSong, current: Boolean, mo
             color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Column(Modifier.weight(1f)) {
-            Text(song.title, style = MaterialTheme.typography.bodyLarge, color = ink.copy(alpha = if (song.unavailable) .45f else 1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(song.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(song.title, style = libraryTitleStyle(), color = ink.copy(alpha = if (song.unavailable) .45f else 1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(song.artist, style = librarySummaryStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(8.dp))
         Text(

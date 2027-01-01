@@ -27,14 +27,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,12 +42,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -97,7 +95,7 @@ internal fun LyricFxPanel(
             label = "lyric-fx-page",
         ) { settings ->
             Column(
-                Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState())
+                Modifier.fillMaxWidth().heightIn(max = maxHeight).pageVerticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp).navigationBarsPadding().padding(bottom = 16.dp),
             ) {
                 if (settings) FxSettingsPage(current?.fx, onBack = { settingsPage = false })
@@ -216,10 +214,11 @@ private fun PlainPreview(background: Color, text: Color) {
 private fun FxSettingsPage(style: FxStyle?, onBack: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).clickable(onClick = onBack), contentAlignment = Alignment.Center) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = colors.onSurface)
+        if (vendorSettings()) GhostIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 40.dp, iconSize = 22.dp)
+        else Box(Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).clickable(onClick = onBack), contentAlignment = Alignment.Center) {
+            StyledIcon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = colors.onSurface)
         }
-        Text("更多设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
+        Text("更多设置", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold), color = colors.onSurface)
     }
     if (style != null) {
         SettingsSection("歌词样式 · ${style.label}", style.settings, FxSettings.tuning(style),
@@ -242,13 +241,14 @@ private fun SettingsSection(
 ) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.onSurface, modifier = Modifier.weight(1f))
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold), color = colors.onSurface, modifier = Modifier.weight(1f))
         if (groups.isNotEmpty()) {
-            Row(
+            if (vendorSettings()) GlassTextButton(onClick = onReset) { Text("恢复默认") }
+            else Row(
                 Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onReset).padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                StyledIcon(Icons.Rounded.RestartAlt, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("恢复默认", color = colors.primary, fontSize = 13.sp)
             }
@@ -261,9 +261,13 @@ private fun SettingsSection(
     groups.forEach { group ->
         SectionLabel(group.title)
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.onSurface.copy(alpha = .05f)).padding(horizontal = 14.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().clip(softCorner(if (iosLook()) 24.dp else 16.dp)).background(colors.onSurface.copy(alpha = if (iosLook()) .07f else .05f))
+                .then(if (vendorSettings()) Modifier else Modifier.padding(horizontal = 14.dp, vertical = 6.dp)),
         ) {
-            group.items.forEach { setting -> SettingRow(setting, tuning, onChange) }
+            group.items.forEachIndexed { index, setting ->
+                if (index > 0 && iosLook()) androidx.compose.material3.HorizontalDivider(thickness = .5.dp, color = colors.outlineVariant)
+                SettingRow(setting, tuning, onChange)
+            }
         }
         Spacer(Modifier.height(8.dp))
     }
@@ -272,6 +276,26 @@ private fun SettingsSection(
 @Composable
 private fun SettingRow(setting: FxSetting, tuning: FxTuning, onChange: (String, Any?) -> Unit) {
     val colors = MaterialTheme.colorScheme
+    if (vendorSettings()) return when (setting) {
+        is FxSetting.Toggle -> {
+            val on = tuning.bool(setting.key)
+            VendorSetting(
+                setting.label, setting.hint.orEmpty(), onClick = { onChange(setting.key, !on) }, role = Role.Switch,
+                end = { OlbyineSwitch(on) { onChange(setting.key, it) } },
+            )
+        }
+        is FxSetting.Choice -> {
+            val value = tuning.string(setting.key)
+            VendorSetting(setting.label, setting.hint.orEmpty(), below = {
+                FlowRow8 { setting.options.forEach { (v, label) -> Chip(label, selected = v == value) { onChange(setting.key, v) } } }
+            })
+        }
+        is FxSetting.Slider -> VendorSetting(
+            setting.label, setting.hint.orEmpty(),
+            end = { VendorSettingValue(setting.format(tuning.float(setting.key))) },
+            below = { FxSlider(tuning.float(setting.key), setting.min, setting.max, setting.step) { onChange(setting.key, it) } },
+        )
+    }
     when (setting) {
         is FxSetting.Toggle -> Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -280,7 +304,11 @@ private fun SettingRow(setting: FxSetting, tuning: FxTuning, onChange: (String, 
             }
             OlbyineSwitch(tuning.bool(setting.key)) { onChange(setting.key, it) }
         }
-        is FxSetting.Choice -> Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        is FxSetting.Choice -> if (iosLook()) IosOptionRow(
+            setting.label, setting.options, tuning.string(setting.key), { onChange(setting.key, it) },
+            description = setting.hint.orEmpty(), padding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp),
+            titleStyle = androidx.compose.material3.LocalTextStyle.current,
+        ) else Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
             Text(setting.label, color = colors.onSurface)
             setting.hint?.let { Text(it, color = colors.onSurfaceVariant, fontSize = 12.sp) }
             Spacer(Modifier.height(6.dp))
@@ -310,6 +338,7 @@ private fun PanelTitle(text: String) {
 
 @Composable
 private fun SectionLabel(text: String) {
+    if (vendorSettings() || iosLook()) return Overline(text, Modifier.padding(top = 6.dp, bottom = 6.dp))
     Text(
         text,
         fontSize = 12.sp,
@@ -336,7 +365,7 @@ private fun GlyphIcon(glyph: FxGlyph, tint: Color, size: Dp = 20.dp) {
 private fun StepperRow(glyph: FxGlyph, name: String, caption: String?, onPrevious: () -> Unit, onNext: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.onSurface.copy(alpha = .06f)).padding(6.dp),
+        Modifier.fillMaxWidth().clip(softCorner(18.dp)).background(colors.onSurface.copy(alpha = .06f)).padding(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StepButton(Icons.Rounded.ChevronLeft, "上一个", onPrevious)
@@ -354,8 +383,12 @@ private fun StepperRow(glyph: FxGlyph, name: String, caption: String?, onPreviou
 
 @Composable
 private fun StepButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    if (vendorSettings()) return GhostIconButton(icon, label, onClick, size = 40.dp, iconSize = 24.dp)
+    if (iosLook()) return Box(Modifier.size(40.dp).clip(RoundedCornerShape(50)).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        IosRoundGray(32.dp) { StyledIcon(icon, contentDescription = label, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface) }
+    }
     Box(Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.onSurface)
+        StyledIcon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -371,15 +404,19 @@ private fun FlowRow8(content: @Composable () -> Unit) {
 
 @Composable
 private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
+    if (miuixStyle() || couiStyle()) {
+        VendorChip(text, selected, subtle = true, onClick = onClick)
+        return
+    }
     val colors = MaterialTheme.colorScheme
+    val accent = controlAccent()
     Box(
-        Modifier.clip(RoundedCornerShape(50))
-            .background(if (selected) colors.primary.copy(alpha = .18f) else colors.onSurface.copy(alpha = .06f))
-            .border(1.dp, if (selected) colors.primary.copy(alpha = .55f) else Color.Transparent, RoundedCornerShape(50))
+        Modifier.glassPlate(if (selected) accent.copy(alpha = .18f) else colors.onSurface.copy(alpha = .06f), shape = RoundedCornerShape(50), live = false)
+            .border(1.dp, if (selected) accent.copy(alpha = .55f) else Color.Transparent, RoundedCornerShape(50))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
-        Text(text, color = if (selected) colors.primary else colors.onSurface, fontSize = 13.sp, maxLines = 1)
+        Text(text, color = if (selected) accent else colors.onSurface, fontSize = 13.sp, maxLines = 1)
     }
 }
 
@@ -412,13 +449,18 @@ private fun SliderRow(label: String, value: Float, min: Float, max: Float, step:
         Text(label, color = colors.onSurface, modifier = Modifier.weight(1f))
         Text(format(value), color = colors.onSurfaceVariant, fontSize = 13.sp)
     }
+    FxSlider(value, min, max, step, onChange)
+}
+
+@Composable
+private fun FxSlider(value: Float, min: Float, max: Float, step: Float, onChange: (Float) -> Unit) {
     val steps = if (step > 0f) (((max - min) / step).roundToInt() - 1).coerceIn(0, 200) else 0
     OlbyineSlider(
         value = value.coerceIn(min, max),
         onValueChange = { v -> onChange(if (step > 0f) (min + ((v - min) / step).roundToInt() * step).coerceIn(min, max) else v) },
         valueRange = min..max,
         steps = steps,
-        quiet = true,
+        quiet = !iosLook(),
     )
 }
 
@@ -431,18 +473,18 @@ private fun StyleCard(
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Column(modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)) {
+    Column(modifier.clip(softCorner(14.dp)).clickable(onClick = onClick)) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(0.78f).clip(RoundedCornerShape(14.dp))
-                .border(if (selected) 2.dp else 1.dp, if (selected) colors.primary else colors.onSurface.copy(alpha = .1f), RoundedCornerShape(14.dp)),
+            Modifier.fillMaxWidth().aspectRatio(0.78f).clip(softCorner(14.dp))
+                .border(if (selected) 2.dp else 1.dp, if (selected) controlAccent() else colors.onSurface.copy(alpha = .1f), softCorner(14.dp)),
         ) { preview(selected) }
         Row(Modifier.padding(top = 6.dp, start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlyphIcon(style?.glyph ?: FxGlyphs.PLAIN, if (selected) colors.primary else colors.onSurfaceVariant, 14.dp)
+            GlyphIcon(style?.glyph ?: FxGlyphs.PLAIN, if (selected) controlAccent() else colors.onSurfaceVariant, 14.dp)
             Spacer(Modifier.width(5.dp))
             Text(
                 style?.label ?: "普通歌词",
                 fontSize = 13.sp,
-                color = if (selected) colors.primary else colors.onSurface,
+                color = if (selected) controlAccent() else colors.onSurface,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
             )

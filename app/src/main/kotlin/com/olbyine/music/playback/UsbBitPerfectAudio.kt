@@ -268,8 +268,29 @@ internal class BitPerfectOutputProvider(
     @Synchronized
     fun routedDeviceId(): Int? = activeOutput?.track?.routedDevice?.id
 
+    private fun dsdOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
+        val dsdRate = config.sampleRate * 16
+        val direct = runCatching { com.olbyine.music.playback.usb.UsbDirectAudioOutput.createDsd(config, dsdRate) }.getOrNull()
+        if (direct == null) {
+            com.olbyine.music.playback.usb.UsbAudioDriver.refuseDsd()
+            throw AudioOutputProvider.InitializationException(IllegalStateException("DSD 直通打不开"))
+        }
+        val driver = com.olbyine.music.playback.usb.UsbAudioDriver.state.value
+        AudioChainRuntime.publish(
+            dsdRate,
+            Integer.bitCount(config.channelMask),
+            config.encoding,
+            direct = true,
+            deviceName = driver.deviceName,
+            sessionId = config.audioSessionId,
+            encodingLabel = driver.dsd ?: "DSD",
+        )
+        return EnergyTapOutput(direct, config)
+    }
+
     @Synchronized
     override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
+        if (DsdFormat.matches(config)) return dsdOutput(config)
         if (com.olbyine.music.playback.usb.UsbAudioDriver.isReady && !com.olbyine.music.playback.usb.UsbAudioDriver.isClosing) {
             val direct = runCatching { com.olbyine.music.playback.usb.UsbDirectAudioOutput.create(config) }.getOrNull()
             if (direct != null) {
@@ -289,9 +310,11 @@ internal class BitPerfectOutputProvider(
         clearMixer()
         if (target != null && allowMixer) activateMixer(config, generation)
         return try {
-            val output = super.getAudioOutput(config)
+            // 系统答应按原格式输出给 USB 设备时不动格式
+            val system = if (ownedMixer == null) HiResOutput.systemConfig(config) else config
+            val output = super.getAudioOutput(system)
             val wrapped = if (output is AudioTrackAudioOutput) {
-                UsbOutput(output, config, generation)
+                UsbOutput(output, system, generation)
             } else {
                 UsbBitPerfectRuntime.publish(
                     UsbBitPerfectState(UsbBitPerfectStatus.FAILED, target?.productName?.toString(), "无法读取音频输出")
@@ -300,17 +323,17 @@ internal class BitPerfectOutputProvider(
             }
             activeOutput = wrapped as? UsbOutput
             AudioChainRuntime.publish(
-                config.sampleRate,
-                Integer.bitCount(config.channelMask),
-                config.encoding,
+                system.sampleRate,
+                Integer.bitCount(system.channelMask),
+                system.encoding,
                 direct = false,
                 deviceName = target?.productName?.toString(),
-                bufferBytes = config.bufferSize,
+                bufferBytes = system.bufferSize,
                 sessionId = config.audioSessionId,
                 offload = config.isOffload,
                 tunneling = config.isTunneling,
             )
-            EnergyTapOutput(EffectsOutput(wrapped, config), config)
+            EnergyTapOutput(EffectsOutput(HiResOutput.wrap(wrapped, config, system), config), config)
         } catch (error: AudioOutputProvider.InitializationException) {
             clearMixer()
             UsbBitPerfectRuntime.publish(

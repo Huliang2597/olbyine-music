@@ -84,16 +84,16 @@ class LyricGlyphCacheTest {
         }
         val largeText = DisplayMetrics().apply {
             density = 3f
-            scaledDensity = 3.9f
+            scaledDensity = 4.5f
         }
         val lowDensity = DisplayMetrics().apply {
             density = 2f
             scaledDensity = 2f
         }
 
-        assertEquals(16 * 1024 * 1024, LyricGlyphInk.Cache.recommendedBytesFor(normal))
-        assertEquals(24 * 1024 * 1024, LyricGlyphInk.Cache.recommendedBytesFor(largeText))
-        assertEquals(16 * 1024 * 1024, LyricGlyphInk.Cache.recommendedBytesFor(lowDensity))
+        assertEquals(20 * 1024 * 1024, LyricGlyphInk.Cache.recommendedBytesFor(normal))
+        assertEquals(40 * 1024 * 1024, LyricGlyphInk.Cache.recommendedBytesFor(largeText))
+        assertEquals(20 * 1024 * 1024, LyricGlyphInk.Cache.recommendedBytesFor(lowDensity))
     }
 
     private fun fill(

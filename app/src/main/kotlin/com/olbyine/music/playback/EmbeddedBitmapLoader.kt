@@ -7,6 +7,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
+import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.ListeningExecutorService
 import com.google.common.util.concurrent.MoreExecutors
@@ -26,9 +27,15 @@ internal class EmbeddedBitmapLoader(private val context: Context) : BitmapLoader
         BitmapFactory.decodeByteArray(data, 0, data.size) ?: throw IllegalArgumentException("unsupported image")
     }
 
-    override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> = executor.submit<Bitmap> {
+    override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
+        // 已经读过的马上给：排队再给的话，系统会先收到一份没有封面的媒体信息，锁屏上的封面就闪一下
+        cache.get(uri.toString())?.let { return Futures.immediateFuture(it) }
+        return executor.submit<Bitmap> { read(uri) }
+    }
+
+    private fun read(uri: Uri): Bitmap {
         val text = uri.toString()
-        cache.get(text)?.let { return@submit it }
+        cache.get(text)?.let { return it }
         val bytes = when {
             uri.scheme == "content" && uri.authority == authority ->
                 embeddedPicture(uri.lastPathSegment.orEmpty())
@@ -40,10 +47,11 @@ internal class EmbeddedBitmapLoader(private val context: Context) : BitmapLoader
         if (bytes == null) throw IllegalArgumentException("no artwork for $text")
         val bitmap = scaled(bytes, EDGE) ?: throw IllegalArgumentException("undecodable artwork for $text")
         cache.put(text, bitmap)
-        bitmap
+        return bitmap
     }
 
     private fun embeddedPicture(source: String): ByteArray? {
+        if (com.olbyine.music.data.RemoteCovers.handles(source)) return com.olbyine.music.data.RemoteCovers.bytes(source)
         val retriever = MediaMetadataRetriever()
         return try {
             if (source.startsWith("file://")) retriever.setDataSource(source.removePrefix("file://"))

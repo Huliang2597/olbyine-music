@@ -45,11 +45,11 @@ internal class LyricInkView(
     private val glyphInk: LyricGlyphInk.Cache =
         LyricGlyphInk.Cache.forLyrics(context.resources.displayMetrics),
 ) : View(context) {
-    private class Emphasis(val timing: AmllWordMotion.EmphasisTiming, val count: Int)
+    internal class Emphasis(val timing: AmllWordMotion.EmphasisTiming, val count: Int)
 
     private data class WordRetirement(val mediaTime: Long, val startedAt: Long)
 
-    private class Glyph(
+    internal class Glyph(
         val x: Float, val width: Float,
         val emphasis: Emphasis?, val index: Int,
         val animated: Boolean,
@@ -59,14 +59,29 @@ internal class LyricInkView(
     ) {
         val liftEnd: Double get() = liftStart + liftDuration.coerceAtLeast(1_000.0)
     }
-    private class Band(val top: Float, val bottom: Float, val baseline: Float) {
+    internal class Band(val top: Float, val bottom: Float, val baseline: Float) {
         val glyphs = ArrayList<Glyph>()
         var inkBounds = InkBounds(0f, 0f)
         var sweep: LyricSweepBand? = null
     }
-    private data class InkBounds(val left: Float, val width: Float)
+    internal data class InkBounds(val left: Float, val width: Float)
 
-    private class Block(
+    /** Horizontal extent of a voice, at rest and with the moving, glowing emphasis of its long words. */
+    internal class Reach {
+        var left = Float.POSITIVE_INFINITY
+        var right = Float.NEGATIVE_INFINITY
+        var glowLeft = Float.POSITIVE_INFINITY
+        var glowRight = Float.NEGATIVE_INFINITY
+
+        fun add(from: Float, to: Float, glow: Float) {
+            left = minOf(left, from)
+            right = maxOf(right, to)
+            glowLeft = minOf(glowLeft, from - glow)
+            glowRight = maxOf(glowRight, to + glow)
+        }
+    }
+
+    internal class Block(
         val text: String, val paint: TextPaint, val layout: StaticLayout, val x: Float, val y: Float,
         val scaleX: Float = 1f, rightAligned: Boolean? = null,
     ) {
@@ -84,6 +99,54 @@ internal class LyricInkView(
         }
         val pivotY = y + if (rightAligned == null) layout.height / 2f else layout.height.toFloat()
     }
+
+    /** Everything that decides how a row is laid out. */
+    internal data class RowKey(
+        val line: LyricLine?,
+        val credits: String,
+        val attribution: String,
+        val interlude: Boolean,
+        val word: Boolean,
+        val static: Boolean,
+        val translation: Boolean,
+        val pronunciation: Boolean,
+        val fontWeight: Int,
+        val backgroundAbove: Boolean,
+        val backgroundVisible: Boolean,
+        val typography: LyricTypography,
+        val typefaceRevision: Int,
+        val width: Int,
+    ) {
+        private val hash = (((line?.begin.hashCode() * 31 + line?.main?.text.hashCode()) * 31 + width) * 31 +
+            (if (translation) 1 else 0) + (if (pronunciation) 2 else 0) + (if (backgroundVisible) 4 else 0)) * 31 +
+            typography.mainTextSizeSp.hashCode()
+
+        override fun hashCode(): Int = hash
+    }
+
+    /** The finished layout of a row. Only one view uses it at a time. */
+    internal class MeasuredRow(
+        val key: RowKey,
+        val blocks: List<Block>,
+        val mainReach: Reach,
+        val backingReach: Reach,
+        val mainSweep: LyricSweepTrack?,
+        val backingSweep: LyricSweepTrack?,
+        val mainReadingSweep: LyricSweepTrack?,
+        val backingReadingSweep: LyricSweepTrack?,
+        val foregroundPivotX: Float,
+        val foregroundPivotY: Float,
+        val backingPivotX: Float,
+        val backingPivotY: Float,
+        val backingWrapperPivotY: Float,
+        val backgroundAboveHeightPx: Float,
+        val backgroundContentHeightPx: Float,
+        val collapsedContentHeight: Int,
+        val expandedContentHeight: Int,
+        val effectInkOutset: Float,
+        val mainGlowStart: Double,
+        val backingGlowStart: Double,
+    )
 
     private class TimedCell(
         val main: Block, val reading: Block?, val ruby: Block?, val columnLeft: Float, columnWidth: Float,
@@ -278,6 +341,21 @@ internal class LyricInkView(
     private val glyphBounds = RectF()
     private val blocks = ArrayList<Block>(6)
     private var keepGlyphTextures = false
+    private var inkWork: LyricGlyphInk.Cache.RowWork? = null
+
+    /** Whether nobody can see this row yet, so its first drawing can wait for the glyph worker. */
+    var outOfSight: (LyricInkView) -> Boolean = { false }
+
+    /** What this row paints beside its text changed without a new frame from the list. */
+    var onReachChanged: () -> Unit = {}
+    private var mainReach = Reach()
+    private var backingReach = Reach()
+
+    /** Measured rows shared by the list, or null where every row measures itself. */
+    var measuredRows: LyricRowStore? = null
+    private var measured: MeasuredRow? = null
+    private var retiringMotion = false
+    private var pressShownUntil = 0L
     private var mainSweep: LyricSweepTrack? = null
     private var backingSweep: LyricSweepTrack? = null
     private var mainReadingSweep: LyricSweepTrack? = null
@@ -376,13 +454,7 @@ internal class LyricInkView(
         if (!sameLine || wordModeChanged) {
             mainRetirement = null
             backingRetirement = null
-            val voices = listOfNotNull(line?.main, line?.background)
-            hasTranslation = voices.any { it.translation.isNotBlank() && !it.translation.equals(it.text, true) }
-            hasPronunciation = voices.any { voice ->
-                voice.pronunciation.isNotBlank() || timing == "Word" &&
-                    voice.tokens.any { it.isTimed && it.text.isNotBlank() } &&
-                    voice.tokens.any { it.pronunciation.isNotBlank() }
-            }
+            detectAnnotations(line, timing)
         }
         if (!structuralLayoutChanged) {
             setAnnotations(translation, pronunciation)
@@ -398,10 +470,7 @@ internal class LyricInkView(
         showPronunciation = hasPronunciation && pronunciation
         lyricFontWeight = fontWeight
         this.backgroundAbove = backgroundAbove
-        hasBackground = line?.background?.let { voice ->
-            voice.text.isNotBlank() || voice.tokens.any { it.text.isNotBlank() } ||
-                isStatic && (voice.translation.isNotBlank() || voice.pronunciation.isNotBlank())
-        } == true
+        hasBackground = showsBackground(line)
         if (!sameLine) {
             removeCallbacks(finishBackingExit)
             releaseGlyphTextures()
@@ -426,6 +495,21 @@ internal class LyricInkView(
         if (background !== nextBackground) background = nextBackground
         invalidateLayout()
     }
+
+    private fun detectAnnotations(line: LyricLine?, timing: String) {
+        val voices = listOfNotNull(line?.main, line?.background)
+        hasTranslation = voices.any { it.translation.isNotBlank() && !it.translation.equals(it.text, true) }
+        hasPronunciation = voices.any { voice ->
+            voice.pronunciation.isNotBlank() || timing == "Word" &&
+                voice.tokens.any { it.isTimed && it.text.isNotBlank() } &&
+                voice.tokens.any { it.pronunciation.isNotBlank() }
+        }
+    }
+
+    private fun showsBackground(line: LyricLine?): Boolean = line?.background?.let { voice ->
+        voice.text.isNotBlank() || voice.tokens.any { it.text.isNotBlank() } ||
+            isStatic && (voice.translation.isNotBlank() || voice.pronunciation.isNotBlank())
+    } == true
 
     fun setAnnotations(translation: Boolean, pronunciation: Boolean): Boolean {
         val nextTranslation = hasTranslation && translation
@@ -533,9 +617,99 @@ internal class LyricInkView(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
-        if (width > 0 && builtWidth != width) traced("LyricKt.rowLayout") { build(width) }
+        buildAhead(width)
         val reveal = if (backgroundAbove) currentBackingReveal(SystemClock.uptimeMillis()) else 1f
         setMeasuredDimension(width, resolveSize(contentHeight(reveal), heightMeasureSpec))
+    }
+
+    /** Measures a bound row for [width]. A prefetched row is then complete before it is attached. */
+    fun buildAhead(width: Int) {
+        if (width > 0 && builtWidth != width) traced("LyricKt.rowLayout") { build(width) }
+    }
+
+    internal fun rowKey(width: Int): RowKey = RowKey(
+        line, credits, creditsAttribution, interlude, isWord, isStatic, showTranslation, showPronunciation,
+        lyricFontWeight, backgroundAbove, backgroundVisible, typography, typefaceRevision, width,
+    )
+
+    /** Takes over what decides the layout of a row. For the worker's own view, which never draws. */
+    internal fun configureFor(request: LyricRowStore.Request) {
+        line = request.line
+        credits = request.credits
+        creditsAttribution = request.attribution
+        interlude = false
+        isWord = request.timing == "Word"
+        isStatic = request.timing == "None"
+        detectAnnotations(request.line, request.timing)
+        showTranslation = hasTranslation && request.translation
+        showPronunciation = hasPronunciation && request.pronunciation
+        lyricFontWeight = request.fontWeight
+        backgroundAbove = request.backgroundAbove
+        hasBackground = showsBackground(request.line)
+        backgroundVisible = hasBackground && isStatic
+        typography = request.typography
+        typefaceRevision = request.typefaceRevision
+    }
+
+    /** A timed row with a harmony has a second layout, used while the harmony is open. */
+    internal val opensBackground: Boolean get() = hasBackground && !backgroundVisible
+
+    internal fun openBackground() {
+        backgroundVisible = true
+    }
+
+    internal fun measureRow(key: RowKey): MeasuredRow {
+        layoutRow(key.width)
+        return captureRow(key)
+    }
+
+    private fun captureRow(key: RowKey) = MeasuredRow(
+        key, ArrayList(blocks), mainReach, backingReach, mainSweep, backingSweep, mainReadingSweep,
+        backingReadingSweep, foregroundPivotX, foregroundPivotY, backingPivotX, backingPivotY, backingWrapperPivotY,
+        backgroundAboveHeightPx, backgroundContentHeightPx, collapsedContentHeight, expandedContentHeight,
+        effectInkOutset, mainGlowStart, backingGlowStart,
+    )
+
+    private fun adoptRow(row: MeasuredRow) {
+        measured = row
+        blocks.clear()
+        blocks.addAll(row.blocks)
+        mainReach = row.mainReach
+        backingReach = row.backingReach
+        mainSweep = row.mainSweep
+        backingSweep = row.backingSweep
+        mainReadingSweep = row.mainReadingSweep
+        backingReadingSweep = row.backingReadingSweep
+        foregroundPivotX = row.foregroundPivotX
+        foregroundPivotY = row.foregroundPivotY
+        backingPivotX = row.backingPivotX
+        backingPivotY = row.backingPivotY
+        backingWrapperPivotY = row.backingWrapperPivotY
+        backgroundAboveHeightPx = row.backgroundAboveHeightPx
+        backgroundContentHeightPx = row.backgroundContentHeightPx
+        collapsedContentHeight = row.collapsedContentHeight
+        expandedContentHeight = row.expandedContentHeight
+        effectInkOutset = row.effectInkOutset
+        mainGlowStart = row.mainGlowStart
+        backingGlowStart = row.backingGlowStart
+    }
+
+    /** Leaves the measured row to whichever view needs it next. */
+    private fun giveRowBack() {
+        releaseGlyphTextures()
+        val row = measured ?: return
+        measured = null
+        measuredRows?.give(row)
+    }
+
+    /** The list put this view aside. Its next use may be for another row. */
+    internal fun recycle() {
+        if (measuredRows == null) return
+        inkWork?.cancelled = true
+        inkWork = null
+        giveRowBack()
+        blocks.clear()
+        builtWidth = -1
     }
 
     private fun contentHeight(backingReveal: Float): Int = when {
@@ -574,6 +748,7 @@ internal class LyricInkView(
         val backingInkChanged = backingInk.set(backingActive && (emphasized || inActiveRange), now, shouldSnap)
         if (shouldSnap || highlightBacking != backingHighlighted) {
             backingRetirement = if (!shouldSnap && !highlightBacking) WordRetirement(position, now) else null
+            if (backingRetirement != null) retiringMotion = true
         }
         backingHighlighted = highlightBacking
         if (shouldSnap) {
@@ -583,6 +758,7 @@ internal class LyricInkView(
         } else {
             if (foregroundActive != this.emphasized) {
                 mainRetirement = if (foregroundActive) null else WordRetirement(position, now)
+                if (!foregroundActive) retiringMotion = true
             }
             // AMLL applies its stagger to position and XBG slide, while scale starts on the state event.
             lineScale.retarget(target, now, 0L, LyricSpring.scale, units = 100f)
@@ -722,12 +898,15 @@ internal class LyricInkView(
         super.onAttachedToWindow()
         if (effectLayer != null) invalidate()
         if (!backingTargetVisible && backgroundVisible) scheduleBackingExit()
+        if (inkWork == null) prepareInk()
     }
 
     override fun onDetachedFromWindow() {
         removeCallbacks(finishBackingExit)
         keepGlyphTextures = false
         releaseGlyphTextures()
+        inkWork?.cancelled = true
+        inkWork = null
         if (Build.VERSION.SDK_INT >= 31) effectLayer?.clear()
         super.onDetachedFromWindow()
     }
@@ -737,6 +916,89 @@ internal class LyricInkView(
         val release = keepGlyphTextures && !isVisible
         keepGlyphTextures = isVisible
         if (release) releaseGlyphTextures()
+        if (isVisible && inkWork == null) prepareInk()
+    }
+
+    /** Draws missing glyphs on a worker. Until they arrive, only a row out of sight skips its drawing. */
+    private fun prepareInk() {
+        inkWork?.cancelled = true
+        inkWork = null
+        if (isStatic || !canPrepareInk) return
+        val inks = ArrayList<LyricGlyphInk>()
+        for (block in blocks) for (band in block.bands) for (glyph in band.glyphs) inks += glyph.ink
+        if (inks.isEmpty()) return
+        inkWork = glyphInk.prepareBodies(inks) { finished ->
+            if (inkWork === finished) finishInk()
+        }
+    }
+
+    /** Glyph workers need a host on the main thread whose rows are drawn by the GPU. */
+    var canPrepareInk = false
+
+    /** Draws a waiting row with the next frame. The draw pass completes whatever the worker has not. */
+    fun finishInk() {
+        if (inkWork == null) return
+        inkWork = null
+        invalidate()
+    }
+
+    val inkWaiting: Boolean get() = inkWork != null
+
+    private fun measureReach() {
+        mainReach = Reach()
+        backingReach = Reach()
+        for (block in blocks) {
+            val reach = if (block.backing) backingReach else mainReach
+            val em = block.paint.textSize
+            // Glyph textures end here, which also covers the overhang of a plain text layout.
+            val pad = maxOf(em * .25f, 3f) + 2f
+            if (block.bands.isEmpty()) {
+                val badge = if (block.attribution) dp(18f) else 0f
+                for (row in 0 until block.layout.lineCount) {
+                    reach.add(block.x + (block.layout.getLineLeft(row) - pad) * block.scaleX - badge,
+                        block.x + (block.layout.getLineRight(row) + pad) * block.scaleX + badge, 0f)
+                }
+            } else for (band in block.bands) {
+                if (band.glyphs.isEmpty()) continue
+                val glow = if (band.glyphs.any { it.emphasis != null }) em * INK_OVERFLOW_EM * block.scaleX else 0f
+                reach.add(block.x + (band.inkBounds.left - pad) * block.scaleX,
+                    block.x + (band.inkBounds.left + band.inkBounds.width + pad) * block.scaleX, glow)
+            }
+        }
+    }
+
+    /** Whether anything this row paints now can cross into the strips left of [from] or right of [to]. */
+    fun reachesBeyond(from: Float, to: Float, now: Long): Boolean {
+        if (now < pressShownUntil) {
+            val inset = pressInsetFor(width)
+            if (inset < from || width - inset > to) return true
+        }
+        val mainMoving = !reduceMotion && (emphasized && position > mainGlowStart || retiringMotion)
+        if (crosses(mainReach, mainMoving, from, to, foregroundPivotX, currentScale(now))) return true
+        if (!backgroundVisible) return false
+        val backingMoving = !reduceMotion && (backingHighlighted && position > backingGlowStart || retiringMotion)
+        // A harmony grows from its aligned edge. Both ends of that movement bound every step between them.
+        return crosses(backingReach, backingMoving, from, to, backingPivotX, 1f) ||
+            crosses(backingReach, backingMoving, from, to, backingPivotX, .6f)
+    }
+
+    private fun crosses(reach: Reach, moving: Boolean, from: Float, to: Float, pivot: Float, scale: Float): Boolean {
+        val left = (if (moving) reach.glowLeft else reach.left) - blurOutset
+        val right = (if (moving) reach.glowRight else reach.right) + blurOutset
+        if (left > right) return false
+        if (left < from || right > to) return true
+        if (isStatic || line == null || scale == 1f) return false
+        return pivot + (left - pivot) * scale < from || pivot + (right - pivot) * scale > to
+    }
+
+    override fun drawableStateChanged() {
+        super.drawableStateChanged()
+        if (background == null) return
+        val shown = isPressed || isHovered || isFocused
+        if (!shown && pressShownUntil == 0L) return
+        // The highlight fades for a moment after the touch ends.
+        pressShownUntil = if (shown) Long.MAX_VALUE else SystemClock.uptimeMillis() + PRESS_FADE_MS
+        onReachChanged()
     }
 
     private fun releaseGlyphTextures(backingOnly: Boolean = false) {
@@ -1352,7 +1614,24 @@ internal class LyricInkView(
 
     private fun build(width: Int) {
         builtWidth = width
-        releaseGlyphTextures()
+        giveRowBack()
+        val store = measuredRows
+        val key = if (store == null) null else rowKey(width)
+        val ready = if (store == null || key == null) null else store.take(key)
+        if (ready != null) adoptRow(ready) else LyricWork.timed(LyricWork.rows, LyricWork.rowNanos) {
+            layoutRow(width)
+            if (store != null && key != null) {
+                measured = captureRow(key)
+                store.own(key)
+            }
+        }
+        applyRowEffectProperties()
+        updateContentDescription()
+        prepareInk()
+    }
+
+    /** Measures the row without touching the view itself, so a worker can run it on a view of its own. */
+    private fun layoutRow(width: Int) {
         blocks.clear()
         mainSweep = null
         backingSweep = null
@@ -1535,9 +1814,7 @@ internal class LyricInkView(
                 }
             }
         }
-        applyRowEffectProperties()
-        updateContentDescription()
-
+        measureReach()
     }
 
     private fun applyStaticColors() {
@@ -1895,6 +2172,11 @@ internal class LyricInkView(
 
     override fun onDraw(canvas: Canvas) {
         if (interlude) return
+        if (inkWork != null) {
+            // The finished worker invalidates this row, and the list does when the row comes into sight first.
+            if (canvas.isHardwareAccelerated && outOfSight(this)) return
+            inkWork = null
+        }
         traced("LyricKt.inkDraw") { drawLyric(canvas) }
     }
 
@@ -2017,6 +2299,7 @@ internal class LyricInkView(
         }
         if (activeVoiceBacking != null) canvas.restoreToCount(activeVoiceSaved)
         canvas.restoreToCount(saved)
+        retiringMotion = hasRetiringMotion
         if (!reduceMotion && (hasRetiringMotion || expandingBacking ||
                 lineScale.moving() || (backgroundVisible && backingLineScale.moving()) ||
                 mainInk.moving(now) || backingInk.moving(now) ||
@@ -2148,6 +2431,7 @@ internal class LyricInkView(
             "‥…、。「」『』【】〔〗！（），．：；？［］｛｝"
         val inlineAlignmentLetter = Regex("[\\p{L}\\p{N}]")
         const val BACKGROUND_OPACITY_MS = 300L
+        const val PRESS_FADE_MS = 1_000L
         const val BACKGROUND_EXIT_CHECK_MS = 50L
         val wordSpace = Regex("[\\s\\p{Z}]+")
         val wordAndSpace = Regex("[\\s\\p{Z}]+|[^\\s\\p{Z}]+")

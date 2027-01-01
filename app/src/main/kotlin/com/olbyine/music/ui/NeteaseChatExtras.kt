@@ -44,7 +44,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
@@ -66,7 +65,6 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -81,7 +79,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -149,7 +146,7 @@ internal fun ChatMenuSheet(client: NeteaseClient, thread: NeteaseThread, onDismi
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     val openProfile = LocalNeteaseProfile.current
-    val toast: (String) -> Unit = { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
+    val toast: (String) -> Unit = { notice(context, it) }
     val blockPrefs = remember { context.getSharedPreferences("netease_blocked", Context.MODE_PRIVATE) }
     var page by remember { mutableStateOf(ChatMenuPage.MAIN) }
     var busy by remember { mutableStateOf(false) }
@@ -184,7 +181,7 @@ internal fun ChatMenuSheet(client: NeteaseClient, thread: NeteaseThread, onDismi
                             UrlImage(thread.avatarUrl, Modifier.size(44.dp).clip(CircleShape).background(colors.surfaceContainerHighest))
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(NeteaseRemarks.display(thread.userId, thread.nickname), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(NeteaseRemarks.display(thread.userId, thread.nickname), style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (remark.isNotBlank()) Text("昵称：${thread.nickname}", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1)
                             }
                             val f = followed
@@ -207,7 +204,7 @@ internal fun ChatMenuSheet(client: NeteaseClient, thread: NeteaseThread, onDismi
                         ChatMenuRow(Icons.Rounded.Delete, "删除聊天记录", danger = true) { page = ChatMenuPage.CLEAR }
                     }
                     ChatMenuPage.REMARK -> {
-                        Text("设置备注名", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("设置备注名", style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold))
                         Spacer(Modifier.height(4.dp))
                         Text("备注只保存在这台手机上，网易云没有开放备注同步", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         Spacer(Modifier.height(10.dp))
@@ -223,7 +220,7 @@ internal fun ChatMenuSheet(client: NeteaseClient, thread: NeteaseThread, onDismi
                         }
                     }
                     ChatMenuPage.BLOCK -> {
-                        Text(if (blocked) "把 ${thread.nickname} 移出黑名单？" else "把 ${thread.nickname} 加入黑名单？", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(if (blocked) "把 ${thread.nickname} 移出黑名单？" else "把 ${thread.nickname} 加入黑名单？", style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold))
                         Spacer(Modifier.height(6.dp))
                         Text(
                             if (blocked) "移出后对方可以重新给你发私信、评论你的内容" else "拉黑后对方无法给你发私信，也不能评论你的动态和歌单",
@@ -232,7 +229,7 @@ internal fun ChatMenuSheet(client: NeteaseClient, thread: NeteaseThread, onDismi
                         Spacer(Modifier.height(14.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PillButton("取消", { page = ChatMenuPage.MAIN }, style = PillStyle.TONAL, enabled = !busy, modifier = Modifier.weight(1f))
-                            PillButton(if (busy) "处理中…" else if (blocked) "移出" else "拉黑", {
+                            PillButton(if (blocked) "移出" else "拉黑", busyText = "处理中…".takeIf { busy }, onClick = {
                                 val target = !blocked
                                 run({ client.setBlocked(thread.userId, target) }, if (target) "已加入黑名单" else "已移出黑名单") {
                                     blocked = target
@@ -243,33 +240,34 @@ internal fun ChatMenuSheet(client: NeteaseClient, thread: NeteaseThread, onDismi
                         }
                     }
                     ChatMenuPage.REPORT -> {
-                        Text("举报 ${thread.nickname}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("举报 ${thread.nickname}", style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold))
                         Spacer(Modifier.height(8.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             ReportReasons.forEach { item ->
                                 val selected = item == reason
-                                val bg by animateColorAsState(if (selected) colors.error.copy(alpha = .14f) else colors.onSurface.copy(alpha = .06f), label = "reportBg")
-                                val ink by animateColorAsState(if (selected) colors.error else colors.onSurface, label = "reportInk")
-                                Text(item, Modifier.clip(RoundedCornerShape(50)).background(bg).clickable { reason = item }.padding(horizontal = 14.dp, vertical = 8.dp),
+                                val bg by animateColorAsState(if (selected) destructiveColor().copy(alpha = .14f) else colors.onSurface.copy(alpha = .06f), label = "reportBg")
+                                val ink by animateColorAsState(if (selected) destructiveColor() else colors.onSurface, label = "reportInk")
+                                if (vendorSettings()) VendorChip(item, selected, subtle = true) { reason = item }
+                                else Text(item, Modifier.glassPlate(bg, shape = RoundedCornerShape(50), live = false).clickable { reason = item }.padding(horizontal = 14.dp, vertical = 8.dp),
                                     style = MaterialTheme.typography.labelLarge, color = ink)
                             }
                         }
                         Spacer(Modifier.height(14.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PillButton("取消", { page = ChatMenuPage.MAIN }, style = PillStyle.TONAL, enabled = !busy, modifier = Modifier.weight(1f))
-                            PillButton(if (busy) "提交中…" else "提交举报", {
+                            PillButton("提交举报", busyText = "提交中…".takeIf { busy }, onClick = {
                                 run({ client.reportUser(thread.userId, reason) }, "举报已提交") { onDismiss() }
                             }, icon = Icons.Rounded.Report, enabled = !busy, modifier = Modifier.weight(1f))
                         }
                     }
                     ChatMenuPage.CLEAR -> {
-                        Text("删除和 ${thread.nickname} 的聊天记录？", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("删除和 ${thread.nickname} 的聊天记录？", style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold))
                         Spacer(Modifier.height(6.dp))
                         Text("只删除你这边的记录，对方仍能看到；删除后无法恢复", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                         Spacer(Modifier.height(14.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PillButton("取消", { page = ChatMenuPage.MAIN }, style = PillStyle.TONAL, enabled = !busy, modifier = Modifier.weight(1f))
-                            PillButton(if (busy) "删除中…" else "删除", {
+                            PillButton("删除", busyText = "删除中…".takeIf { busy }, onClick = {
                                 run({ client.deleteConversation(thread.userId) }, "聊天记录已删除") { onCleared(); onDismiss() }
                             }, icon = Icons.Rounded.Delete, enabled = !busy, modifier = Modifier.weight(1f))
                         }
@@ -284,15 +282,15 @@ internal fun ChatMenuSheet(client: NeteaseClient, thread: NeteaseThread, onDismi
 @Composable
 private fun ChatMenuRow(icon: ImageVector, label: String, danger: Boolean = false, trailing: String? = null, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val tint = if (danger) colors.error else colors.onSurface
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val tint = if (danger) destructiveColor() else colors.onSurface
+    LibraryListRow(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick),
+        PaddingValues(horizontal = 8.dp, vertical = 13.dp),
     ) {
-        Icon(icon, null, Modifier.size(22.dp), tint = tint)
+        StyledIcon(icon, null, Modifier.size(22.dp), tint = tint)
         Spacer(Modifier.width(14.dp))
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = tint)
-        if (trailing != null) Text(trailing, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, Modifier.weight(1f), style = libraryTitleStyle(), color = tint)
+        if (trailing != null) Text(trailing, style = librarySummaryStyle(), color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -310,8 +308,8 @@ internal fun ChatPlusPanel(onMusic: () -> Unit, onCurrent: (() -> Unit)?, onToge
 private fun PlusTile(icon: ImageVector, label: String, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.width(76.dp).clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(58.dp).clip(RoundedCornerShape(18.dp)).background(colors.onSurface.copy(alpha = .07f)), contentAlignment = Alignment.Center) {
-            Icon(icon, label, Modifier.size(26.dp), tint = colors.onSurface)
+        Box(Modifier.size(58.dp).clip(softCorner(18.dp)).background(colors.onSurface.copy(alpha = .07f)), contentAlignment = Alignment.Center) {
+            StyledIcon(icon, label, Modifier.size(26.dp), tint = colors.onSurface)
         }
         Spacer(Modifier.height(6.dp))
         Text(label, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, maxLines = 1)
@@ -345,14 +343,15 @@ internal fun ResourcePickerSheet(client: NeteaseClient, onDismiss: () -> Unit, o
     }
     GlassBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().heightIn(min = 420.dp).padding(horizontal = 20.dp)) {
-            Text("发送音乐", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text("发送音乐", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold))
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ResourceTab.entries.forEach { item ->
                     val selected = item == tab
-                    val bg by animateColorAsState(if (selected) colors.primary else colors.onSurface.copy(alpha = .06f), label = "resTab")
-                    val ink by animateColorAsState(if (selected) colors.onPrimary else colors.onSurface, label = "resTabInk")
-                    Text(item.label, Modifier.clip(RoundedCornerShape(50)).background(bg).clickable { tab = item }.padding(horizontal = 16.dp, vertical = 8.dp),
+                    val bg by animateColorAsState(if (selected) controlAccent() else colors.onSurface.copy(alpha = .06f), label = "resTab")
+                    val ink by animateColorAsState(if (selected) onControlAccent() else colors.onSurface, label = "resTabInk")
+                    if (vendorSettings()) VendorChip(item.label, selected) { tab = item }
+                    else Text(item.label, Modifier.glassPlate(bg, shape = RoundedCornerShape(50), live = false).clickable { tab = item }.padding(horizontal = 16.dp, vertical = 8.dp),
                         style = MaterialTheme.typography.labelLarge, color = ink)
                 }
             }
@@ -366,19 +365,19 @@ internal fun ResourcePickerSheet(client: NeteaseClient, onDismiss: () -> Unit, o
                         if (keyword.isBlank()) "输入关键词搜索" else "没有找到结果",
                         Modifier.fillMaxWidth().padding(30.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
                     )
-                    else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
+                    else -> LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
                         items(list, key = { "${it.type}${it.id}" }) { item ->
-                            Row(
-                                Modifier.fillMaxWidth().animateItem().clip(RoundedCornerShape(12.dp)).clickable { onPick(item.type, item.id, item.title) }.padding(horizontal = 6.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                            LibraryListRow(
+                                Modifier.fillMaxWidth().animateItem().clip(RoundedCornerShape(12.dp)).clickable { onPick(item.type, item.id, item.title) },
+                                PaddingValues(horizontal = 6.dp, vertical = 7.dp),
                             ) {
                                 UrlImage(item.cover, Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)).background(colors.surfaceContainerHighest))
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(item.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(item.title, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (item.subtitle.isNotBlank()) Text(item.subtitle, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                Icon(Icons.AutoMirrored.Rounded.Send, "发送", Modifier.size(18.dp), tint = colors.primary)
+                                StyledIcon(Icons.AutoMirrored.Rounded.Send, "发送", Modifier.size(18.dp), tint = colors.primary)
                             }
                         }
                     }

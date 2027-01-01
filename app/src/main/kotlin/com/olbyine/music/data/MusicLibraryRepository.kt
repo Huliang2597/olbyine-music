@@ -17,6 +17,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import com.olbyine.music.data.tags.SourceAccess
+import com.olbyine.music.data.tags.SourceEdit
+import com.olbyine.music.data.tags.SourceFile
+import com.olbyine.music.data.tags.SourceFileWriter
+import com.olbyine.music.data.tags.SourceFiles
+import com.olbyine.music.data.tags.SourceTagEditor
+import com.olbyine.music.data.tags.TagChange
+import com.olbyine.music.data.tags.TagEditException
+import com.olbyine.music.data.tags.sourceEditObstacle
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
@@ -69,6 +78,8 @@ class MusicLibraryRepository(private val context: Context) {
             runCatching { repairMisreadTags() }
             runCatching { repairFfmpegTracks() }
             runCatching { repairMissingDurations() }
+            runCatching { repairSyllableLyrics() }
+            runCatching { preferEmbedded() }
             runCatching { backfillComposers() }
             _composerScanDone.value = true
         }
@@ -129,6 +140,15 @@ class MusicLibraryRepository(private val context: Context) {
 
     var remoteHeaders: (String) -> Map<String, String> = { emptyMap() }
 
+    /** 正在读的这首网络歌曲；读标签的整个过程都在同一个线程里 */
+    private val remoteAudio = ThreadLocal<RemoteAudio>()
+
+    private fun isWebUri(uri: Uri) = uri.scheme == "http" || uri.scheme == "https"
+
+    private fun canReadDirectly(uri: Uri) = uri.scheme == "content" || uri.scheme == "file" || remoteAudio.get() != null
+
+    private fun openAudio(uri: Uri): java.io.InputStream? = remoteAudio.get()?.stream() ?: context.contentResolver.openInputStream(uri)
+
     suspend fun importWebDav(
         scan: suspend (onFound: (Int) -> Unit) -> List<WebDavAudio>,
         options: ImportOptions = ImportOptions(),
@@ -145,9 +165,16 @@ class MusicLibraryRepository(private val context: Context) {
             _importProgress.value = null
             return@withContext ImportReport(0, 0, listOf("这个文件夹里没有可导入的音乐"))
         }
-        val candidates = items.map { item ->
-            ImportCandidate(
-                uri = Uri.parse(item.entry.url),
+        val candidates = items.flatMap { item ->
+            val uri = Uri.parse(item.entry.url)
+            if (isIsoName(item.entry.name)) {
+                val tracks = runCatching {
+                    withRemote(uri) { sacdCandidates(uri, item.entry.name, item.entry.size, item.entry.contentType, item.folderId, item.folderPath, persist = false) }
+                }.getOrDefault(emptyList())
+                if (tracks.isNotEmpty()) return@flatMap tracks
+            }
+            listOf(ImportCandidate(
+                uri = uri,
                 name = item.entry.name,
                 size = item.entry.size,
                 mime = item.entry.contentType,
@@ -155,18 +182,14 @@ class MusicLibraryRepository(private val context: Context) {
                 folderPath = item.folderPath,
                 lyricUri = item.lyricUrl?.let(Uri::parse),
                 persist = false,
-            )
+            ))
         }
         runImport(candidates, options)
     }
 
     suspend fun importFolder(treeUri: Uri, options: ImportOptions = ImportOptions()): ImportReport = withContext(Dispatchers.IO) {
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(
-                treeUri,
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-        }
+        SourceFiles.persist(context, treeUri)
+        rememberTargets(listOf(ScanTarget(treeUri)))
         _importProgress.value = ImportProgress(0, 0, "正在扫描文件夹…")
         val errors = mutableListOf<String>()
         val candidates = runCatching { listTree(treeUri, errors) }.getOrElse { error ->
@@ -175,6 +198,8 @@ class MusicLibraryRepository(private val context: Context) {
         }
         runImport(candidates, options, errors)
     }
+
+    private val scanMemory by lazy { ScanMemory(File(context.filesDir, "scan_seen.bin")) }
 
     private val folderPrefs by lazy { context.getSharedPreferences("scan_folders", Context.MODE_PRIVATE) }
 
@@ -186,11 +211,15 @@ class MusicLibraryRepository(private val context: Context) {
      */
     fun removeFolder(uri: Uri) {
         val key = uri.toString()
-        val inUse = tracks.value.any { it.uri.startsWith("$key/document/") }
+        folderPrefs.edit()
+            .putStringSet(KEY_WHOLE, folderPrefs.getStringSet(KEY_WHOLE, emptySet()).orEmpty() - key)
+            .putStringSet(KEY_PARTS, folderPrefs.getStringSet(KEY_PARTS, emptySet()).orEmpty().filterNot { AutoScanScope.belongsTo(it, key) }.toSet())
+            .apply()
+        val inUse = tracks.value.any { it.uri.startsWith("$key/document/") } || key in DownloadLocation.usedTrees(context)
         if (inUse) {
             folderPrefs.edit().putStringSet("hidden", hiddenFolders() + key).apply()
         } else {
-            runCatching { context.contentResolver.releasePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            runCatching { context.contentResolver.releasePersistableUriPermission(uri, SourceFiles.READ_WRITE) }
             folderPrefs.edit().putStringSet("hidden", hiddenFolders() - key).apply()
         }
     }
@@ -204,15 +233,53 @@ class MusicLibraryRepository(private val context: Context) {
 
     fun grantFolder(uri: Uri) {
         folderPrefs.edit().putStringSet("hidden", hiddenFolders() - uri.toString()).apply()
-        runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        SourceFiles.persist(context, uri)
     }
 
-    private fun folderLabel(uri: Uri): String {
-        val id = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
-        val (volume, path) = id?.split(':', limit = 2)?.let { it.getOrNull(0) to it.getOrNull(1) } ?: (null to null)
-        if (volume != null && path != null) return (if (volume == "primary") "内部存储" else volume) + if (path.isBlank()) "" else "/$path"
-        return DocumentFile.fromTreeUri(context, uri)?.name?.takeIf(String::isNotBlank) ?: uri.lastPathSegment.orEmpty()
+    private fun folderLabel(uri: Uri): String = treeLabel(context, uri)
+
+    /** 记下每个文件夹是整个扫的，还是只挑了几个子文件夹，启动时自动扫描按同样的范围来 */
+    private fun rememberTargets(targets: List<ScanTarget>) {
+        val next = AutoScanScope.remember(
+            wholes = folderPrefs.getStringSet(KEY_WHOLE, emptySet()).orEmpty(),
+            parts = folderPrefs.getStringSet(KEY_PARTS, emptySet()).orEmpty(),
+            picked = targets.map { AutoScanScope.Pick(it.treeUri.toString(), it.documentId, it.name.orEmpty()) },
+        )
+        folderPrefs.edit().putStringSet(KEY_WHOLE, next.wholes).putStringSet(KEY_PARTS, next.parts).apply()
     }
+
+    private fun autoScanTargets(): List<ScanTarget> {
+        val wholes = folderPrefs.getStringSet(KEY_WHOLE, emptySet()).orEmpty()
+        val parts = folderPrefs.getStringSet(KEY_PARTS, emptySet()).orEmpty()
+        return grantedFolders().flatMap { folder ->
+            AutoScanScope.targets(folder.uri.toString(), wholes, parts)
+                .map { ScanTarget(folder.uri, it.documentId, it.name.ifBlank { folder.name.substringAfterLast('/') }) }
+        }
+    }
+
+    /**
+     * 启动软件时的自动扫描：安静地看一遍扫描列表里的文件夹，只导入没见过的文件。没有新歌就什么也不显示。
+     * [onFound] 在真正开始导入前调用，调用方在里面等手动导入结束。
+     */
+    suspend fun importNewSongs(options: ImportOptions, onFound: suspend (Int) -> Unit): ImportReport = withContext(Dispatchers.IO) {
+        val nothing = ImportReport(0, 0, emptyList())
+        val found = autoScanTargets().flatMap { target ->
+            runCatching { listTree(target.treeUri, mutableListOf(), target.documentId, target.name, quiet = true) }.getOrDefault(emptyList())
+        }
+        if (found.isEmpty()) return@withContext nothing
+        val known = mutex.withLock { queryAll() }.mapTo(HashSet()) { it.uri }
+        val fresh = found.distinctBy { it.key }.filter { it.key !in known && !scanMemory.has(it.key) }
+        if (fresh.isEmpty()) return@withContext nothing
+        onFound(fresh.size)
+        runImport(fresh, options)
+    }
+
+    /** 选作下载位置的文件夹默认不出现在扫描列表里，除非用户另外把它加进去 */
+    fun hideFolder(uri: Uri) {
+        folderPrefs.edit().putStringSet("hidden", hiddenFolders() + uri.toString()).apply()
+    }
+
+    fun isGranted(uri: Uri): Boolean = context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
 
     suspend fun subfolders(treeUri: Uri, documentId: String?): List<Pair<String, String>> = withContext(Dispatchers.IO) {
         val parent = documentId ?: DocumentsContract.getTreeDocumentId(treeUri)
@@ -236,6 +303,7 @@ class MusicLibraryRepository(private val context: Context) {
 
     suspend fun importFolders(targets: List<ScanTarget>, options: ImportOptions = ImportOptions()): ImportReport = withContext(Dispatchers.IO) {
         targets.forEach { grantFolder(it.treeUri) }
+        rememberTargets(targets)
         _importProgress.value = ImportProgress(0, 0, "正在扫描 ${targets.size} 个文件夹…")
         val errors = mutableListOf<String>()
         val candidates = targets.flatMap { target ->
@@ -251,7 +319,13 @@ class MusicLibraryRepository(private val context: Context) {
         runImport(candidates, options, errors)
     }
 
-    private fun listTree(treeUri: Uri, errors: MutableList<String>, startId: String? = null, startName: String? = null): List<ImportCandidate> {
+    private fun listTree(
+        treeUri: Uri,
+        errors: MutableList<String>,
+        startId: String? = null,
+        startName: String? = null,
+        quiet: Boolean = false,
+    ): List<ImportCandidate> {
         val resolver = context.contentResolver
         val rootId = startId ?: DocumentsContract.getTreeDocumentId(treeUri)
         val rootName = startName?.takeIf(String::isNotBlank) ?: DocumentFile.fromTreeUri(context, treeUri)?.name?.takeIf(String::isNotBlank) ?: "文件夹"
@@ -346,7 +420,7 @@ class MusicLibraryRepository(private val context: Context) {
                     )
                 }
             }
-            _importProgress.value = ImportProgress(0, result.size, "正在扫描文件夹…")
+            if (!quiet) _importProgress.value = ImportProgress(0, result.size, "正在扫描文件夹…")
         }
         return result
     }
@@ -379,7 +453,7 @@ class MusicLibraryRepository(private val context: Context) {
 
     /** TTA / TAK / WavPack / WMA / DTS 等系统读不了的格式，用 FFmpeg 读标签、时长和封面 */
     private fun readFfmpegMetadata(uri: Uri, fallbackName: String): Metadata? {
-        val probe = com.olbyine.music.playback.FfmpegAudio.probe(context, uri, fallbackName) ?: return null
+        val probe = com.olbyine.music.playback.FfmpegAudio.probe(context, uri, fallbackName, remoteAudio.get()) ?: return null
         val fromName = parseFileName(fallbackName)
         val (rawTitle, rawArtist, rawAlbum, rawAlbumArtist) = TagCharset.repair(listOf(
             probe.tag("title"),
@@ -387,7 +461,9 @@ class MusicLibraryRepository(private val context: Context) {
             probe.tag("album"),
             probe.tag("album_artist", "album artist", "albumartist"),
         ))
-        val lyrics = probe.tags.entries.firstOrNull { it.key.startsWith("lyrics") || it.key == "unsyncedlyrics" }?.value?.takeIf(String::isNotBlank)
+        // 自己读得出来的更准（分得清逐字和逐行），读不出来再用 FFmpeg 给的
+        val lyrics = runCatching { readEmbeddedLyrics(uri, fallbackName) }.getOrNull()
+            ?: EmbeddedLyrics.richest(probe.tags.filterKeys { "lyric" in it }.values.toList())
         return Metadata(
             title = rawTitle ?: fromName.title.ifBlank { fallbackName.substringBeforeLast('.').ifBlank { "未知歌曲" } },
             artist = rawArtist ?: fromName.artist ?: "未知艺术家",
@@ -403,7 +479,7 @@ class MusicLibraryRepository(private val context: Context) {
             bitsPerSample = probe.bits,
             bitrate = probe.bitrate,
             hasVideo = false,
-            embeddedLyrics = lyrics ?: runCatching { readEmbeddedLyrics(uri, fallbackName) }.getOrNull(),
+            embeddedLyrics = lyrics,
             codecMime = probe.codec.takeIf(String::isNotBlank)?.let { com.olbyine.music.playback.FfmpegAudio.mimeOf(it, probe.format) },
         )
     }
@@ -415,6 +491,11 @@ class MusicLibraryRepository(private val context: Context) {
         name?.substringAfterLast('.', "")?.lowercase(Locale.ROOT) in setOf("wav", "wave", "bwf", "rf64")
 
     private fun <T> withRandomReader(uri: Uri, block: (com.olbyine.music.playback.RandomReader) -> T?): T? {
+        remoteAudio.get()?.let { remote ->
+            return runCatching {
+                block(com.olbyine.music.playback.RandomReader(remote.length) { buffer, at -> remote.read(at, buffer.remaining()).also(buffer::put).size })
+            }.getOrNull()
+        }
         if (uri.scheme != "content" && uri.scheme != "file") return null
         return runCatching {
             context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
@@ -487,13 +568,14 @@ class MusicLibraryRepository(private val context: Context) {
     ): ImportReport {
         var skipped = 0
         var filtered = 0
+        val failed = HashSet<String>()
         val importedIds = mutableListOf<String>()
         try {
             val existing = mutex.withLock { queryAll() }
             val known = DuplicateIndex(existing)
             val fresh = mutableListOf<ImportCandidate>()
-            for (candidate in candidates.distinctBy { if (it.cueIndex > 0) "${it.uri}#cue=${it.cueIndex}" else it.uri.toString() }) {
-                val candidateUri = if (candidate.cueIndex > 0) "${candidate.uri}#cue=${candidate.cueIndex}" else candidate.uri.toString()
+            for (candidate in candidates.distinctBy { it.key }) {
+                val candidateUri = candidate.key
                 when {
                     known.hasUri(candidateUri) -> {
                         candidate.folderId?.let { folderId ->
@@ -521,7 +603,10 @@ class MusicLibraryRepository(private val context: Context) {
             val total = fresh.size
             _importProgress.value = ImportProgress(0, total, "正在读取歌曲信息…")
             val done = java.util.concurrent.atomic.AtomicInteger(0)
-            val gate = Semaphore(IMPORT_PARALLELISM)
+            // 网络歌曲的时间几乎都花在等服务器上，可以多开几个
+            val remote = fresh.any { isWebUri(it.uri) }
+            val gate = Semaphore(if (remote) REMOTE_PARALLELISM else IMPORT_PARALLELISM)
+            var shownAt = System.currentTimeMillis()
             val now = System.currentTimeMillis()
             var order = 0
             fresh.chunked(IMPORT_BATCH).forEach { batch ->
@@ -531,11 +616,15 @@ class MusicLibraryRepository(private val context: Context) {
                             gate.withPermit {
                                 if (candidate.persist) persistReadPermission(candidate.uri)
                                 val outcome = runCatching { readMetadata(candidate.uri, candidate.name) }
+                                // 歌词文件也在这里一起读好，写库时就不用一首一首等
+                                val embeddedUsable = outcome.getOrNull()?.embeddedLyrics?.let(::usableLyrics) == true
+                                val sidecar = candidate.lyricUri?.takeIf { outcome.isSuccess && !embeddedUsable }
+                                    ?.let { lyricUri -> runCatching { readTextLimited(lyricUri) } }
                                 val finished = done.incrementAndGet()
-                                if (finished % 8 == 0 || finished == total) {
+                                if (remote || finished % 8 == 0 || finished == total) {
                                     _importProgress.value = ImportProgress(finished, total, "正在读取歌曲信息…")
                                 }
-                                candidate to outcome
+                                ReadSong(candidate, outcome, embeddedUsable, sidecar)
                             }
                         }
                     }.awaitAll()
@@ -544,10 +633,11 @@ class MusicLibraryRepository(private val context: Context) {
                     val db = helper.writableDatabase
                     db.beginTransaction()
                     try {
-                        read.forEach { (candidate, outcome) ->
+                        read.forEach { (candidate, outcome, embeddedUsable, sidecarText) ->
                             val index = order++
                             val raw = outcome.getOrElse { error ->
                                 errors += "${candidate.name}：${error.message ?: "无法读取"}"
+                                failed += candidate.key
                                 return@forEach
                             }
                             val metadata = if (candidate.cueIndex > 0) raw.copy(
@@ -575,14 +665,14 @@ class MusicLibraryRepository(private val context: Context) {
                                 insertTrack(db, id, candidate, metadata, addedAt = now + index)
                             }.onFailure { error ->
                                 errors += "${candidate.name}：${error.message ?: "写入失败"}"
+                                failed += candidate.key
                             }.isSuccess
                             if (inserted) {
                                 known.addSong(metadata.title, metadata.artist, metadata.durationMs)
                                 importedIds += id
-                                val sidecar = candidate.lyricUri
-                                if (sidecar != null) {
-                                    runCatching { importSidecarIfMissing(candidate.uri, sidecar) }
-                                        .onFailure { error -> errors += "${displayName(sidecar)}：${error.message ?: "歌词读取失败"}" }
+                                if (sidecarText != null && !embeddedUsable) {
+                                    runCatching { importSidecarIfMissing(candidate.uri, sidecarText.getOrThrow()) }
+                                        .onFailure { error -> errors += "${candidate.lyricUri?.let(::displayName)}：${error.message ?: "歌词读取失败"}" }
                                 } else {
                                     metadata.embeddedLyrics?.let { text -> runCatching { storeEmbeddedLyrics(id, text) } }
                                 }
@@ -592,10 +682,18 @@ class MusicLibraryRepository(private val context: Context) {
                     } finally {
                         db.endTransaction()
                     }
+                    // 网络导入时间长，读好的先显示出来
+                    if (remote && System.currentTimeMillis() - shownAt > 3_000L) {
+                        refreshLocked()
+                        shownAt = System.currentTimeMillis()
+                    }
                 }
             }
+            // 读失败的不记，下次自动扫描再试；其余的（导入了的、重复的、太短的）以后都不算新歌
+            scanMemory.add(candidates.filter { !isWebUri(it.uri) && it.key !in failed }.map { it.key })
             _importProgress.value = ImportProgress(total, total, "正在写入音乐库…")
-            mutex.withLock { refreshLocked() }        } finally {
+            mutex.withLock { refreshLocked() }
+        } finally {
             _importProgress.value = null
         }
         return ImportReport(importedIds.size, skipped, errors, filtered, importedIds)
@@ -604,7 +702,7 @@ class MusicLibraryRepository(private val context: Context) {
     private fun insertTrack(db: SQLiteDatabase, id: String, candidate: ImportCandidate, metadata: Metadata, addedAt: Long) {
         val values = ContentValues().apply {
             put(COL_ID, id)
-            put(COL_URI, if (candidate.cueIndex > 0) "${candidate.uri}#cue=${candidate.cueIndex}" else candidate.uri.toString())
+            put(COL_URI, candidate.key)
             put(COL_TITLE, metadata.title)
             put(COL_ARTIST, metadata.artist)
             put(COL_ALBUM, metadata.album)
@@ -659,6 +757,7 @@ class MusicLibraryRepository(private val context: Context) {
         }.filterNot { it.second.startsWith("ncm://") }
         if (targets.isEmpty()) return@withContext 0
         val names = targets.associate { it.first to it.third }
+        if (!onlyMissing) RemoteCovers.forgetMissing()
         val gate = Semaphore(IMPORT_PARALLELISM)
         val done = java.util.concurrent.atomic.AtomicInteger(0)
         _importProgress.value = ImportProgress(0, targets.size, "正在扫描曲目信息…")
@@ -683,7 +782,11 @@ class MusicLibraryRepository(private val context: Context) {
                             val values = ContentValues()
                             if (metadata != null) values.putTags(metadata) else values.put(COL_TAGS_SCANNED, 1)
                             db.update(TABLE_TRACKS, values, "$COL_ID = ?", arrayOf(id))
-                            if (metadata != null) db.fillUnknownTags(id, names[id].orEmpty(), metadata)
+                            if (metadata != null) {
+                                metadata.codecMime?.let { db.update(TABLE_TRACKS, ContentValues().apply { put(COL_MIME, it) }, "$COL_ID = ?", arrayOf(id)) }
+                                db.fillUnknownTags(id, names[id].orEmpty(), metadata)
+                                metadata.embeddedLyrics?.takeIf { lacksLyrics(id) && usableLyrics(it) }?.let { storeEmbeddedLyrics(id, it) }
+                            }
                         }
                         db.setTransactionSuccessful()
                     } finally {
@@ -712,10 +815,14 @@ class MusicLibraryRepository(private val context: Context) {
         if (ids.isEmpty()) return@withContext
         mutex.withLock {
             val tracks = queryAll().filter { it.id in ids }
+            forgetFromScan(tracks)
             val db = helper.writableDatabase
             db.beginTransaction()
             try {
-                ids.forEach { db.delete(TABLE_TRACKS, "$COL_ID = ?", arrayOf(it)) }
+                ids.forEach {
+                    db.delete(TABLE_TRACKS, "$COL_ID = ?", arrayOf(it))
+                    keptLyricsFile(it).delete()
+                }
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
@@ -725,6 +832,9 @@ class MusicLibraryRepository(private val context: Context) {
             refreshLocked()
         }
     }
+
+    /** 从音乐库删掉的歌文件还在，记下来，免得启动时自动扫描又把它加回来（手动扫描仍然会） */
+    private fun forgetFromScan(tracks: List<Track>) = scanMemory.add(tracks.map { it.uri }.filter { it.startsWith("content://") })
 
     private class DuplicateIndex(tracks: List<Track>) {
         private val uris = tracks.mapTo(HashSet()) { it.uri }
@@ -760,6 +870,13 @@ class MusicLibraryRepository(private val context: Context) {
 
     data class ScanTarget(val treeUri: Uri, val documentId: String? = null, val name: String? = null)
 
+    private data class ReadSong(
+        val candidate: ImportCandidate,
+        val outcome: Result<Metadata>,
+        val embeddedUsable: Boolean,
+        val sidecarText: Result<String>?,
+    )
+
     private data class ImportCandidate(
         val uri: Uri,
         val name: String,
@@ -776,7 +893,10 @@ class MusicLibraryRepository(private val context: Context) {
         val cueTrackNumber: Int = 0,
         val cueStartMs: Long = 0L,
         val cueEndMs: Long = 0L,
-    )
+    ) {
+        /** 存进音乐库的地址；同一个音频拆出的分轨各有各的 */
+        val key: String get() = if (cueIndex > 0) "$uri#cue=$cueIndex" else uri.toString()
+    }
 
     suspend fun importLyrics(uris: List<Uri>, preferredTrackId: String? = null): ImportReport =
         withContext(Dispatchers.IO) {
@@ -821,6 +941,190 @@ class MusicLibraryRepository(private val context: Context) {
         }
     }
 
+    private fun isLocalFile(uri: String) = uri.startsWith("content://") || uri.startsWith("file://")
+
+    /** 能读到音频文件本身的：本地文件，以及网盘里的 */
+    private fun isOwnFile(uri: String) = isLocalFile(uri) || RemoteCovers.handles(uri)
+
+    private fun usableLyrics(raw: String): Boolean = runCatching { LyricsParser.parse(raw).lines.isNotEmpty() }.getOrDefault(false)
+
+    private fun embeddedLyricsOf(uri: String, name: String): String? {
+        if (!isOwnFile(uri)) return null
+        val target = Uri.parse(uri.substringBefore("#cue="))
+        if (isWebUri(target) && remoteAudio.get() == null) return runCatching { withRemote(target) { embeddedLyricsOf(uri, name) } }.getOrNull()
+        val raw = runCatching { readEmbeddedLyrics(target, name) }.getOrNull()
+            ?: if (com.olbyine.music.playback.FfmpegAudio.isFfmpegName(name)) runCatching { readFfmpegMetadata(target, name)?.embeddedLyrics }.getOrNull() else null
+        return raw?.takeIf(::usableLyrics)
+    }
+
+    /** 音频所在文件夹里的全部歌词文件：文件名 → 地址，逐字格式在前 */
+    private fun lyricFilesIn(uri: String, folderId: String?): List<Pair<String, Uri>> = runCatching {
+        val audio = Uri.parse(uri)
+        val files = when {
+            audio.scheme == "file" -> File(audio.path.orEmpty()).parentFile?.listFiles().orEmpty().map { it.name to Uri.fromFile(it) }
+            !DocumentsContract.isTreeUri(audio) -> emptyList()
+            else -> {
+                val parent = folderId?.let(Uri::parse)?.takeIf { runCatching { DocumentsContract.isTreeUri(it) }.getOrDefault(false) }
+                    ?.let(DocumentsContract::getDocumentId)
+                    ?: DocumentsContract.getDocumentId(audio).substringBeforeLast('/', "")
+                if (parent.isEmpty()) emptyList() else context.contentResolver.query(
+                    DocumentsContract.buildChildDocumentsUriUsingTree(audio, parent),
+                    arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                    null, null, null,
+                )?.use { cursor ->
+                    buildList {
+                        while (cursor.moveToNext()) {
+                            val id = cursor.getString(0) ?: continue
+                            add(cursor.getString(1).orEmpty() to DocumentsContract.buildDocumentUriUsingTree(audio, id))
+                        }
+                    }
+                }.orEmpty()
+            }
+        }
+        files.filter { isSupportedLyrics(it.first) }.sortedBy { lyricPriority(it.first) }
+    }.getOrDefault(emptyList())
+
+    private fun List<Pair<String, Uri>>.named(audioName: String) = filter { baseName(it.first).equals(baseName(audioName), ignoreCase = true) }
+
+    private fun lyricFilesOf(track: Track): List<Pair<String, Uri>> =
+        if (!isLocalFile(track.uri) || "#cue=" in track.uri) emptyList() else lyricFilesIn(track.uri, track.folderId).named(track.displayName)
+
+    private fun lyricFileText(uri: Uri): String? = runCatching { readTextLimited(uri) }.getOrNull()?.takeIf(::usableLyrics)
+
+    private fun keptLyricsFile(id: String) = File(File(context.filesDir, "kept-lyrics").apply { mkdirs() }, "$id.json")
+
+    private fun keptLyrics(id: String): StoredLyrics? = runCatching {
+        val json = org.json.JSONObject(keptLyricsFile(id).takeIf(File::exists)?.readText() ?: return null)
+        StoredLyrics(
+            lyrics = json.optString("lyrics"), wordLyrics = json.optString("words"), translationLyrics = json.optString("translation"),
+            romanLyrics = json.optString("roman"), source = json.optString("source"), format = json.optString("format"),
+            confidence = json.optDouble("confidence").takeUnless(Double::isNaN), instrumental = json.optBoolean("instrumental"),
+        )
+    }.getOrNull()
+
+    /** 这首歌能切换的歌词：音频内嵌、同文件夹的歌词文件，以及在线匹配或手动导入的那一份 */
+    suspend fun lyricChoices(id: String): List<LyricChoice> = withContext(Dispatchers.IO) {
+        val track = tracks.value.firstOrNull { it.id == id } ?: return@withContext emptyList()
+        if (!isOwnFile(track.uri)) return@withContext emptyList()
+        val stored = lyricsText(id)
+        val result = mutableListOf<LyricChoice>()
+        if (track.lyricsSource == "embedded" || embeddedLyricsOf(track.uri, track.displayName) != null) {
+            result += LyricChoice("embedded", "音频内嵌歌词", track.lyricsSource == "embedded")
+        }
+        lyricFilesOf(track).forEach { (name, uri) ->
+            val raw = lyricFileText(uri) ?: return@forEach
+            val selected = track.lyricsSource == "local" && raw == stored?.lines && result.none { it.selected }
+            result += LyricChoice("file:$uri", "同文件夹的 .${name.substringAfterLast('.').lowercase(Locale.ROOT)} 歌词", selected)
+        }
+        if (track.hasStoredLyrics(stored) && result.none { it.selected }) {
+            result += LyricChoice("other", track.lyricsSource.orEmpty(), true)
+        } else {
+            keptLyrics(id)?.let { result += LyricChoice("other", it.source, false) }
+        }
+        if (result.size == 1 && result.single().key == "other") emptyList() else result
+    }
+
+    private fun Track.hasStoredLyrics(text: StoredLyricsText?) =
+        lyricsInstrumental || !text?.lines.isNullOrBlank() || !text?.words.isNullOrBlank()
+
+    /** 切换到另一份歌词。在线匹配或手动导入的那份先存起来，之后还能切回来 */
+    suspend fun useLyrics(id: String, key: String): Boolean = withContext(Dispatchers.IO) {
+        val track = tracks.value.firstOrNull { it.id == id } ?: return@withContext false
+        val next = when {
+            key == "embedded" -> embeddedLyricsOf(track.uri, track.displayName)?.let { plainLyrics(it, "embedded") }
+            key.startsWith("file:") -> lyricFileText(Uri.parse(key.removePrefix("file:")))?.let { plainLyrics(it, "local") }
+            else -> keptLyrics(id)
+        } ?: return@withContext false
+        val keep = lyricChoices(id).any { it.key == "other" && it.selected }
+        val current = lyricsText(id)
+        mutex.withLock {
+            if (keep && current != null) {
+                keptLyricsFile(id).writeText(
+                    org.json.JSONObject()
+                        .put("lyrics", current.lines.orEmpty()).put("words", current.words.orEmpty())
+                        .put("translation", current.translation.orEmpty()).put("roman", current.romanization.orEmpty())
+                        .put("source", track.lyricsSource.orEmpty()).put("format", track.lyricsFormat.orEmpty())
+                        .put("confidence", track.lyricsConfidence).put("instrumental", track.lyricsInstrumental)
+                        .toString(),
+                )
+            }
+            writeLyricsLocked(id, next)
+            refreshLocked()
+        }
+        true
+    }
+
+    private fun plainLyrics(raw: String, source: String) = StoredLyrics(lyrics = raw, source = source, format = detectLyricsFormat(raw), confidence = 1.0)
+
+    /** 联网匹配歌词之前先看本地有没有：音频内嵌的优先，其次是同文件夹的歌词文件 */
+    suspend fun adoptLocalLyrics(track: Track): Boolean = withContext(Dispatchers.IO) {
+        val found = embeddedLyricsOf(track.uri, track.displayName)?.let { plainLyrics(it, "embedded") }
+            ?: lyricFilesOf(track).firstNotNullOfOrNull { lyricFileText(it.second) }?.let { plainLyrics(it, "local") }
+            ?: return@withContext false
+        storeLyrics(track.id, found)
+        true
+    }
+
+    private fun systemReadsCover(uri: String): Boolean {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, Uri.parse(uri.substringBefore("#cue=")))
+            isPicture(retriever.embeddedPicture)
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun isPicture(bytes: ByteArray?): Boolean {
+        if (bytes == null || bytes.isEmpty()) return false
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        return bounds.outWidth > 0 && bounds.outHeight > 0
+    }
+
+    /** 音频文件里有没有自带封面；系统读不出来的格式顺便把封面取出来存好，界面才显示得了 */
+    suspend fun hasOwnCover(track: Track): Boolean = withContext(Dispatchers.IO) {
+        val source = track.uri.substringBefore("#cue=")
+        // 网盘一时连不上时当作有，不急着换成网上匹配的
+        if (RemoteCovers.handles(source)) return@withContext runCatching { RemoteCovers.fetch(source) != null }.getOrDefault(true)
+        if (!isLocalFile(track.uri)) return@withContext false
+        if (systemReadsCover(track.uri)) return@withContext true
+        val picture = runCatching { readMetadata(Uri.parse(track.uri.substringBefore("#cue=")), track.displayName).picture }.getOrNull()
+        if (picture == null || !isPicture(picture)) return@withContext false
+        track.coverPath != null || runCatching { setCover(track.id, picture) }.isSuccess
+    }
+
+    /**
+     * 以前会用同文件夹的歌词盖过内嵌歌词、用联网匹配的封面盖过内嵌封面，已经入库的改回内嵌的；每个曲库只做一次。
+     * 歌词只改和同文件夹文件内容一样的（自动带进来的），封面只改没有手动编辑过的。
+     */
+    private suspend fun preferEmbedded() {
+        val prefs = context.getSharedPreferences("library_repairs", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("embedded_first", false)) return
+        val all = mutex.withLock { queryAll() }.filter { isLocalFile(it.uri) }
+        val folders = HashMap<String, List<Pair<String, Uri>>>()
+        val lyrics = all.filter { it.lyricsSource == "local" && "#cue=" !in it.uri }.mapNotNull { track ->
+            val embedded = embeddedLyricsOf(track.uri, track.displayName) ?: return@mapNotNull null
+            val stored = lyricsText(track.id)?.lines ?: return@mapNotNull null
+            val files = folders.getOrPut(track.folderId ?: track.uri.substringBeforeLast("%2F")) { lyricFilesIn(track.uri, track.folderId) }
+            if (files.named(track.displayName).any { lyricFileText(it.second) == stored }) track.id to embedded else null
+        }
+        val covers = all.filter { it.coverPath != null && it.editedAt == 0L && systemReadsCover(it.uri) }
+        if (lyrics.isNotEmpty() || covers.isNotEmpty()) mutex.withLock {
+            lyrics.forEach { (id, raw) -> runCatching { storeEmbeddedLyrics(id, raw) } }
+            covers.forEach { track ->
+                helper.writableDatabase.update(
+                    TABLE_TRACKS, ContentValues().apply { putNull(COL_COVER) }, "$COL_ID = ? AND $COL_EDITED_AT = 0", arrayOf(track.id),
+                )
+            }
+            covers.mapNotNull { it.coverPath }.distinct().forEach(::deleteUnusedCover)
+            refreshLocked()
+        }
+        prefs.edit().putBoolean("embedded_first", true).apply()
+    }
+
     suspend fun markLyricsLookup(id: String, status: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
             helper.writableDatabase.update(
@@ -850,6 +1154,8 @@ class MusicLibraryRepository(private val context: Context) {
 
     suspend fun backfillComposers(): Int = withContext(Dispatchers.IO) {
         val rows = mutex.withLock {
+            // 以前把 UTF-16 的作曲人解成了乱码（开头总是 ÿþ），重新读一遍
+            helper.writableDatabase.execSQL("UPDATE $TABLE_TRACKS SET $COL_COMPOSER = NULL WHERE $COL_COMPOSER LIKE 'ÿþ%' OR $COL_COMPOSER LIKE 'þÿ%'")
             helper.readableDatabase.rawQuery(
                 "SELECT $COL_ID, $COL_URI, $COL_DISPLAY_NAME FROM $TABLE_TRACKS WHERE $COL_COMPOSER IS NULL",
                 null,
@@ -861,7 +1167,7 @@ class MusicLibraryRepository(private val context: Context) {
             val updates = chunk.map { (id, uri, name) ->
                 val composer = runCatching {
                     val target = Uri.parse(uri)
-                    embeddedComposer(target) ?: run {
+                    if (isWebUri(target)) withRemote(target) { embeddedComposer(target) } else embeddedComposer(target) ?: run {
                         val retriever = MediaMetadataRetriever()
                         try {
                             retriever.setDataSource(context, target)
@@ -916,20 +1222,122 @@ class MusicLibraryRepository(private val context: Context) {
             mutex.withLock {
                 helper.writableDatabase.update(
                     TABLE_TRACKS,
-                    ContentValues().apply {
-                        put(COL_TITLE, title.trim().ifEmpty { "未知歌曲" })
-                        put(COL_ARTIST, artist.trim().ifEmpty { "未知艺术家" })
-                        put(COL_ALBUM, album.trim().ifEmpty { "未知专辑" })
-                        if (edited) put(COL_EDITED_AT, System.currentTimeMillis())
-                        put(COL_LYRICS_LOOKUP_AT, 0L)
-                        putNull(COL_LYRICS_LOOKUP_STATUS)
-                    },
+                    textValues(title, artist, album).apply { if (edited) put(COL_EDITED_AT, System.currentTimeMillis()) },
                     "$COL_ID = ?",
                     arrayOf(id),
                 )
                 refreshLocked()
             }
         }
+
+    private fun textValues(title: String, artist: String, album: String) = ContentValues().apply {
+        put(COL_TITLE, title.trim().ifEmpty { "未知歌曲" })
+        put(COL_ARTIST, artist.trim().ifEmpty { UNKNOWN_ARTIST })
+        put(COL_ALBUM, album.trim().ifEmpty { UNKNOWN_ALBUM })
+        put(COL_LYRICS_LOOKUP_AT, 0L)
+        putNull(COL_LYRICS_LOOKUP_STATUS)
+    }
+
+    /** 「编辑歌曲信息」里改的内容；[cover] 为空是没换封面，[sizeBytes] 是源文件改完之后的大小 */
+    suspend fun saveEdit(id: String, title: String, artist: String, album: String, cover: ByteArray?, sizeBytes: Long? = null) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val previous = if (cover == null) null else queryAll().firstOrNull { it.id == id }?.coverPath
+            val path = cover?.let { requireNotNull(storeUserCover(it)) { "封面图片无效" } }
+            helper.writableDatabase.update(
+                TABLE_TRACKS,
+                textValues(title, artist, album).apply {
+                    put(COL_EDITED_AT, System.currentTimeMillis())
+                    path?.let { put(COL_COVER, it) }
+                    sizeBytes?.let { put(COL_SIZE, it) }
+                },
+                "$COL_ID = ?",
+                arrayOf(id),
+            )
+            previous?.takeIf { it != path }?.let(::deleteUnusedCover)
+            refreshLocked()
+        }
+    }
+
+    private val sourceWriter by lazy { SourceFileWriter(File(context.noBackupFilesDir, "source-edit")) }
+    private val sourceLock = Mutex()
+
+    /**
+     * 把歌名、艺术家、专辑和封面直接写进音频文件，成功后曲库里也一起改。
+     * [release] 用来让播放器先松开这个文件再写，写完接着放。
+     */
+    internal suspend fun writeSource(
+        id: String,
+        title: String,
+        artist: String,
+        album: String,
+        picked: ByteArray?,
+        release: suspend (block: suspend () -> Unit) -> Unit,
+    ): SourceEdit = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+        val track = tracks.value.firstOrNull { it.id == id } ?: return@withContext SourceEdit.Failed("这首歌已经不在音乐库里了")
+        track.sourceEditObstacle()?.let { return@withContext SourceEdit.Failed(it) }
+        sourceLock.withLock {
+            val access = when (val access = SourceFiles.open(context, Uri.parse(track.uri))) {
+                is SourceAccess.Open -> access
+                is SourceAccess.Ask -> return@withLock SourceEdit.Ask(access.request)
+                is SourceAccess.PickFolder -> return@withLock SourceEdit.PickFolder(access.start)
+                is SourceAccess.Refused -> return@withLock SourceEdit.Failed(access.reason)
+            }
+            try {
+                access.file.use { descriptor ->
+                    val file = SourceFile(
+                        java.io.FileInputStream(descriptor.fileDescriptor).channel,
+                        java.io.FileOutputStream(descriptor.fileDescriptor).channel,
+                    )
+                    val current = SourceTagEditor.read(file.reader, track.displayName)
+                    val change = TagChange(
+                        title = title.trim().ifEmpty { null },
+                        // 「未知艺术家」只是界面上的占位，不能写进文件
+                        artist = artist.trim().takeIf { it != UNKNOWN_ARTIST },
+                        album = album.trim().takeIf { it != UNKNOWN_ALBUM },
+                        cover = picked ?: shownCover(track, current.cover),
+                    )
+                    val pieces = SourceTagEditor.plan(file.reader, track.displayName, change)
+                    if (pieces != null) {
+                        val write: suspend () -> Unit = { sourceWriter.write(file, access.uri.toString(), track.displayName, pieces) }
+                        if (sourceWriter.movesAudio(pieces)) release(write) else write()
+                    }
+                    saveEdit(id, title, artist, album, picked, file.input.size())
+                    if (pieces == null) SourceEdit.Unchanged else SourceEdit.Done
+                }
+            } catch (error: TagEditException) {
+                SourceEdit.Failed(error.message.orEmpty())
+            } catch (error: Exception) {
+                SourceEdit.Failed("修改失败：${error.message ?: "读取文件出错"}")
+            }
+        }
+    }
+
+    /** 界面上显示的是匹配来的或之前换过的封面，而文件里没有这一张，就一起写进去 */
+    private fun shownCover(track: Track, embedded: ByteArray?): ByteArray? {
+        val shown = track.coverPath?.let(::File)?.takeIf { it.parentFile?.name == USER_COVERS && it.isFile } ?: return null
+        // 曲库里存的是缩小过的，文件里已经有同一张的大图时不要拿小图去盖
+        if (embedded != null && runCatching { shrinkCover(embedded) }.getOrNull()?.let { sha256Bytes(it) + ".cover" } == shown.name) return null
+        return runCatching { CoverPicture.tidy(shown.readBytes()) }.getOrNull()?.takeIf { !it.contentEquals(embedded) }
+    }
+
+    /** 为了改源文件重新选的文件夹。只留下写权限，不加进扫描列表 */
+    fun allowEditing(folder: Uri, track: Track): Boolean {
+        if (!SourceFiles.covers(folder, Uri.parse(track.uri))) return false
+        val known = context.contentResolver.persistedUriPermissions.any { it.uri == folder && it.isReadPermission }
+        if (!known) folderPrefs.edit().putStringSet("hidden", hiddenFolders() + folder.toString()).apply()
+        SourceFiles.persist(context, folder)
+        return true
+    }
+
+    /** 上次改源文件改到一半应用就没了的，把原文件还原 */
+    suspend fun recoverSourceEdits() = withContext(Dispatchers.IO) {
+        sourceLock.withLock {
+            sourceWriter.recover { uri, restore ->
+                val access = SourceFiles.open(context, Uri.parse(uri)) as? SourceAccess.Open ?: error("暂时打不开")
+                access.file.use { restore(java.io.FileOutputStream(it.fileDescriptor).channel) }
+            }
+        }
+    }
 
     suspend fun setCover(id: String, bytes: ByteArray, edited: Boolean = false) = withContext(Dispatchers.IO) {
         require(bytes.size in 1..MAX_COVER_BYTES) { "封面图片无效" }
@@ -953,8 +1361,10 @@ class MusicLibraryRepository(private val context: Context) {
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val track = queryAll().firstOrNull { it.id == id }
+            forgetFromScan(listOfNotNull(track))
             helper.writableDatabase.delete(TABLE_TRACKS, "$COL_ID = ?", arrayOf(id))
             track?.coverPath?.let(::deleteUnusedCover)
+            keptLyricsFile(id).delete()
             val managedAudioDir = File(context.filesDir, LEGACY_AUDIO_DIR).canonicalFile
             track?.uri?.let(Uri::parse)?.takeIf { it.scheme == "file" }?.path?.let(::File)?.let { audio ->
                 if (runCatching { audio.canonicalFile.parentFile == managedAudioDir }.getOrDefault(false)) {
@@ -1096,6 +1506,16 @@ class MusicLibraryRepository(private val context: Context) {
                         arrayOf(incoming.id, incoming.uri, incoming.id),
                     ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null } ?: return@forEach
                     val track = if (existingId == incoming.id) incoming else incoming.copy(id = existingId)
+                    // 同一首网易云的歌以前从网易云歌单加过：这次是从洛雪加的，要改走自定义源，不能还用旧地址
+                    if (LxTrackRouting.isImportedNetease(incoming.id, incoming.uri)) {
+                        db.updateWithOnConflict(
+                            TABLE_TRACKS,
+                            ContentValues().apply { put(COL_URI, incoming.uri) },
+                            "$COL_ID = ? AND $COL_STREAMED = 1 AND $COL_URI NOT LIKE '%lx=1%'",
+                            arrayOf(track.id),
+                            SQLiteDatabase.CONFLICT_IGNORE,
+                        )
+                    }
                     val artwork = track.artworkUrl
                     if (!artwork.isNullOrBlank()) {
                         db.update(
@@ -1294,23 +1714,43 @@ class MusicLibraryRepository(private val context: Context) {
     }
 
     private fun persistReadPermission(uri: Uri) {
-        if (uri.scheme != "content") return
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-        }
+        if (uri.scheme == "content") SourceFiles.persist(context, uri)
     }
 
     private fun readMetadata(uri: Uri, fallbackName: String): Metadata {
+        if (!isWebUri(uri)) return readAnyMetadata(uri, fallbackName)
+        // 服务器不支持分段读取时，还是交给系统自己去连
+        return try {
+            withRemote(uri) { readAnyMetadata(uri, fallbackName) }
+        } catch (_: RemoteAudio.NoRangeException) {
+            readAnyMetadata(uri, fallbackName)
+        }
+    }
+
+    /** 打开网盘里的文件，[block] 里的读取都从它身上取 */
+    private fun <T> withRemote(uri: Uri, block: () -> T): T {
+        val remote = RemoteAudio(uri.toString(), remoteHeaders(uri.toString()))
+        remoteAudio.set(remote)
+        try {
+            val result = block()
+            // 中途断网读到的是残缺信息，宁可报错让用户重新导入
+            remote.failure?.let { throw it }
+            return result
+        } catch (error: Throwable) {
+            throw remote.failure ?: error
+        } finally {
+            remoteAudio.remove()
+        }
+    }
+
+    private fun readAnyMetadata(uri: Uri, fallbackName: String): Metadata {
         if (com.olbyine.music.playback.FfmpegAudio.isFfmpegName(fallbackName)) {
             readFfmpegMetadata(uri, fallbackName)?.let { return it }
         }
         val meta = readSystemMetadata(uri, fallbackName)
         // WebM、RF64 这类文件里明明有标签，系统却读不出来：专辑都没有就再让 FFmpeg 读一遍
-        if (meta.album != "未知专辑" || meta.hasVideo || uri.scheme !in setOf("content", "file")) return meta
-        val probe = com.olbyine.music.playback.FfmpegAudio.probe(context, uri, fallbackName) ?: return meta
+        if (meta.album != "未知专辑" || meta.hasVideo || !canReadDirectly(uri)) return meta
+        val probe = com.olbyine.music.playback.FfmpegAudio.probe(context, uri, fallbackName, remoteAudio.get()) ?: return meta
         val (title, artist, album, albumArtist) = TagCharset.repair(listOf(
             probe.tag("title"),
             probe.tag("artist", "author", "performer"),
@@ -1327,6 +1767,7 @@ class MusicLibraryRepository(private val context: Context) {
             discNumber = meta.discNumber.takeIf { it > 0 } ?: (leadingNumber(probe.tag("disc", "discnumber")) ?: 0).coerceIn(0, 999),
             year = meta.year.takeIf { it > 0 } ?: probe.tag("date", "year")?.let { Regex("\\d{4}").find(it)?.value?.toIntOrNull() } ?: 0,
             composer = meta.composer ?: probe.tag("composer"),
+            embeddedLyrics = meta.embeddedLyrics ?: EmbeddedLyrics.richest(probe.tags.filterKeys { "lyric" in it }.values.toList()),
         )
     }
 
@@ -1343,11 +1784,12 @@ class MusicLibraryRepository(private val context: Context) {
                 artist = tags?.artist ?: fromName.artist ?: "未知艺术家",
                 album = tags?.album ?: "未知专辑",
                 durationMs = 0L,
-                picture = null,
+                picture = tags?.picture,
                 trackNumber = (tags?.track?.takeIf { it > 0 } ?: fromName.track ?: 0).coerceIn(0, 9_999),
-                discNumber = (fromName.disc ?: 0).coerceIn(0, 999),
+                discNumber = (tags?.disc?.takeIf { it > 0 } ?: fromName.disc ?: 0).coerceIn(0, 999),
                 year = tags?.year ?: 0,
                 albumArtist = tags?.albumArtist,
+                composer = tags?.composer,
                 embeddedLyrics = runCatching { readEmbeddedLyrics(uri, fallbackName) }.getOrNull(),
             )
         }
@@ -1365,7 +1807,7 @@ class MusicLibraryRepository(private val context: Context) {
         }
         val direct = runCatching { readMetadataDirect(uri, fallbackName) }.getOrNull()
         if (direct != null && direct.durationMs > 0L && direct.picture != null) return direct
-        val flac = runCatching { readFlacMetadata(uri) }.getOrNull()
+        val flac = runCatching { readFlacMetadata(uri, fallbackName) }.getOrNull()
         if (flac == null) return direct ?: error("无法读取音频信息")
         if (direct == null) return flac
         return direct.copy(
@@ -1380,11 +1822,11 @@ class MusicLibraryRepository(private val context: Context) {
         )
     }
 
-    private fun readFlacMetadata(uri: Uri): Metadata? {
-        val stream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull() ?: return null
+    private fun readFlacMetadata(uri: Uri, fallbackName: String): Metadata? {
+        val stream = runCatching { openAudio(uri) }.getOrNull() ?: return null
         val tags = stream.use { readFlacTags(it) } ?: return null
         return Metadata(
-            title = tags.title?.takeIf(String::isNotBlank) ?: parseFileName(displayName(uri)).title.ifBlank { "未知歌曲" },
+            title = tags.title?.takeIf(String::isNotBlank) ?: parseFileName(fallbackName).title.ifBlank { "未知歌曲" },
             artist = tags.artist?.takeIf(String::isNotBlank) ?: "未知艺术家",
             album = tags.album?.takeIf(String::isNotBlank) ?: "未知专辑",
             durationMs = tags.durationMs,
@@ -1399,7 +1841,9 @@ class MusicLibraryRepository(private val context: Context) {
         val retriever = MediaMetadataRetriever()
         try {
             try {
-                if (uri.scheme == "http" || uri.scheme == "https") retriever.setDataSource(uri.toString(), remoteHeaders(uri.toString()))
+                val remote = remoteAudio.get()
+                if (remote != null) retriever.setDataSource(remote)
+                else if (isWebUri(uri)) retriever.setDataSource(uri.toString(), remoteHeaders(uri.toString()))
                 else retriever.setDataSource(context, uri)
             } catch (error: Exception) {
                 if (fallbackName.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("aif", "aiff", "aifc")) {
@@ -1427,19 +1871,21 @@ class MusicLibraryRepository(private val context: Context) {
             val album = rawAlbum ?: "未知专辑"
             val duration = tag(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
             val track = leadingNumber(tag(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)) ?: wav?.track?.takeIf { it > 0 } ?: fromName.track ?: 0
-            val disc = leadingNumber(tag(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)) ?: fromName.disc ?: 0
+            val disc = leadingNumber(tag(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)) ?: wav?.disc?.takeIf { it > 0 } ?: fromName.disc ?: 0
             return Metadata(
                 title = title,
                 artist = artist,
                 album = album,
                 durationMs = duration,
-                picture = retriever.embeddedPicture,
+                // 网络歌曲的封面没有真的下载
+                picture = if (remoteAudio.get() != null) null else retriever.embeddedPicture ?: wav?.picture,
                 trackNumber = track.coerceIn(0, 9_999),
                 discNumber = disc.coerceIn(0, 999),
                 year = tag(MediaMetadataRetriever.METADATA_KEY_YEAR)?.take(4)?.toIntOrNull()
-                    ?: tag(MediaMetadataRetriever.METADATA_KEY_DATE)?.take(4)?.toIntOrNull() ?: wav?.year ?: 0,
+                    // MP4 一类的「日期」其实是文件的生成时间，不是专辑年份
+                    ?: tag(MediaMetadataRetriever.METADATA_KEY_DATE)?.takeUnless { it.matches(Regex("\\d{8}T.*")) }?.take(4)?.toIntOrNull() ?: wav?.year ?: 0,
                 albumArtist = rawAlbumArtist,
-                composer = embeddedComposer(uri) ?: tag(MediaMetadataRetriever.METADATA_KEY_COMPOSER),
+                composer = embeddedComposer(uri) ?: tag(MediaMetadataRetriever.METADATA_KEY_COMPOSER) ?: wav?.composer,
                 sampleRate = tag(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: 0,
                 bitsPerSample = tag(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)?.toIntOrNull() ?: 0,
                 bitrate = tag(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0,
@@ -1452,15 +1898,15 @@ class MusicLibraryRepository(private val context: Context) {
     }
 
     private fun embeddedComposer(uri: Uri): String? {
-        if (uri.scheme != "content" && uri.scheme != "file") return null
-        val values = ComposerTags.read { runCatching { context.contentResolver.openInputStream(uri) }.getOrNull() }
+        if (!canReadDirectly(uri)) return null
+        val values = ComposerTags.read { runCatching { openAudio(uri) }.getOrNull() }
         return values.joinToString(" / ").trim().takeIf(String::isNotEmpty)
     }
 
     private fun readWavTags(uri: Uri, fallbackName: String): WavTags? {
-        if (uri.scheme != "content" && uri.scheme != "file") return null
+        if (!canReadDirectly(uri)) return null
         if (fallbackName.substringAfterLast('.', "").lowercase(Locale.ROOT) !in setOf("wav", "wave")) return null
-        return runCatching { context.contentResolver.openInputStream(uri)?.use { WavTags.read(it) } }.getOrNull()
+        return runCatching { openAudio(uri)?.use { WavTags.read(it) } }.getOrNull()
     }
 
     /** 走 FFmpeg 的歌还没记下真实编码的（老版本导入的），补上编码，顺带补时长 / 采样率 / 位深 / 码率 */
@@ -1506,6 +1952,30 @@ class MusicLibraryRepository(private val context: Context) {
             }
             refreshLocked()
         }
+    }
+
+    /** 以前把 ID3 里按音节计时的歌词拆成了一字一行，已经入库的重新读一遍；每个曲库只做一次 */
+    private suspend fun repairSyllableLyrics() {
+        val prefs = context.getSharedPreferences("library_repairs", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("sylt_lines", false)) return
+        val rows = mutex.withLock {
+            helper.readableDatabase.rawQuery(
+                "SELECT $COL_ID, $COL_URI, $COL_DISPLAY_NAME, $COL_LYRICS FROM $TABLE_TRACKS " +
+                    "WHERE $COL_LYRICS_SOURCE = 'embedded' AND $COL_LYRICS_FORMAT = 'lrc-line'",
+                null,
+            ).use { cursor ->
+                buildList { while (cursor.moveToNext()) add(listOf(cursor.getString(0), cursor.getString(1), cursor.getString(2).orEmpty(), cursor.getString(3).orEmpty())) }
+            }
+        }
+        val fixed = rows.mapNotNull { (id, uri, name, old) ->
+            val fresh = runCatching { readEmbeddedLyrics(Uri.parse(uri), name) }.getOrNull() ?: return@mapNotNull null
+            if (fresh == old || detectLyricsFormat(fresh) == "lrc-line") null else id to fresh
+        }
+        if (fixed.isNotEmpty()) mutex.withLock {
+            fixed.forEach { (id, raw) -> runCatching { storeEmbeddedLyrics(id, raw) } }
+            refreshLocked()
+        }
+        prefs.edit().putBoolean("sylt_lines", true).apply()
     }
 
     /** 以前导入时没读出时长的本地曲目（多是浮点 WAV），重新算一次补上 */
@@ -1583,8 +2053,8 @@ class MusicLibraryRepository(private val context: Context) {
     }
 
     private fun readAiffMetadata(uri: Uri, fallbackName: String): Metadata? {
-        if (uri.scheme != "content" && uri.scheme != "file") return null
-        val tags = context.contentResolver.openInputStream(uri)?.use { com.olbyine.music.playback.AiffTags.read(it.buffered()) } ?: return null
+        if (!canReadDirectly(uri)) return null
+        val tags = openAudio(uri)?.use { com.olbyine.music.playback.AiffTags.read(it.buffered()) } ?: return null
         val fromName = parseFileName(fallbackName)
         return Metadata(
             title = tags.title?.takeIf(String::isNotBlank) ?: fromName.title.ifBlank { fallbackName.substringBeforeLast('.') },
@@ -1593,9 +2063,10 @@ class MusicLibraryRepository(private val context: Context) {
             durationMs = tags.format?.durationMs ?: 0L,
             picture = tags.picture,
             trackNumber = tags.track.takeIf { it > 0 } ?: fromName.track ?: 0,
-            discNumber = fromName.disc ?: 0,
+            discNumber = (tags.disc.takeIf { it > 0 } ?: fromName.disc ?: 0).coerceIn(0, 999),
             year = tags.year,
-            albumArtist = null,
+            albumArtist = tags.albumArtist,
+            composer = tags.composer,
             sampleRate = tags.format?.sampleRate ?: 0,
             bitsPerSample = tags.format?.bits ?: 0,
             bitrate = tags.format?.let { it.sampleRate * it.bytesPerFrame * 8 } ?: 0,
@@ -1637,6 +2108,9 @@ class MusicLibraryRepository(private val context: Context) {
     }
 
     private fun readEmbeddedLyrics(uri: Uri, name: String): String? {
+        remoteAudio.get()?.let { remote ->
+            return EmbeddedLyrics.read(name, open = { remote.stream() }, remote = remote)
+        }
         if (uri.scheme != "content" && uri.scheme != "file") return null
         val resolver = context.contentResolver
         return EmbeddedLyrics.read(
@@ -1650,17 +2124,17 @@ class MusicLibraryRepository(private val context: Context) {
             },
         )
     }
-    private fun importSidecarIfMissing(audioUri: Uri, lyricUri: Uri) {
+    private fun lacksLyrics(id: String): Boolean = helper.readableDatabase.rawQuery(
+        "SELECT $COL_LYRICS, $COL_WORD_LYRICS, $COL_LYRICS_INSTRUMENTAL FROM $TABLE_TRACKS WHERE $COL_ID = ?",
+        arrayOf(id),
+    ).use { cursor ->
+        cursor.moveToFirst() && cursor.getString(0).isNullOrBlank() &&
+            cursor.getString(1).isNullOrBlank() && cursor.getInt(2) == 0
+    }
+
+    private fun importSidecarIfMissing(audioUri: Uri, raw: String) {
         val id = sha256(audioUri.toString())
-        val missing = helper.readableDatabase.rawQuery(
-            "SELECT $COL_LYRICS, $COL_WORD_LYRICS, $COL_LYRICS_INSTRUMENTAL FROM $TABLE_TRACKS WHERE $COL_ID = ?",
-            arrayOf(id),
-        ).use { cursor ->
-            cursor.moveToFirst() && cursor.getString(0).isNullOrBlank() &&
-                cursor.getString(1).isNullOrBlank() && cursor.getInt(2) == 0
-        }
-        if (!missing) return
-        val raw = readTextLimited(lyricUri)
+        if (!lacksLyrics(id)) return
         require(LyricsParser.parse(raw).lines.isNotEmpty()) { "未解析到有效歌词内容" }
         writeLyricsLocked(id, StoredLyrics(
             lyrics = raw,
@@ -1714,13 +2188,19 @@ class MusicLibraryRepository(private val context: Context) {
     }
 
     private fun readTextLimited(uri: Uri): String {
-        val stream = if (uri.scheme == "http" || uri.scheme == "https") {
-            (java.net.URL(uri.toString()).openConnection() as java.net.HttpURLConnection).apply {
-                connectTimeout = 12_000
-                readTimeout = 20_000
-                remoteHeaders(uri.toString()).forEach { (name, value) -> setRequestProperty(name, value) }
-            }.inputStream
-        } else context.contentResolver.openInputStream(uri) ?: error("无法打开文件")
+        if (isWebUri(uri)) {
+            val request = okhttp3.Request.Builder().url(uri.toString())
+                .apply { remoteHeaders(uri.toString()).forEach { (name, value) -> header(name, value) } }
+                .build()
+            return RemoteHttp.call(request) { response ->
+                if (!response.isSuccessful) throw java.io.IOException("服务器返回 HTTP ${response.code}")
+                readTextLimited(response.body?.byteStream() ?: throw java.io.IOException("没有返回内容"))
+            }
+        }
+        return readTextLimited(context.contentResolver.openInputStream(uri) ?: error("无法打开文件"))
+    }
+
+    private fun readTextLimited(stream: java.io.InputStream): String {
         val output = ByteArrayOutputStream()
         stream.use { input ->
             val buffer = ByteArray(16 * 1024)
@@ -1776,6 +2256,7 @@ class MusicLibraryRepository(private val context: Context) {
     private fun detectLyricsFormat(raw: String): String = when {
         raw.contains("<tt", ignoreCase = true) -> "ttml"
         Regex("(?m)^\\s*\\[\\d+,\\d+]\\(\\d+,\\d+").containsMatchIn(raw) -> "yrc"
+        Regex("(?m)^\\s*\\[\\d+,\\d+].*\\(\\d+,\\d+\\)\\s*$|LyricContent=").containsMatchIn(raw) -> "qrc"
         Regex("<\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?>").containsMatchIn(raw) -> "enhanced-lrc"
         Regex("\\[\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?]").containsMatchIn(raw) -> "lrc-line"
         else -> "plain"
@@ -1791,34 +2272,9 @@ class MusicLibraryRepository(private val context: Context) {
         .lowercase(Locale.ROOT)
         .replace(Regex("[\\s_\\-–—.·]+"), "")
 
-    private fun shrinkCover(raw: ByteArray): ByteArray? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        val longest = maxOf(bounds.outWidth, bounds.outHeight)
-        if (raw.size <= COVER_COMPACT_BYTES && longest <= COVER_EDGE) return raw
-        var sample = 1
-        while (longest / (sample * 2) >= COVER_EDGE) sample *= 2
-        val decoded = BitmapFactory.decodeByteArray(
-            raw, 0, raw.size, BitmapFactory.Options().apply { inSampleSize = sample },
-        ) ?: return null
-        val ratio = minOf(1f, COVER_EDGE.toFloat() / maxOf(decoded.width, decoded.height))
-        val scaled = if (ratio in 0f..0.999f) Bitmap.createScaledBitmap(
-            decoded,
-            (decoded.width * ratio).roundToInt().coerceAtLeast(1),
-            (decoded.height * ratio).roundToInt().coerceAtLeast(1),
-            true,
-        ) else decoded
-        val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, COVER_QUALITY, out)
-        if (scaled !== decoded) scaled.recycle()
-        decoded.recycle()
-        return out.toByteArray().takeIf { it.isNotEmpty() }?.takeIf { it.size < raw.size } ?: raw
-    }
-
     private fun storeUserCover(raw: ByteArray): String? {
         val bytes = shrinkCover(raw) ?: return null
-        val directory = File(context.filesDir, "user-covers").apply { mkdirs() }
+        val directory = File(context.filesDir, USER_COVERS).apply { mkdirs() }
         val file = File(directory, sha256Bytes(bytes) + ".cover")
         if (!file.exists() || file.length() != bytes.size.toLong()) file.writeBytes(bytes)
         return file.absolutePath
@@ -2185,6 +2641,8 @@ class MusicLibraryRepository(private val context: Context) {
     }
 
     internal companion object {
+        const val KEY_WHOLE = "whole"
+        const val KEY_PARTS = "parts"
         const val DATABASE_NAME = "olbyine_native.db"
         const val DATABASE_VERSION = 11
         const val TABLE_TRACKS = "tracks"
@@ -2234,6 +2692,7 @@ class MusicLibraryRepository(private val context: Context) {
         /** 用户手动改过歌曲信息 / 封面的时间，0 = 没改过 */
         const val COL_EDITED_AT = "edited_at"
         const val IMPORT_PARALLELISM = 4
+        const val REMOTE_PARALLELISM = 8
         const val IMPORT_BATCH = 64
         const val COL_PLAYLIST_ID = "playlist_id"
         const val COL_TRACK_ID = "track_id"
@@ -2243,6 +2702,9 @@ class MusicLibraryRepository(private val context: Context) {
         const val COL_UPDATED_AT = "updated_at"
         const val LEGACY_AUDIO_DIR = "olbyine-music"
         const val MAX_COVER_BYTES = 8 * 1024 * 1024
+        const val USER_COVERS = "user-covers"
+        const val UNKNOWN_ARTIST = "未知艺术家"
+        const val UNKNOWN_ALBUM = "未知专辑"
         const val COVER_EDGE = 1024
         const val COVER_QUALITY = 88
         const val COVER_COMPACT_BYTES = 256 * 1024
@@ -2263,6 +2725,31 @@ class MusicLibraryRepository(private val context: Context) {
         private val AUDIO_ONLY_CAPABLE = setOf("mp4", "3gp", "3g2", "webm", "m4b")
 
         private val VIDEO_CONTAINERS = setOf("mp4", "3gp", "webm", "mkv", "mov", "avi", "flv", "ts", "m4v")
+
+        internal fun shrinkCover(raw: ByteArray): ByteArray? {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            if (raw.size <= COVER_COMPACT_BYTES && longest <= COVER_EDGE) return raw
+            var sample = 1
+            while (longest / (sample * 2) >= COVER_EDGE) sample *= 2
+            val decoded = BitmapFactory.decodeByteArray(
+                raw, 0, raw.size, BitmapFactory.Options().apply { inSampleSize = sample },
+            ) ?: return null
+            val ratio = minOf(1f, COVER_EDGE.toFloat() / maxOf(decoded.width, decoded.height))
+            val scaled = if (ratio in 0f..0.999f) Bitmap.createScaledBitmap(
+                decoded,
+                (decoded.width * ratio).roundToInt().coerceAtLeast(1),
+                (decoded.height * ratio).roundToInt().coerceAtLeast(1),
+                true,
+            ) else decoded
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, COVER_QUALITY, out)
+            if (scaled !== decoded) scaled.recycle()
+            decoded.recycle()
+            return out.toByteArray().takeIf { it.isNotEmpty() }?.takeIf { it.size < raw.size } ?: raw
+        }
 
         fun isSupportedAudio(name: String?, mime: String?): Boolean {
             val type = mime.orEmpty().lowercase(Locale.ROOT)

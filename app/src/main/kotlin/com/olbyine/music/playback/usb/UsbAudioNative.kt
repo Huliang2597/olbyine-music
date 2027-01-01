@@ -10,6 +10,10 @@ internal object UsbAudioNative {
     const val IN_S32 = 3
     const val IN_FLOAT = 4
 
+    const val DSD_OFF = 0
+    const val DSD_DOP = 1
+    const val DSD_NATIVE = 2
+
     @JvmStatic external fun nativeSpeed(fd: Int): Int
     @JvmStatic external fun nativeReattach(fd: Int, interfaceNumber: Int): Int
     @JvmStatic external fun nativeReset(fd: Int): Int
@@ -29,6 +33,7 @@ internal object UsbAudioNative {
         feedbackMicroframes: Int,
         ringMs: Int,
         dither: Int,
+        dsd: Int,
         diagnosticsEnabled: Boolean,
     ): Long
     @JvmStatic external fun nativeWrite(handle: Long, buffer: ByteBuffer, offset: Int, length: Int, encoding: Int, channels: Int, gain: Float): Int

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 家里的 NAS、音乐服务器和部分音源只有 http 地址，需要允许明文连接（安卓 17 起用这份配置代替 usesCleartextTraffic） -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

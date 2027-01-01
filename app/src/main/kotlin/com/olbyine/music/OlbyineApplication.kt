@@ -49,7 +49,8 @@ class OlbyineApplication : Application() {
     val appScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate)
     val spotify: SpotifyRepository by lazy { SpotifyRepository(this) }
     val updateChecker by lazy { com.olbyine.music.data.UpdateChecker() }
-    val neteaseDownloader by lazy { com.olbyine.music.data.NeteaseDownloader(this) }
+    val neteaseDownloader by lazy { com.olbyine.music.data.NeteaseDownloader(this, downloadLocation) }
+    val downloadLocation by lazy { com.olbyine.music.data.DownloadLocation(this) }
     val downloadRecords by lazy { com.olbyine.music.data.DownloadRecords(this) }
     val downloadNotifier by lazy { com.olbyine.music.data.DownloadNotifier(this) }
     val backup by lazy { com.olbyine.music.data.BackupRepository(this) }
@@ -61,12 +62,15 @@ class OlbyineApplication : Application() {
     val lxPlaylists by lazy { com.olbyine.music.data.LxPlaylistStore(this) }
     val lxHttp by lazy { com.olbyine.music.data.LxHttp(this) }
     val lxRunner by lazy { com.olbyine.music.data.LxScriptRunner(this) }
+    val lxUrls by lazy { com.olbyine.music.data.LxUrlResolver(this) }
+    val lxOthers by lazy { com.olbyine.music.data.LxOtherSources() }
+    val lxSearch by lazy { com.olbyine.music.data.LxSourceSearch(kuwo, netease, lxOthers) }
 
     @get:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     val motionCache: androidx.media3.datasource.cache.SimpleCache by lazy {
         androidx.media3.datasource.cache.SimpleCache(
             java.io.File(cacheDir, "motion"),
-            androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor(200L * 1024 * 1024),
+            com.olbyine.music.data.CacheLimit.motionEvictor,
             androidx.media3.database.StandaloneDatabaseProvider(this),
         )
     }
@@ -74,6 +78,7 @@ class OlbyineApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        com.olbyine.music.data.LocalNetwork.attach(this)
         artworkCacheDir = java.io.File(cacheDir, "remote-art").apply { mkdirs() }
         if (Application.getProcessName() != packageName) return
         musicLibrary = MusicLibraryRepository(this)
@@ -86,9 +91,12 @@ class OlbyineApplication : Application() {
         netease = com.olbyine.music.data.NeteaseClient(this)
         lyricsHub = com.olbyine.music.data.LyricsHub(musicLibrary, netease, kuwo, onlineLyrics, appScope)
         webDav = com.olbyine.music.data.WebDavRepository(this)
+        com.olbyine.music.data.RemoteCovers.attach(this, webDav)
+        com.olbyine.music.data.CacheLimit.attach(cacheDir, settings.settings.value.cacheLimitMb, appScope) { motionCache.cacheSpace }
         listenTogether
         musicLibrary.remoteHeaders = webDav::headersFor
         appScope.launch { runCatching { musicLibrary.dropStoredCovers() } }
+        appScope.launch { runCatching { musicLibrary.recoverSourceEdits() } }
         // Root 加过 ColorOS 媒体白名单的：云控覆盖掉了就补回去
         appScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { com.olbyine.music.playback.ColorOsMediaWhitelist.keepAlive(this@OlbyineApplication) } }
         com.olbyine.music.playback.usb.UsbAudioDriver.init(this)

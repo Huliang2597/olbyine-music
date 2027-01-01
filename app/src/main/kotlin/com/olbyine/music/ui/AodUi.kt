@@ -54,7 +54,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -246,8 +245,7 @@ private fun AodPanel(m: LockModel, onDone: () -> Unit) {
             listOf("播放列表", "歌单").forEachIndexed { index, label ->
                 val selected = tab == index
                 Box(
-                    Modifier.clip(CircleShape)
-                        .background(if (selected) AodInk.copy(alpha = .14f) else Color.Transparent)
+                    Modifier.glassPlate(if (selected) AodInk.copy(alpha = .14f) else Color.Transparent, shape = CircleShape, live = false)
                         .border(1.dp, AodDim.copy(alpha = if (selected) .0f else .35f), CircleShape)
                         .clickable { tab = index }
                         .padding(horizontal = 18.dp, vertical = 8.dp),
@@ -260,7 +258,7 @@ private fun AodPanel(m: LockModel, onDone: () -> Unit) {
             val current = m.playback.currentIndex
             val listState = rememberLazyListState(initialFirstVisibleItemIndex = (current - 2).coerceAtLeast(0))
             if (queue.isEmpty()) AodEmpty("播放列表是空的")
-            else LazyColumn(Modifier.fillMaxWidth(), state = listState) {
+            else LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth(), state = listState) {
                 itemsIndexed(queue) { index, item ->
                     AodRow(
                         title = item.title ?: "未知歌曲",
@@ -282,7 +280,7 @@ private fun AodPanel(m: LockModel, onDone: () -> Unit) {
                 }
             }
             if (entries.isEmpty()) AodEmpty("还没有歌单")
-            else LazyColumn(Modifier.fillMaxWidth()) {
+            else LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth()) {
                 itemsIndexed(entries) { _, (name, count, id) ->
                     AodRow(title = name, subtitle = "$count 首", active = false) {
                         val list = if (id == "__favorites__") favorites

@@ -25,7 +25,6 @@ data class LxPlaylist(
         songs = songs,
         description = listOfNotNull(
             origin.takeIf { it.isNotBlank() },
-            "${songs.size} 首",
             songs.count { !it.isMatched }.takeIf { it > 0 }?.let { "待匹配 $it 首" },
         ).joinToString(" · "),
     )
@@ -262,6 +261,7 @@ object LxCodec {
                     .put("picUrl", entry.cover.orEmpty())
                     .put("albumId", entry.albumId))
         }
+        LxSongRef.unpack(song)?.let { return foreignInfo(song, it) }
         val qualities = JSONArray()
         val qualityMap = JSONObject()
         listOf("128k", "320k", "flac").forEach { type ->
@@ -276,10 +276,31 @@ object LxCodec {
         song.coverUrl?.let { meta.put("picUrl", it) }
         if (song.albumId > 0L) meta.put("albumId", song.albumId.toString())
         return JSONObject()
-            .put("id", "kw_${song.id}")
+            .put("id", "${song.source}_${song.id}")
             .put("name", song.title)
             .put("singer", song.artist)
-            .put("source", "kw")
+            .put("source", song.source)
+            .put("interval", formatInterval(song.durationMs))
+            .put("meta", meta)
+    }
+
+    /** 酷狗、QQ 音乐、咪咕的歌导出时要带上各自的编号，不然原版洛雪放不了 */
+    private fun foreignInfo(song: KuwoSong, info: JSONObject): JSONObject {
+        val songmid = info.opt("songmid")
+        val meta = JSONObject()
+            .put("songId", songmid)
+            .put("albumName", song.album)
+            .put("picUrl", song.coverUrl ?: JSONObject.NULL)
+            .put("qualitys", info.opt("types"))
+            .put("_qualitys", info.opt("_types"))
+            .put("albumId", info.opt("albumId"))
+        listOf("hash" to "hash", "strMediaMid" to "strMediaMid", "albumMid" to "albumMid", "songId" to "id", "copyrightId" to "copyrightId")
+            .forEach { (from, to) -> info.opt(from)?.let { meta.put(to, it) } }
+        return JSONObject()
+            .put("id", if (song.source == "kg") "${songmid}_${info.optString("hash")}" else "${song.source}_$songmid")
+            .put("name", song.title)
+            .put("singer", song.artist)
+            .put("source", song.source)
             .put("interval", formatInterval(song.durationMs))
             .put("meta", meta)
     }

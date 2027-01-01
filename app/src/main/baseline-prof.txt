@@ -6,3 +6,24 @@ Lcom/olbyine/music/**;
 # 全屏歌词引擎（LyricKt）
 HSPLio/github/zennmn/lyrickt/**->**(**)**
 Lio/github/zennmn/lyrickt/**;
+# 界面用到的库：自带的规则只覆盖一小部分（或者压根没带），滚动、转场时照样会边解释边跑，一起提前编译
+HSPLandroidx/compose/**->**(**)**
+Landroidx/compose/**;
+HSPLandroidx/collection/**->**(**)**
+Landroidx/collection/**;
+HSPLandroidx/lifecycle/**->**(**)**
+Landroidx/lifecycle/**;
+HSPLandroidx/activity/**->**(**)**
+Landroidx/activity/**;
+HSPLkotlin/**->**(**)**
+Lkotlin/**;
+HSPLkotlinx/coroutines/**->**(**)**
+Lkotlinx/coroutines/**;
+HSPLio/github/neoruaa/**->**(**)**
+Lio/github/neoruaa/**;
+HSPLcom/kyant/**->**(**)**
+Lcom/kyant/**;
+HSPLtop/yukonga/miuix/**->**(**)**
+Ltop/yukonga/miuix/**;
+HSPLcom/itos/coui/**->**(**)**
+Lcom/itos/coui/**;

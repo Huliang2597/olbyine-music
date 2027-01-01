@@ -1,5 +1,6 @@
 package com.olbyine.music.ui
 
+import android.os.Build
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
@@ -41,6 +42,8 @@ internal class TouchOrigin {
     var last: Offset = Offset.Unspecified
     var bounds: androidx.compose.ui.geometry.Rect? = null
     var boundsAt: Long = 0L
+    /** 手指最后一次碰屏幕的时间，空闲时的准备工作避开正在操作的时候 */
+    @Volatile var touchedAt: Long = 0L
 
     fun press(rect: androidx.compose.ui.geometry.Rect) {
         bounds = rect
@@ -59,6 +62,7 @@ internal fun Modifier.trackTouches(origin: TouchOrigin): Modifier = pointerInput
     awaitPointerEventScope {
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)
+            origin.touchedAt = android.os.SystemClock.uptimeMillis()
             event.changes.forEach { change -> if (change.pressed && !change.previousPressed) origin.last = change.position }
         }
     }
@@ -128,6 +132,8 @@ internal fun <T : Any> PageStack(
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
     base: (@Composable () -> Unit)? = null,
+    /** 这一页的内容（连同不透明的底）已经画出来了，能完全盖住下面那页 */
+    opaque: (T) -> Boolean = { true },
     page: @Composable (T) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -141,12 +147,20 @@ internal fun <T : Any> PageStack(
             val above = entries.getOrNull(index + 1) ?: return 0f
             return (above.progress.value * (1f - above.gesture * .6f)).coerceIn(0f, 1f)
         }
+        // 每个子页面都自带不透明的底
+        fun covered(index: Int): Boolean = Build.VERSION.SDK_INT >= 31 && coverAbove(index) >= .999f &&
+            entries.getOrNull(index + 1)?.let { opaque(it.route) } == true
         fun pivotAbove(index: Int, density: Float): Offset? =
             entries.getOrNull(index + 1)?.let { revealRect(it, density) }?.translate(-position.x, -position.y)?.center
         if (base != null) {
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer {
+                        // 被子页面整个盖住时不再画：底下那页的模糊、玻璃原来照样每帧算一遍
+                        if (covered(-1)) {
+                            alpha = 0f
+                            return@graphicsLayer
+                        }
                         val t = LayerTransform()
                         if (!reduceMotion) sinkBack(t, coverAbove(-1), pivotAbove(-1, density), w, h)
                         place(t)
@@ -156,7 +170,7 @@ internal fun <T : Any> PageStack(
                         val cover = coverAbove(-1)
                         if (cover > 0f) drawRect(Color.Black.copy(alpha = .22f * cover))
                     },
-            ) { base() }
+            ) { RestHiddenGlass({ covered(-1) }) { base() } }
         } else {
             Box(
                 Modifier.fillMaxSize().drawWithContent {
@@ -175,11 +189,10 @@ internal fun <T : Any> PageStack(
                         entry.progress.animateTo(1f, if (reduceMotion) tween(150) else appleSpring(.38f, 1f, .001f))
                     }
                 }
-                val buried = index < entries.size - 2 && !entry.leaving
                 Box(
                     Modifier.fillMaxSize()
                         .graphicsLayer {
-                            if (buried && coverAbove(index) >= .999f) {
+                            if (!entry.leaving && covered(index)) {
                                 alpha = 0f
                                 return@graphicsLayer
                             }
@@ -192,7 +205,7 @@ internal fun <T : Any> PageStack(
                             val cover = coverAbove(index)
                             if (cover > 0f) drawRect(Color.Black.copy(alpha = .22f * cover))
                         },
-                ) { page(entry.route) }
+                ) { RestHiddenGlass({ !entry.leaving && covered(index) }) { page(entry.route) } }
             }
         }
     }

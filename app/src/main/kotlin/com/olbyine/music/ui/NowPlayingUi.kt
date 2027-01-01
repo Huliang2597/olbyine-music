@@ -88,7 +88,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -104,20 +103,24 @@ import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import kotlin.math.roundToInt
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -237,6 +240,8 @@ internal fun PlayerPage(
     onRemoveFromLibrary: () -> Unit = {},
     onShareSong: () -> Unit = {},
     topExtra: (@Composable () -> Unit)? = null,
+    /** 平板分屏的全屏封面：封面和底色由整窗背景层画，这里只放顶栏、标题和控件 */
+    wideCover: Boolean = false,
 ) {
     val track = state.currentTrack
     var queueVisible by remember { mutableStateOf(false) }
@@ -252,6 +257,8 @@ internal fun PlayerPage(
             speed = if (listening == null) state.playback.playbackSpeed else null,
             onSpeed = onSpeed,
             showLyricTools = listening == null,
+            lyricTrackId = track.id,
+            glass = state.settings.playerGlassButtons,
             quickActions = { close ->
                 val songId = track.id.removePrefix("ncm:").toLongOrNull()?.takeIf { track.id.startsWith("ncm:") }
                 val scId = track.id.removePrefix("sc:").toLongOrNull()?.takeIf { track.id.startsWith("sc:") }
@@ -281,7 +288,7 @@ internal fun PlayerPage(
                 LocalTvLink.current?.let { tvLink ->
                     val linked by tvLink.state.collectAsStateWithLifecycle()
                     GlassMenuItem(if (linked.connected != null) "电视投放中" else "投到电视", { close(); tvLink.showPanel(true) },
-                        icon = if (linked.connected != null) Icons.Rounded.CastConnected else Icons.Rounded.Cast, selected = linked.connected != null)
+                        icon = if (linked.connected != null) Icons.Rounded.CastConnected else Icons.Rounded.Cast, selected = linked.connected != null, checkAtEnd = true)
                 }
                 GlassMenuItem("歌手与专辑", { close(); onInfo() }, icon = Icons.Rounded.Person)
                 GlassMenuItem("前往专辑", { close(); onGoToAlbum() }, icon = Icons.Rounded.Album, enabled = !track.id.startsWith("sc:"))
@@ -292,7 +299,7 @@ internal fun PlayerPage(
                     GlassMenuItem("观看 MV", { close(); watchMv(track) }, icon = Icons.Rounded.OndemandVideo)
                 }
                 val downloadTrack = LocalDownloadTrack.current
-                if (downloadTrack != null && track.id.startsWith("ncm:")) {
+                if (downloadTrack != null && (track.id.startsWith("ncm:") || track.id.startsWith("kw:"))) {
                     GlassMenuItem("下载", { close(); downloadTrack(track) }, icon = Icons.Rounded.FileDownload)
                 }
                 GlassMenuItem("匹配封面与信息", { close(); onMatchMetadata() }, icon = Icons.Rounded.Image)
@@ -307,7 +314,7 @@ internal fun PlayerPage(
     }
     BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { shared.pageCoordinates = it }) {
         val shortLandscape = maxWidth > maxHeight && maxHeight < 500.dp
-        val fullCover = state.settings.fullScreenCover && maxHeight > maxWidth &&
+        val fullCover = wideCover || state.settings.fullScreenCover && maxHeight > maxWidth &&
             (listening == null || listening.access)
         val customPlayer = state.settings.playerDesignId.takeIf { it.isNotBlank() && track != null && listening == null }
         if (customPlayer != null && CustomPlayerPage(customPlayer, paused = !pageActive)) {
@@ -318,9 +325,17 @@ internal fun PlayerPage(
                 onDispose { shared.fullCornerPx = null }
             }
             Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)) {
-                IconButton(onClick = onLyrics) { Icon(Icons.Rounded.Lyrics, "歌词", tint = Color.White.copy(alpha = .85f)) }
-                IconButton(onClick = onQueue) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "队列", tint = Color.White.copy(alpha = .85f)) }
-                if (track != null) playerMenu(track)
+                if (state.settings.playerGlassButtons && LocalGlasmio.current) {
+                    ButtonGroup(8.dp) {
+                        GhostIconButton(Icons.Rounded.Lyrics, "歌词", onLyrics, size = 46.dp, tint = Color.White.copy(alpha = .85f), glass = true)
+                        GhostIconButton(Icons.AutoMirrored.Rounded.QueueMusic, "队列", onQueue, size = 46.dp, tint = Color.White.copy(alpha = .85f), glass = true)
+                        if (track != null) playerMenu(track)
+                    }
+                } else {
+                    GhostIconButton(Icons.Rounded.Lyrics, "歌词", onLyrics, size = 48.dp, iconSize = 24.dp, tint = Color.White.copy(alpha = .85f))
+                    GhostIconButton(Icons.AutoMirrored.Rounded.QueueMusic, "队列", onQueue, size = 48.dp, iconSize = 24.dp, tint = Color.White.copy(alpha = .85f))
+                    if (track != null) playerMenu(track)
+                }
             }
         } else if (fullCover && track != null) {
             FullCoverPlayerBody(
@@ -346,6 +361,7 @@ internal fun PlayerPage(
                 onTransition = onTransition,
                 menu = { playerMenu(track) },
                 onCoverLongPress = onCoverLongPress,
+                wideCover = wideCover,
             )
         } else Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             if (shortLandscape) Spacer(Modifier.height(6.dp)) else PlayerTopBar(
@@ -544,6 +560,7 @@ private fun PlayerBody(
                 onTransition = onTransition,
                 menu = menu,
                 showSource = showsSourceSwitch(state, listening != null),
+                glass = glass,
             )
             Spacer(Modifier.height(4.dp))
         }
@@ -655,6 +672,7 @@ private fun LandscapePlayerBody(
                                 else -> track.album.takeIf(String::isNotBlank) ?: "正在播放"
                             },
                             color = MaterialTheme.colorScheme.onBackground.copy(alpha = .62f),
+                            eyebrow = true,
                         )
                         Spacer(Modifier.height(4.dp))
                     }
@@ -686,6 +704,7 @@ private fun LandscapePlayerBody(
                         onTransition = onTransition,
                         menu = menu,
                         showSource = showsSourceSwitch(state, listening != null),
+                        glass = glass,
                     )
                 }
             }
@@ -772,7 +791,7 @@ internal fun PlayerTopBar(eyebrow: String, title: String, modifier: Modifier = M
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Overline(eyebrow, color = MaterialTheme.colorScheme.onBackground.copy(alpha = .62f))
+        Overline(eyebrow, color = MaterialTheme.colorScheme.onBackground.copy(alpha = .62f), eyebrow = true)
         if (title.isNotBlank()) {
             Text(
                 title,
@@ -798,6 +817,8 @@ internal fun PlayerMenu(
     speed: Float? = null,
     onSpeed: (Float) -> Unit = {},
     showLyricTools: Boolean = true,
+    lyricTrackId: String? = null,
+    glass: Boolean = false,
     quickActions: (@Composable androidx.compose.foundation.layout.RowScope.(close: () -> Unit) -> Unit)? = null,
     extraItems: @Composable (close: () -> Unit) -> Unit = {},
 ) {
@@ -810,6 +831,7 @@ internal fun PlayerMenu(
             size = 46.dp,
             iconSize = 26.dp,
             tint = tint,
+            glass = glass,
         )
         OlbyineDropdownMenu(
             expanded = expanded,
@@ -829,6 +851,7 @@ internal fun PlayerMenu(
                 if (showLyricTools) {
                     MenuDivider()
                     MenuSubmenu(if (searching) "正在搜索歌词…" else "歌词", Icons.Rounded.Lyrics) {
+                        LyricChoiceItems(lyricTrackId, close)
                         GlassMenuItem(
                             if (hasLyrics) "替换本地歌词" else "导入本地歌词",
                             { close(); onImportLyrics() },
@@ -866,6 +889,10 @@ internal fun PlayerMenu(
 
 @Composable
 internal fun MenuDivider() {
+    if (miuixStyle() || couiStyle()) {
+        Box(Modifier.fillMaxWidth().padding(vertical = 5.dp)) { VendorDivider() }
+        return
+    }
     Box(
         Modifier
             .fillMaxWidth()
@@ -888,14 +915,13 @@ private fun SpeedRow(speed: Float, onSpeed: (Float) -> Unit) {
             SPEEDS.forEach { value ->
                 val selected = abs(value - speed) < .001f
                 val background by animateColorAsState(
-                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = .08f),
+                    if (selected) controlAccent() else MaterialTheme.colorScheme.onSurface.copy(alpha = .08f),
                     label = "speed-chip",
                 )
                 Box(
                     Modifier
                         .height(28.dp)
-                        .clip(CircleShape)
-                        .background(background)
+                        .glassPlate(background, shape = CircleShape, live = false)
                         .pressable(label = "${value.formatSpeed()} 倍速") { onSpeed(value) }
                         .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.Center,
@@ -904,7 +930,7 @@ private fun SpeedRow(speed: Float, onSpeed: (Float) -> Unit) {
                         "${value.formatSpeed()}×",
                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                        color = if (selected) onControlAccent() else MaterialTheme.colorScheme.onSurface,
                     )
                 }
             }
@@ -955,6 +981,7 @@ internal fun playerGlass(liquid: Boolean, cornerRadius: Dp): GlassStyle = if (li
         highlightWidth = 0.9.dp,
         shadow = 12.dp,
         fallback = Color.White.copy(alpha = .14f),
+        seeThrough = true,
     )
 } else {
     GlassStyle(
@@ -965,20 +992,30 @@ internal fun playerGlass(liquid: Boolean, cornerRadius: Dp): GlassStyle = if (li
         highlight = Color.White.copy(alpha = .18f),
         shadow = 10.dp,
         fallback = Color.Black.copy(alpha = .5f),
+        seeThrough = true,
     )
 }
 
 private val SOURCES = listOf(false to "本地", true to "监听")
 
-private fun sourceIcon(listening: Boolean) = if (listening) Icons.Rounded.Headphones else Icons.Rounded.PhoneAndroid
+internal fun sourceIcon(listening: Boolean) = if (listening) Icons.Rounded.Headphones else Icons.Rounded.PhoneAndroid
 
 @Composable
 internal fun SourceSwitch(listening: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     when (LocalStyleSpec.current.switch) {
-        SwitchKind.LIQUID -> LiquidSourceSwitch(listening, onChange, modifier)
+        SwitchKind.LIQUID -> if (LocalGlasmio.current) GlasmioSourceSwitch(listening, onChange, modifier, LocalPlayerBackdrop.current)
+            else LiquidSourceSwitch(listening, onChange, modifier)
         SwitchKind.MATERIAL -> MaterialSourceSwitch(listening, onChange, modifier)
-        SwitchKind.COLOROS -> FlatSourceSwitch(listening, onChange, modifier, segment = 68.dp, height = 36.dp, inset = 3.dp)
-        SwitchKind.HYPEROS -> FlatSourceSwitch(listening, onChange, modifier, segment = 74.dp, height = 40.dp, inset = 4.dp)
+        SwitchKind.COLOROS -> if (couiStyle()) CouiSourceSwitch(SOURCES.map { it.second }, if (listening) 1 else 0, { index -> if ((index == 1) != listening) onChange(index == 1) }, modifier)
+            else FlatSourceSwitch(listening, onChange, modifier, segment = 68.dp, height = 36.dp, inset = 3.dp)
+        SwitchKind.HYPEROS -> if (miuixStyle()) MiuixScope {
+            top.yukonga.miuix.kmp.basic.TabRowWithContour(
+                tabs = remember { SOURCES.map { it.second } },
+                selectedTabIndex = if (listening) 1 else 0,
+                onTabSelected = { if ((it == 1) != listening) onChange(it == 1) },
+                modifier = modifier.width(156.dp), minWidth = 62.dp, height = 40.dp,
+            )
+        } else FlatSourceSwitch(listening, onChange, modifier, segment = 74.dp, height = 40.dp, inset = 4.dp)
     }
 }
 
@@ -1023,11 +1060,14 @@ private fun FlatSourceSwitch(
     val position by animateFloatAsState(if (listening) 1f else 0f, spec, label = "source-flat")
     val ink = MaterialTheme.colorScheme.onBackground
     val onThumb = Color(0xFF1C1C1E)
+    val miuix = miuixStyle()
+    val trackShape = if (miuix) SquircleShape(13.dp) else CircleShape
+    val thumbShape = if (miuix) SquircleShape(9.dp) else CircleShape
     Box(
         modifier
             .width(segment * 2 + inset * 2)
             .height(height)
-            .clip(CircleShape)
+            .clip(trackShape)
             .background(Color.White.copy(alpha = .12f))
             .padding(inset),
     ) {
@@ -1036,8 +1076,8 @@ private fun FlatSourceSwitch(
                 .width(segment)
                 .fillMaxHeight()
                 .graphicsLayer { translationX = position * with(density) { segment.toPx() } }
-                .shadow(2.dp, CircleShape)
-                .background(Color.White.copy(alpha = .94f), CircleShape),
+                .shadow(2.dp, thumbShape, clip = false)
+                .background(Color.White.copy(alpha = .94f), thumbShape),
         )
         SourceSegments(listening, onChange, segment) { value ->
             val on = if (value) position else 1f - position
@@ -1066,7 +1106,7 @@ private fun SourceSegments(listening: Boolean, onChange: (Boolean) -> Unit, segm
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(sourceIcon(value), null, Modifier.size(15.dp), tint = color)
+                StyledIcon(sourceIcon(value), null, Modifier.size(15.dp), tint = color)
                 Spacer(Modifier.width(4.dp))
                 Text(
                     label,
@@ -1099,6 +1139,7 @@ private fun LiquidSourceSwitch(listening: Boolean, onChange: (Boolean) -> Unit, 
             saturation = 1.6f,
             highlight = Color.White.copy(alpha = .35f),
             fallback = Color.White.copy(alpha = .12f),
+            seeThrough = true,
         )
     }
     val lens = remember {
@@ -1114,6 +1155,7 @@ private fun LiquidSourceSwitch(listening: Boolean, onChange: (Boolean) -> Unit, 
             highlight = Color.White.copy(alpha = .9f),
             shadow = 6.dp,
             fallback = Color.White.copy(alpha = .22f),
+            seeThrough = true,
         )
     }
     Box(
@@ -1159,7 +1201,7 @@ private fun AccessCard(onGrant: () -> Unit, modifier: Modifier = Modifier) {
     ) {
         StyledIcon(Icons.Rounded.NotificationsActive, null, Modifier.size(52.dp), tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(16.dp))
-        Text("需要“通知使用权”", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = ink)
+        Text("需要“通知使用权”", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold), color = ink)
         Spacer(Modifier.height(10.dp))
         Text(
             "Android 只允许有通知使用权的应用读取其他播放器的歌名和进度。Olbyine 只用它同步歌词，不读取任何通知内容。\n在系统页面里打开 Olbyine 的开关，返回后自动生效。",
@@ -1406,7 +1448,15 @@ internal val LocalWatchMv = androidx.compose.runtime.staticCompositionLocalOf<((
 internal val LocalStreamLikeCount = androidx.compose.runtime.staticCompositionLocalOf<(suspend (Track) -> Long?)?> { null }
 
 @Composable
-internal fun FavoriteButton(favorite: Boolean, onClick: () -> Unit, tint: Color, size: Dp = 46.dp, count: Long? = null) {
+internal fun FavoriteButton(favorite: Boolean, onClick: () -> Unit, tint: Color, size: Dp = 46.dp, count: Long? = null, glass: Boolean = false) {
+    if (glass && LocalGlasmio.current) {
+        // 玻璃垫在下面，不剪掉爱心散开的动画
+        Box(contentAlignment = Alignment.Center) {
+            Box(Modifier.matchParentSize().glassPlate(Color.White.copy(alpha = .14f)))
+            FavoriteButton(favorite, onClick, tint, size, count)
+        }
+        return
+    }
     PulseHeart(
         liked = favorite,
         onToggle = onClick,
@@ -1446,6 +1496,7 @@ internal fun SeekBar(
     val elastic = playerFx(com.olbyine.music.data.PlayerFx.ELASTIC_SEEK)
     var stretch by remember { mutableFloatStateOf(0f) }
     var stretchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val taps = remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(seekEnabled) {
         if (!seekEnabled) { dragFraction = null; stretchJob?.cancel(); stretch = 0f }
@@ -1493,6 +1544,7 @@ internal fun SeekBar(
                     if (duration <= 0L || !seekEnabled) return@pointerInput
                     detectTapGestures { offset ->
                         haptics.click(com.olbyine.music.data.HapticArea.SEEK)
+                        taps.intValue++
                         currentSeek(((offset.x / size.width).coerceIn(0f, 1f) * currentDuration).roundToLong())
                     }
                 }
@@ -1527,7 +1579,12 @@ internal fun SeekBar(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(Modifier.fillMaxWidth().height(10.dp)) {
+            if (miuixStyle() || (couiStyle() && android.os.Build.VERSION.SDK_INT >= 33)) {
+                VendorSeekTrack(
+                    position, duration, { stretch }, stretchLimit, thickness, dragging, contentColor,
+                    playing = playback.isPlaying, pulse = playback.currentMediaId to taps.intValue,
+                )
+            } else Canvas(Modifier.fillMaxWidth().height(10.dp)) {
                 val fraction = if (duration > 0L) (position().toFloat() / duration).coerceIn(0f, 1f) else 0f
                 val pulled = stretch
                 val thin = 1f - .35f * (abs(pulled) / stretchLimit).coerceIn(0f, 1f)
@@ -1555,6 +1612,68 @@ internal fun SeekBar(
             }
             RollingTime("-" + formatDuration(remaining), remaining, timeStyle, timeColor, Modifier.width(64.dp), alignEnd = true)
         }
+    }
+}
+
+/** 沿用外层的拖动、点按、弹性拉伸及一起听锁定，轨道只负责显示。 */
+@Composable
+private fun VendorSeekTrack(
+    position: () -> Long, duration: Long, stretch: () -> Float, limit: Float,
+    thickness: Dp, dragging: Boolean, ink: Color,
+    playing: Boolean, pulse: Any?,
+) {
+    val now by rememberUpdatedState(position)
+    // 半个子像素以内的进度变化无需让整条轨道每帧重组。
+    val steps = remember { mutableIntStateOf(4096) }
+    val fraction by remember(duration) {
+        derivedStateOf {
+            val n = steps.intValue
+            if (duration <= 0L) 0f else (now().toDouble() / duration * n).roundToInt().coerceIn(0, n).toFloat() / n
+        }
+    }
+    val rail = Modifier.fillMaxWidth().graphicsLayer {
+        val pulled = stretch()
+        transformOrigin = TransformOrigin(if (pulled < 0f) 1f else 0f, .5f)
+        scaleX = 1f + abs(pulled) / size.width.coerceAtLeast(1f)
+        scaleY = 1f - .35f * (abs(pulled) / limit).coerceIn(0f, 1f)
+    }.onSizeChanged { steps.intValue = (it.width * 4).coerceAtLeast(1) }.clearAndSetSemantics { }
+    val color = ink.copy(alpha = if (dragging) 1f else .92f)
+    val trackColor = ink.copy(alpha = .18f)
+    if (miuixStyle()) {
+        top.yukonga.miuix.kmp.basic.LinearProgressIndicator(
+            modifier = rail, progress = fraction, height = thickness,
+            colors = top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults.progressIndicatorColors(
+                foregroundColor = color, backgroundColor = trackColor,
+            ),
+        )
+    } else if (android.os.Build.VERSION.SDK_INT >= 33) {
+        // ColorOS 17 的脉冲光效：播放时进度头后面拖一道光，切歌或轻点时先收起再重新亮开；拖动时光跟着手指
+        var resting by remember { mutableStateOf(false) }
+        val first = remember { booleanArrayOf(true) }
+        LaunchedEffect(pulse) {
+            if (first[0]) { first[0] = false; return@LaunchedEffect }
+            resting = true
+            delay(160)
+            resting = false
+        }
+        val follow = animateFloatAsState(if (dragging) 1f else 0f, spring(dampingRatio = 1f, stiffness = 300f), label = "seek-follow-light")
+        com.itos.coui.progressbar.ProgressBar(
+            modifier = rail.drawWithContent {
+                drawContent()
+                val strength = follow.value
+                if (strength > .004f) {
+                    val head = Offset(size.width * fraction, size.height / 2f)
+                    val reach = 46.dp.toPx()
+                    val halo = Brush.radialGradient(
+                        0f to ink.copy(alpha = .34f * strength), .35f to ink.copy(alpha = .13f * strength), 1f to Color.Transparent,
+                        center = head, radius = reach,
+                    )
+                    drawCircle(halo, reach, head)
+                }
+            },
+            progress = fraction, playing = playing && !dragging && !resting, showConicLight = true, thickness = thickness,
+            color = color, trackColor = trackColor,
+        )
     }
 }
 
@@ -1642,6 +1761,12 @@ private fun SolidPlayButton(kind: TransportKind, playback: PlaybackState, onTogg
         else -> if (lightPage) Color.White else Color.Black
     }
     val description = if (playback.isPlaying) "暂停" else "播放"
+    if (miuixStyle() || couiStyle()) {
+        VendorPlayerButton(description, size * .96f, onToggle, Modifier.shadow(10.dp, CircleShape, clip = false), container) {
+            PlayPauseGlyph(playback, size * .5f, content)
+        }
+        return
+    }
     Box(
         Modifier
             .size(width = if (kind == TransportKind.TONAL_SQUARE) size * 1.18f else size * .96f, height = size * .96f)
@@ -1792,15 +1917,7 @@ private fun ModeButton(
     val active = mode != PlayMode.SEQUENTIAL
     val tint by animateColorAsState(if (active) accent else ink.copy(alpha = .62f), label = "mode-tint")
     var coords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
-    Box(
-        Modifier
-            .size(46.dp)
-            .onGloballyPositioned { coords = it }
-            .then(if (glass) Modifier.glass(LocalPlayerBackdrop.current, playerButtonGlass(23.dp)) else Modifier)
-            .clip(CircleShape)
-            .pressable(label = "播放模式：${mode.label}") { coords?.let(onOpen) },
-        contentAlignment = Alignment.Center,
-    ) {
+    val face: @Composable () -> Unit = {
         AnimatedContent(
             targetState = mode,
             transitionSpec = {
@@ -1810,9 +1927,34 @@ private fun ModeButton(
             },
             label = "mode-icon",
         ) { current ->
-            Icon(current.icon, null, Modifier.size(23.dp).then(morphBlur()), tint = tint)
+            StyledIcon(current.icon, null, Modifier.size(23.dp).then(morphBlur()), tint = tint)
         }
     }
+    if (miuixStyle() || couiStyle()) {
+        VendorPlayerButton("播放模式：${mode.label}", 46.dp, { coords?.let(onOpen) },
+            Modifier.onGloballyPositioned { coords = it }, content = face)
+        return
+    }
+    if (glass && LocalGlasmio.current) {
+        GlasmioPressable(
+            onClick = { coords?.let(onOpen) },
+            modifier = Modifier.size(46.dp).onGloballyPositioned { coords = it },
+            source = LocalPlayerBackdrop.current,
+            label = "播放模式：${mode.label}",
+            fill = Color.White.copy(alpha = .14f),
+            circle = true,
+        ) { face() }
+        return
+    }
+    Box(
+        Modifier
+            .size(46.dp)
+            .onGloballyPositioned { coords = it }
+            .then(if (glass) Modifier.glass(LocalPlayerBackdrop.current, playerButtonGlass(23.dp)) else Modifier)
+            .clip(CircleShape)
+            .pressable(label = "播放模式：${mode.label}") { coords?.let(onOpen) },
+        contentAlignment = Alignment.Center,
+    ) { face() }
 }
 
 @Composable
@@ -1824,6 +1966,23 @@ internal fun SideGlyph(
     enabled: Boolean = true,
 ) {
     val ink = MaterialTheme.colorScheme.onBackground
+    if (miuixStyle() || couiStyle()) {
+        VendorPlayerButton(description, 46.dp, onClick, enabled = enabled) {
+            StyledIcon(icon, null, Modifier.size(23.dp), tint = ink.copy(alpha = if (enabled) .62f else .3f))
+        }
+        return
+    }
+    if (glass && LocalGlasmio.current) {
+        GlasmioPressable(
+            onClick = onClick,
+            modifier = Modifier.size(46.dp),
+            source = LocalPlayerBackdrop.current,
+            enabled = enabled,
+            fill = Color.White.copy(alpha = .14f),
+            circle = true,
+        ) { StyledIcon(icon, description, Modifier.size(23.dp), tint = ink.copy(alpha = if (enabled) .62f else .3f)) }
+        return
+    }
     Box(
         Modifier
             .size(46.dp)
@@ -1846,6 +2005,13 @@ private fun GlyphButton(
     tint: Color,
     content: (@Composable () -> Unit)? = null,
 ) {
+    if (miuixStyle() || couiStyle()) {
+        VendorPlayerButton(description, size, onClick) {
+            if (content != null) content()
+            else if (icon != null) StyledIcon(icon, null, Modifier.size(iconSize), tint = tint)
+        }
+        return
+    }
     val interaction = remember { MutableInteractionSource() }
     val press = rememberPressProgress(interaction)
     Box(
@@ -1909,6 +2075,7 @@ private fun UtilityRow(
     onTransition: (com.olbyine.music.data.TransitionMode) -> Unit,
     menu: @Composable () -> Unit,
     showSource: Boolean = true,
+    glass: Boolean = false,
 ) {
     val togetherState = LocalListenTogether.current?.state?.collectAsStateWithLifecycle()?.value
     val togetherRoom = togetherState?.room
@@ -1920,16 +2087,16 @@ private fun UtilityRow(
     ) {
         HeldSlot(playerButton(com.olbyine.music.data.PlayerButtons.MENU)) { menu() }
         HeldSlot(!listening && playerButton(com.olbyine.music.data.PlayerButtons.TRANSITION)) {
-            TransitionButton(transition, transitionBlocked, onTransition, ink)
+            TransitionButton(transition, transitionBlocked, onTransition, ink, glass)
         }
         if (showSource) {
             HeldSlot(true) { SourceSwitch(listening, onListening) }
         }
         if (listening) {
-            GhostIconButton(Icons.AutoMirrored.Rounded.OpenInNew, "打开播放器", onOpenExternalApp, size = 46.dp, iconSize = 22.dp, tint = ink)
+            GhostIconButton(Icons.AutoMirrored.Rounded.OpenInNew, "打开播放器", onOpenExternalApp, size = 46.dp, iconSize = 22.dp, tint = ink, glass = glass)
         } else {
             HeldSlot(playerButton(com.olbyine.music.data.PlayerButtons.QUEUE)) {
-                GhostIconButton(Icons.AutoMirrored.Rounded.QueueMusic, if (togetherRoom != null) "一起听待播队列，${togetherRoom.playback?.waitSongCount ?: 0} 首" else "播放队列，$queueSize 首", onQueue, size = 46.dp, iconSize = 24.dp, tint = ink, enabled = togetherRoom != null || queueSize > 0)
+                GhostIconButton(Icons.AutoMirrored.Rounded.QueueMusic, if (togetherRoom != null) "一起听待播队列，${togetherRoom.playback?.waitSongCount ?: 0} 首" else "播放队列，$queueSize 首", onQueue, size = 46.dp, iconSize = 24.dp, tint = ink, enabled = togetherRoom != null || queueSize > 0, glass = glass)
             }
         }
     }
@@ -1941,12 +2108,30 @@ private fun TransitionButton(
     blocked: Boolean,
     onSelect: (com.olbyine.music.data.TransitionMode) -> Unit,
     ink: Color,
+    glass: Boolean = false,
 ) {
     var open by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
     val active = mode != com.olbyine.music.data.TransitionMode.OFF && !blocked
     Box {
-        Box(
+        if (miuixStyle() || couiStyle()) {
+            VendorPlayerButton("歌曲过渡：${mode.label}", 46.dp, { open = true }) {
+                StyledIcon(Icons.Rounded.AllInclusive, null, Modifier.size(24.dp), tint = if (active) MaterialTheme.colorScheme.primary else ink)
+            }
+        } else if (glass && LocalGlasmio.current) GlasmioPressable(
+            onClick = { open = true },
+            modifier = Modifier.size(46.dp),
+            source = LocalPlayerBackdrop.current,
+            fill = Color.White.copy(alpha = .14f),
+            circle = true,
+        ) {
+            StyledIcon(
+                Icons.Rounded.AllInclusive,
+                "歌曲过渡：${mode.label}",
+                Modifier.size(24.dp),
+                tint = if (active) MaterialTheme.colorScheme.primary else ink,
+            )
+        } else Box(
             Modifier
                 .size(46.dp)
                 .clip(CircleShape)
@@ -1954,7 +2139,7 @@ private fun TransitionButton(
                 .pressable(label = "歌曲过渡") { open = true },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
+            StyledIcon(
                 Icons.Rounded.AllInclusive,
                 "歌曲过渡：${mode.label}",
                 Modifier.size(24.dp),
@@ -2017,22 +2202,20 @@ internal fun QueueSheet(
             }
         }
         val listState = rememberLazyListState(initialFirstVisibleItemIndex = (currentIndex - 2).coerceAtLeast(0))
+        LocatableList(listState, if (currentIndex in queue.indices) currentIndex else -1, 0.dp, Modifier.fillMaxWidth()) {
         LazyColumn(
+            overscrollEffect = pageOverscroll(),
             state = listState,
             modifier = Modifier.fillMaxWidth().heightIn(max = 600.dp),
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
         ) {
             itemsIndexed(queue, key = { index, track -> "${track.id}-$index" }) { index, track ->
                 val current = index == currentIndex
-                Row(
-                    Modifier
+                LibraryListRow(Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(if (current) MaterialTheme.colorScheme.primary.copy(alpha = .1f) else Color.Transparent)
-                        .clickable { onPlay(index) }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                        .clickable { onPlay(index) }, PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
                     Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
                         if (current) {
                             EqualizerBars(playback.isPlaying, MaterialTheme.colorScheme.primary, Modifier.size(14.dp))
@@ -2052,14 +2235,14 @@ internal fun QueueSheet(
                             track.title,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.titleSmall,
+                            style = libraryTitleStyle(),
                             color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
                             track.artist,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = librarySummaryStyle(),
                             color = coverInk,
                         )
                     }
@@ -2070,6 +2253,7 @@ internal fun QueueSheet(
                     )
                 }
             }
+        }
         }
     }
 }
@@ -2121,6 +2305,7 @@ private fun FullCoverPlayerBody(
     onTransition: (com.olbyine.music.data.TransitionMode) -> Unit,
     menu: @Composable () -> Unit,
     onCoverLongPress: ((CoverPreviewSource) -> Unit)? = null,
+    wideCover: Boolean = false,
 ) {
     val showPreview = state.settings.showLyricPreview && !LocalAppLayout.current.splitPlayer
     val glass = state.settings.playerGlassButtons && LocalStyleSpec.current.style != com.olbyine.music.data.UiStyle.MATERIAL
@@ -2131,20 +2316,26 @@ private fun FullCoverPlayerBody(
     }
     androidx.compose.runtime.CompositionLocalProvider(LocalPlayerPageActive provides pageActive) {
         val context = androidx.compose.ui.platform.LocalContext.current
-        val sampled by androidx.compose.runtime.produceState<Int?>(cachedCoverBottomColor(track), track.coverPath, track.artworkUrl, track.id) {
-            value = runCatching { coverBottomColor(context, track) }.getOrNull()
+        val coverGlass = rememberGlassLayer()
+        val sampled by androidx.compose.runtime.produceState(cachedCoverEdges(track), track.coverPath, track.artworkUrl, track.id) {
+            value = runCatching { coverEdges(context, track) }.getOrNull()
         }
         val motion = LocalMotionArtwork.current
         // 优先用竖版动态封面（完整显示），其次方形动态封面，最后静态封面
         val video = motion?.tall ?: motion?.cover
         val tallVideo = motion?.tall != null
         // 深浅色模式都用同一套：封面底边取色压成的深色底（保留封面的色相，不是纯黑），白色文字
-        val sampledBase = sampled?.let { Color(fullCoverBaseColor(it)) } ?: Color(0xFF1A1820)
-        val base by animateColorAsState(sampledBase, tween(OlbyineTokens.Motion.routeMs + 200), label = "full-cover-base")
-        BoxWithConstraints(Modifier.fillMaxSize().background(base)) {
+        // 动态封面播放时跟着画面变色
+        var live by remember(video) { mutableStateOf<CoverEdges?>(null) }
+        val tones = rememberCoverTones(live ?: sampled, live != null)
+        val blurredBack = android.os.Build.VERSION.SDK_INT >= 31
+        BoxWithConstraints(
+            if (wideCover) Modifier.fillMaxSize()
+            else Modifier.fillMaxSize().drawBehind { drawRect(tones.base.value) }.then(if (blurredBack) Modifier else Modifier.coverAmbience(tones, live != null)),
+        ) {
             // 页面背景：同一张封面放大、重度模糊后压暗（像网易云那样），封面边缘渐隐后直接融进它，
-            // 没有纯色色块和硬边；Android 12 以下不支持模糊，只用纯色底
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
+            // 没有纯色色块和硬边；Android 12 以下不支持模糊，只有从封面取的颜色和柔光
+            if (!wideCover && blurredBack) Box(Modifier.fillMaxSize().glassLayer(coverGlass).sharedRaster(coverGlass).drawBehind { drawRect(tones.base.value) }) {
                 TrackArtwork(
                     track,
                     Modifier
@@ -2154,15 +2345,8 @@ private fun FullCoverPlayerBody(
                     corner = 0.dp,
                     decodeEdge = LARGE_COVER_EDGE,
                 )
-                Box(
-                    Modifier.fillMaxSize().background(
-                        androidx.compose.ui.graphics.Brush.verticalGradient(
-                            0f to base.copy(alpha = .50f),
-                            .55f to base.copy(alpha = .62f),
-                            1f to base.copy(alpha = .78f),
-                        ),
-                    ),
-                )
+                // 有动态封面时底层的静态封面已经和画面对不上，颜色盖厚一点，主要看跟着画面变的颜色
+                Box(Modifier.fillMaxSize().coverAmbience(tones, live != null))
             }
             // 静态封面：铺满上方约 60%（比例不够时向两侧裁切），底部渐变成从封面底边取色的纯色底
             // 动态封面：按视频比例铺满屏幕宽度、从屏幕最顶上（状态栏后面）开始，不缩小也不裁两边；
@@ -2174,6 +2358,10 @@ private fun FullCoverPlayerBody(
             val aspect = videoAspect ?: if (tallVideo) .75f else 1f
             // 标题区顶边（按实际量出的高度，单位 dp，不同分辨率、DPI 的屏幕自动适配）
             val controlsTop = if (controlsPx > 0) maxHeight - navBottom - controlsHeight else maxHeight * .55f
+            if (wideCover && controlsPx > 0) {
+                val topPx = with(LocalDensity.current) { controlsTop.toPx() }
+                androidx.compose.runtime.SideEffect { shared.wideControlsTop = topPx }
+            }
             val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             // 静态封面按原比例（正方形）铺满宽度、完整显示不裁切：底边尽量落在标题下方 72dp，
             // 屏幕高时整体往下放（最多放到顶栏下方），上方露出的部分是底色，封面上缘柔和地融进去
@@ -2181,12 +2369,13 @@ private fun FullCoverPlayerBody(
             val coverTop = if (video != null) 0.dp else (controlsTop + 72.dp - coverHeight).coerceIn(0.dp, statusTop + 72.dp)
             // 下缘渐隐（含渐进模糊）带的高度：按设置里的比例，平滑曲线渐隐，两头都没有起止线
             val coverFade = coverHeight * state.settings.fullCoverBottomFade
-            FullBleedArtwork(
+            if (!wideCover) FullBleedArtwork(
                 video = video,
                 bottomFade = coverFade,
                 top = coverTop,
                 topFade = state.settings.fullCoverTopFadeDp.dp,
                 onVideoAspect = { videoAspect = it },
+                onFrameEdges = { live = it },
                 videoPlaying = motion?.playing == true,
                 track = track,
                 height = coverHeight,
@@ -2196,6 +2385,10 @@ private fun FullCoverPlayerBody(
                 direction = rememberSkipDirection(state.playback.currentIndex, state.playback.mediaItemCount),
                 onLongPress = onCoverLongPress,
             )
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalPlayerBackdrop provides (coverGlass.takeIf { !wideCover } ?: LocalPlayerBackdrop.current),
+                LocalGlassSource provides (coverGlass.takeIf { !wideCover } ?: LocalGlassSource.current),
+            ) {
             Column(Modifier.fillMaxWidth().statusBarsPadding()) {
                 PlayerTopBar(
                     eyebrow = when {
@@ -2276,9 +2469,11 @@ private fun FullCoverPlayerBody(
                         onTransition = onTransition,
                         menu = menu,
                         showSource = showsSourceSwitch(state, listening != null),
+                        glass = glass,
                     )
                     Spacer(Modifier.height(4.dp))
                 }
+            }
             }
         }
     }
@@ -2287,7 +2482,7 @@ private fun FullCoverPlayerBody(
 private val FULL_COVER_BLUR = 28.dp
 
 /** 封面边缘渐隐用的平滑曲线（smootherstep，位置 0..1 → 0..1）：起点和终点的变化率都是 0，看不出从哪开始、到哪结束。 */
-private val FULL_COVER_SMOOTH_CURVE = (0..10).map { i ->
+internal val FULL_COVER_SMOOTH_CURVE = (0..10).map { i ->
     val t = i / 10f
     t to t * t * t * (t * (t * 6f - 15f) + 10f)
 }
@@ -2310,6 +2505,7 @@ private fun FullBleedArtwork(
     /** 上缘渐隐的高度 */
     topFade: Dp = 44.dp,
     onVideoAspect: (Float) -> Unit,
+    onFrameEdges: (CoverEdges) -> Unit = {},
     videoPlaying: Boolean,
     track: Track,
     height: Dp,
@@ -2412,7 +2608,7 @@ private fun FullBleedArtwork(
                     TrackArtwork(shown, Modifier.fillMaxSize(), corner = 0.dp, decodeEdge = LARGE_COVER_EDGE)
                 }
                 if (video != null) {
-                    MotionVideo(video, playing = videoPlaying, modifier = Modifier.fillMaxSize(), onVideoAspect = onVideoAspect) { painted ->
+                    MotionVideo(video, playing = videoPlaying, modifier = Modifier.fillMaxSize(), onVideoAspect = onVideoAspect, onFrameEdges = onFrameEdges) { painted ->
                         motionPainted = painted
                     }
                 }
@@ -2426,7 +2622,11 @@ private fun FullBleedArtwork(
                             val start = fullCoverFadeStart(bottomFade?.toPx(), size.height)
                             drawRect(
                                 androidx.compose.ui.graphics.Brush.verticalGradient(
-                                    0f to Color.Transparent,
+                                    // 封面不贴顶时上缘也由清晰慢慢糊开，和上方的模糊背景接上，看不出一条边
+                                    *(if (top > 0.dp) {
+                                        val edge = (topFade.toPx() * 1.8f / size.height).coerceIn(.01f, .4f)
+                                        FULL_COVER_SMOOTH_CURVE.map { (t, a) -> edge * t to Color.Black.copy(alpha = 1f - a) }.toTypedArray()
+                                    } else arrayOf(0f to Color.Transparent)),
                                     *FULL_COVER_BLUR_CURVE.map { (t, a) -> (start + (1f - start) * t) to Color.Black.copy(alpha = a) }.toTypedArray(),
                                 ),
                                 blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,

@@ -144,6 +144,8 @@ internal class SharedArtworkState {
     var transitioning: () -> Boolean = { false }
     /** 展开后封面的圆角（像素）；为 null 时使用默认的封面圆角。全屏封面时为 0。 */
     var fullCornerPx by mutableStateOf<Float?>(null)
+    /** 平板横屏全屏封面：标题区顶边离窗口顶端的距离（像素），封面按它决定从哪里开始变暗、渐隐 */
+    var wideControlsTop by mutableFloatStateOf(0f)
     /** 播放页展开进度（0 收起，1 完全展开），供全屏封面在动画末段与过渡封面交叉淡入。 */
     var progress: () -> Float = { 1f }
 }
@@ -157,6 +159,7 @@ internal fun PlayerSheetHost(
     collapsedBounds: () -> Rect,
     collapsedArtworkBounds: () -> Rect?,
     collapsedCorner: androidx.compose.ui.unit.Dp = MiniCorner,
+    miniMotion: CouiBarMotion? = null,
     lyricsAvailable: Boolean,
     shared: SharedArtworkState,
     onSheetReleased: (open: Boolean, velocity: Float) -> Unit,
@@ -316,6 +319,7 @@ internal fun PlayerSheetHost(
                 .graphicsLayer {
                     val p = sheet.value.coerceIn(0f, 1f)
                     val rect = cardRect(p, currentBounds(), size)
+                    if (miniMotion != null && p < .18f) miniMotion.applyTo(this, 1f - p / .18f, rect)
                     shape = CardShape(rect, miniCorner * sqrt(1f - p))
                     clip = true
                 },
@@ -338,7 +342,7 @@ internal fun PlayerSheetHost(
                     translationY = cardRect(p, currentBounds(), size).top
                     alpha = playerContentAlpha(p)
                 }
-                Box(Modifier.fillMaxSize().backdropSource(contentSource).graphicsLayer {
+                Box(Modifier.fillMaxSize().backdropSource(contentSource).sharedRaster(contentSource).graphicsLayer {
                     alpha = (sheet.value / .18f).coerceIn(0f, 1f)
                 }) {
                 Box(Modifier.fillMaxSize().graphicsLayer {
@@ -365,7 +369,7 @@ internal fun PlayerSheetHost(
                             translationX = -q * size.width + edgePull.floatValue
                             alpha = if (abs(q) >= .999f && !pager.dragging) 0f else 1f - abs(q) * 0.75f
                         },
-                    ) { playerPage() }
+                    ) { RestHiddenGlass({ abs(pager.value) >= .999f && !pager.dragging }) { playerPage() } }
                 }
                 }
                 }
@@ -378,7 +382,7 @@ internal fun PlayerSheetHost(
                                 translationX = (1f - q) * size.width
                                 alpha = if (q <= .001f && !pager.dragging) 0f else 0.25f + 0.75f * q
                             },
-                        ) { lyricsPage() }
+                        ) { RestHiddenGlass({ !split && pager.value <= .001f && !pager.dragging }) { lyricsPage() } }
                     }
                 }
                 overlay(contentSource)

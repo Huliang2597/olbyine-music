@@ -72,6 +72,10 @@ private class CubicBezier(private val x1: Float, private val y1: Float, private 
 private val POSTER_EASE = CubicBezier(.25f, 1f, .5f, 1f)
 private val TONE_EASE = CubicBezier(.32f, .72f, 0f, 1f)
 
+/** 歌词文字列的左边界：和歌手、标题同一条边对齐。光晕要用的留白画在这条边外面，不能把文字也推出去。 */
+internal fun monetTextLeft(contentLeft: Float, contentRight: Float, textWidth: Float, mirrored: Boolean): Float =
+    if (mirrored) contentRight - textWidth else contentLeft
+
 private enum class MonetStatus { ACTIVE, WAITING, PASSED }
 
 private class MonetToken(val text: String, val start: Double, val end: Double, val timed: Boolean, val graphemes: List<FxGrapheme>, val offset: Int)
@@ -464,7 +468,7 @@ private class MonetRenderer(private val env: FxEnv) : FxRenderer {
         // --- 歌词轨 ---
         run {
             val p = intro(wall, .65, 1.2)
-            val railLeft = if (alignRight) contentRight - railW + glowBuffer else contentLeft - glowBuffer
+            val railLeft = monetTextLeft(contentLeft, contentRight, railContentW, alignRight)
             val c = canvas.save()
             canvas.translate(0f, 20f * css * (1 - p))
             drawRail(canvas, frame, railLeft, y, railH, p, dt, wall)
@@ -562,7 +566,7 @@ private class MonetRenderer(private val env: FxEnv) : FxRenderer {
         }
 
         // 轨道遮罩：上下 11% / 12% 渐隐
-        rect.set(left - glowBuffer, top, left + railContentW + glowBuffer * 2, top + height)
+        rect.set(left - glowBuffer, top, left + railContentW + glowBuffer, top + height)
         val layer = canvas.saveLayer(rect, null)
         val originX = if (mirrored) left + railContentW else left
 

@@ -36,7 +36,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,7 +54,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -222,7 +220,7 @@ internal fun TileWall(
         if (horizontal) {
             Box(Modifier.fillMaxSize().padding(top = topContentPadding, bottom = bottomContentPadding).horizontalScroll(scroll)) { wall() }
         } else {
-            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(top = topContentPadding, bottom = bottomContentPadding + 24.dp)) {
+            Column(Modifier.fillMaxSize().pageVerticalScroll(scroll).padding(top = topContentPadding, bottom = bottomContentPadding + 24.dp)) {
                 if (header != null) Box(Modifier.fillMaxWidth().onSizeChanged { headerPx = it.height }) { header() }
                 wall()
             }

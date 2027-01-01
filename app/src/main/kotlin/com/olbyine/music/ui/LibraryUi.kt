@@ -2,15 +2,20 @@
 
 package com.olbyine.music.ui
 
+import androidx.compose.runtime.derivedStateOf
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
@@ -108,7 +113,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -127,12 +131,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -141,17 +145,21 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.zIndex
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import io.github.neoruaa.glasmio.ui.GlasmioSectionIndex
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.itos.coui.menu.CouiMenuItem
 import com.olbyine.music.AlbumOrder
 import com.olbyine.music.AppDestination
 import com.olbyine.music.LibraryFilter
@@ -168,7 +176,9 @@ import com.olbyine.music.data.HapticArea
 import com.olbyine.music.data.ImportProgress
 import com.olbyine.music.data.Playlist
 import com.olbyine.music.data.Track
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal enum class LibrarySection(val label: String) {
     ALL("全部歌曲"),
@@ -208,17 +218,21 @@ private data class LibraryPage(
     val albumKey: String?,
     val composerKey: String?,
 ) {
-    val drilledIn: Boolean get() = folderId != null || playlistId != null || albumKey != null || composerKey != null
+    val drilledIn: Boolean get() = depth > 0
+
+    /** 打开了几层：作曲人里再打开一张专辑是两层 */
+    val depth: Int get() = listOf(folderId, playlistId, albumKey, composerKey).count { it != null }
 }
 
-private fun pageTracks(page: LibraryPage, state: MainUiState, albums: List<Album>, query: String, playlistSort: LibrarySortMode?, playlistDesc: Boolean, playlistCustomDesc: Boolean, playlistFilter: String? = null): List<Track> {
+private fun pageTracks(page: LibraryPage, state: MainUiState, albums: List<Album>, query: String, playlistSort: LibrarySortMode?, playlistDesc: Boolean, playlistCustomDesc: Boolean, playlistFilter: String?, composer: ComposerGroup?, tracksById: Map<String, Track>): List<Track> {
+    // 总览没有待播放的歌曲，避免为展示整个目录而过滤、排序整座曲库。
+    if (!page.drilledIn && page.section != LibrarySection.ALL && page.section != LibrarySection.FAVORITES) return emptyList()
     val source = when (page.section) {
         LibrarySection.ALL, LibrarySection.FAVORITES -> state.visibleTracks
         LibrarySection.ALBUMS -> albums.firstOrNull { it.key == page.albumKey }?.tracks?.filter { it.matches(query) }.orEmpty()
         LibrarySection.COMPOSERS -> {
-            val key = page.composerKey
-            if (key == null) emptyList()
-            else state.tracks.filter { track -> track.composerNames().any { it.equals(key, ignoreCase = true) } && track.matches(query) }
+            if (page.albumKey != null) albums.firstOrNull { it.key == page.albumKey }?.tracks?.filter { it.matches(query) }.orEmpty()
+            else composer?.tracks.orEmpty().let { if (query.isBlank()) it else it.filter { song -> song.matches(query) } }
         }
         LibrarySection.FOLDERS -> state.tracks.filter { track ->
             val matchesFolder = if (page.folderId == "") track.folderId.isNullOrBlank() else track.folderId == page.folderId
@@ -226,13 +240,14 @@ private fun pageTracks(page: LibraryPage, state: MainUiState, albums: List<Album
         }
         LibrarySection.PLAYLISTS -> {
             val playlist = state.playlists.firstOrNull { it.id == page.playlistId }
-            val tracksById = (state.tracks + state.streamedTracks).associateBy(Track::id)
-            playlist?.trackIds.orEmpty().distinct().mapNotNull(tracksById::get).distinctBy(Track::id).filter { it.matches(query) }
+            playlist?.trackIds.orEmpty().asSequence().distinct().mapNotNull(tracksById::get).filter { it.matches(query) }.toList()
                 .let { PlaylistFilter.apply(it, playlistFilter) }
         }
     }
     return when (page.section) {
-        LibrarySection.ALL, LibrarySection.FAVORITES, LibrarySection.ALBUMS, LibrarySection.COMPOSERS -> source
+        LibrarySection.ALL, LibrarySection.FAVORITES, LibrarySection.ALBUMS -> source
+        LibrarySection.COMPOSERS -> if (page.albumKey != null) source
+            else sortedForCollection(source, state.librarySortMode, state.trackKeys, state.librarySortDescending)
         LibrarySection.FOLDERS -> sortedForCollection(source, state.librarySortMode, state.trackKeys, state.librarySortDescending)
         LibrarySection.PLAYLISTS -> if (playlistFilter?.startsWith("recent:") == true) source
             else playlistSort?.let { sortedForCollection(source, it, state.trackKeys, playlistDesc) } ?: if (playlistCustomDesc) source.reversed() else source
@@ -265,12 +280,30 @@ private class TopInsetShape(private val insetPx: Float) : androidx.compose.ui.gr
     )
 }
 
+/**
+ * 音乐库只看曲库和「在放哪首、有没有在放」。进度、缓冲、队列、提示、歌词这些变化不传给它，
+ * 否则播放时每次变化都要把整个列表重组一遍。磁贴墙要画进度，照旧给全。
+ */
+internal fun MainUiState.forLibrary(): MainUiState = copy(
+    playback = if (libraryViewMode == LibraryViewMode.TILES) playback
+    else com.olbyine.music.playback.PlaybackState(isPlaying = playback.isPlaying, sampledAtElapsedMs = 0L),
+    queue = emptyList(),
+    lxFavorites = emptySet(),
+    usbBitPerfectState = LibraryIdleUsb,
+    artworkColors = emptyList(),
+    lyricsVisible = false,
+    onlineLyrics = com.olbyine.music.OnlineLyricsUiState(),
+    message = null,
+)
+
+private val LibraryIdleUsb = com.olbyine.music.playback.UsbBitPerfectState(com.olbyine.music.playback.UsbBitPerfectStatus.NO_DEVICE)
+
 private class TrackCallbacks(
     val playlists: List<Playlist>,
     val activePlaylist: Playlist?,
     val onFavorite: (Track) -> Unit,
     val onDelete: (Track) -> Unit,
-    val onEdit: (Track, String, String, String) -> Unit,
+    val editor: TrackEditor,
     val onImportLyrics: (String?) -> Unit,
     val onSearchLyrics: (Track) -> Unit,
     val onMatchMetadata: (Track) -> Unit,
@@ -339,7 +372,7 @@ internal fun LibraryScreen(
     onDelete: (Track) -> Unit,
     onDeleteTracks: (Collection<String>) -> Unit,
     onAddTracksToPlaylist: (String, List<String>) -> Unit,
-    onEdit: (Track, String, String, String) -> Unit,
+    editor: TrackEditor,
     onImportAudio: () -> Unit,
     onImportFolder: () -> Unit,
     onImportLyrics: (String?) -> Unit,
@@ -376,6 +409,9 @@ internal fun LibraryScreen(
     var section by nav::section
     var albumKey by nav::albumKey
     var composerKey by nav::composerKey
+    // 作曲人页停在「单曲」还是「专辑」；每次重新打开作曲人都从单曲开始，从专辑返回时停在原来的位置
+    var composerShowsAlbums by rememberSaveable { mutableStateOf(false) }
+    val composerScroll = remember { HashMap<String, ScrollMemory>() }
     var previousAlbumKey by remember { mutableStateOf(albumKey) }
     LaunchedEffect(albumKey) {
         val previous = previousAlbumKey
@@ -402,6 +438,8 @@ internal fun LibraryScreen(
         onFolder(null)
         onPlaylist(null)
         onFilter(LibraryFilter.ALL)
+        composerScroll.clear()
+        composerShowsAlbums = false
         composerKey = request
         onComposerRequestHandled()
     }
@@ -437,6 +475,7 @@ internal fun LibraryScreen(
     var playlistDesc by rememberSaveable { mutableStateOf(false) }
     var playlistCustomDesc by rememberSaveable { mutableStateOf(false) }
     var playlistFilter by rememberSaveable(state.activePlaylistId) { mutableStateOf<String?>(null) }
+    val filterRevision = rememberFilterRevision(playlistFilter)
     var filterSheet by remember { mutableStateOf(false) }
     var creatingPlaylist by remember { mutableStateOf(false) }
     var editingPlaylist by remember { mutableStateOf<Playlist?>(null) }
@@ -452,7 +491,21 @@ internal fun LibraryScreen(
     val query = state.search.trim()
     val openAlbum = remember(albums, albumKey) { albums.firstOrNull { it.key == albumKey } }
     val albumSortMode = AlbumSortMode.of(state.settings.albumSort)
-    val composers = remember(state.tracks) { buildComposers(state.tracks) }
+    // 作曲人索引只在进入分类后构建。刷新标签时保留上一份索引，避免详情页跳回总览。
+    val wantsComposers = section == LibrarySection.COMPOSERS
+    var composerIndex by remember { mutableStateOf<List<ComposerGroup>?>(null, androidx.compose.runtime.referentialEqualityPolicy()) }
+    var indexedTracks by remember { mutableStateOf<List<Track>?>(null, androidx.compose.runtime.referentialEqualityPolicy()) }
+    LaunchedEffect(state.tracks, wantsComposers) {
+        if (indexedTracks === state.tracks) return@LaunchedEffect
+        if (wantsComposers) {
+            composerIndex = withContext(Dispatchers.Default) { buildComposers(state.tracks) }
+            indexedTracks = state.tracks
+        } else {
+            composerIndex = null
+            indexedTracks = null
+        }
+    }
+    val composers = composerIndex.orEmpty()
     val openComposer = remember(composers, composerKey) {
         val requested = composerKey
         val wanted = requested?.let { com.olbyine.music.data.ComposerTags.normalize(it) }
@@ -463,13 +516,22 @@ internal fun LibraryScreen(
         section = section,
         folderId = state.libraryFolderId.takeIf { section == LibrarySection.FOLDERS },
         playlistId = state.activePlaylistId.takeIf { section == LibrarySection.PLAYLISTS },
-        albumKey = albumKey.takeIf { section == LibrarySection.ALBUMS && openAlbum != null },
-        composerKey = composerKey.takeIf { section == LibrarySection.COMPOSERS && openComposer != null },
+        albumKey = albumKey.takeIf {
+            openAlbum != null && (section == LibrarySection.ALBUMS || section == LibrarySection.COMPOSERS && openComposer != null)
+        },
+        composerKey = openComposer?.name.takeIf { section == LibrarySection.COMPOSERS },
     )
-    val displayedTracks = remember(currentPage, state.tracks, state.visibleTracks, state.playlists, albums, query, state.librarySortMode, state.librarySortDescending, state.trackKeys, playlistSort, playlistDesc, playlistCustomDesc, playlistFilter) {
-        pageTracks(currentPage, state, albums, query, playlistSort, playlistDesc, playlistCustomDesc, playlistFilter)
+    val tracksById = if (section == LibrarySection.PLAYLISTS || filterSheet || addingSongs) remember(state.tracks, state.streamedTracks) {
+        buildMap {
+            state.tracks.associateByTo(this, Track::id)
+            state.streamedTracks.associateByTo(this, Track::id)
+        }
+    } else emptyMap()
+    val displayedTracks = remember(currentPage, state.tracks, state.visibleTracks, state.playlists, state.streamedTracks, albums, query, state.librarySortMode, state.librarySortDescending, state.trackKeys, playlistSort, playlistDesc, playlistCustomDesc, playlistFilter, filterRevision, openComposer) {
+        pageTracks(currentPage, state, albums, query, playlistSort, playlistDesc, playlistCustomDesc, playlistFilter, openComposer, tracksById)
     }
     val albumGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val composerGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     var coverFlowIndex by rememberSaveable { mutableIntStateOf(0) }
     val albumGroups = rememberAlbumGroups()
     var albumGroupId by rememberSaveable { mutableStateOf(AlbumGroupStore.DEFAULT) }
@@ -482,7 +544,7 @@ internal fun LibraryScreen(
 
     val folderOpen = section == LibrarySection.FOLDERS && state.libraryFolderId != null
     val playlistOpen = section == LibrarySection.PLAYLISTS && selectedPlaylist != null
-    val albumOpen = section == LibrarySection.ALBUMS && openAlbum != null
+    val albumOpen = currentPage.albumKey != null
     val composerOpen = section == LibrarySection.COMPOSERS && openComposer != null
     // 全部歌曲 / 收藏可以切到自定义顺序（长按每行右边的菜单按钮拖动）
     val libraryCustomSection = section == LibrarySection.ALL || section == LibrarySection.FAVORITES
@@ -509,8 +571,7 @@ internal fun LibraryScreen(
     }
     if (filterSheet && selectedPlaylist != null) {
         val all = remember(selectedPlaylist.trackIds, state.tracks, state.streamedTracks) {
-            val byId = (state.tracks + state.streamedTracks).associateBy(Track::id)
-            selectedPlaylist.trackIds.distinct().mapNotNull(byId::get).map { it.filterSong() }
+            selectedPlaylist.trackIds.distinct().mapNotNull(tracksById::get).map { it.filterSong() }
         }
         PlaylistFilterSheet(all, playlistFilter, onPick = { playlistFilter = it; filterSheet = false }, onDismiss = { filterSheet = false })
     }
@@ -529,8 +590,8 @@ internal fun LibraryScreen(
             when {
                 folderOpen -> onFolder(null)
                 playlistOpen -> onPlaylist(null)
-                composerOpen -> composerKey = null
-                else -> albumKey = null
+                albumOpen -> albumKey = null
+                else -> composerKey = null
             }
         },
     )
@@ -544,12 +605,15 @@ internal fun LibraryScreen(
             ids.any { it in streamed }
         }
     }
-    val callbacks = TrackCallbacks(
+    val callbacks = remember(
+        state.playlists, selectedPlaylist, onFavorite, onDelete, editor, onImportLyrics, onSearchLyrics, onMatchMetadata,
+        onAddToPlaylist, onRemoveFromPlaylist, onReorderPlaylistTracks, onPlayNext, playlistSort, playlistCustomDesc, playlistHasStreams,
+    ) { TrackCallbacks(
         playlists = state.playlists,
         activePlaylist = selectedPlaylist,
         onFavorite = onFavorite,
         onDelete = onDelete,
-        onEdit = onEdit,
+        editor = editor,
         onImportLyrics = onImportLyrics,
         onSearchLyrics = onSearchLyrics,
         onMatchMetadata = onMatchMetadata,
@@ -560,7 +624,7 @@ internal fun LibraryScreen(
         reorderable = playlistSort == null && !playlistCustomDesc,
         onStartSelect = { track -> selection.toggle(track.id) },
         showSourceBadges = playlistHasStreams,
-    )
+    ) }
     val showsTracks = section == LibrarySection.ALL || section == LibrarySection.FAVORITES || folderOpen || playlistOpen || albumOpen || composerOpen
     val selectSection: (LibrarySection) -> Unit = { item ->
         if (item != section) haptics.tick(HapticArea.MENUS)
@@ -573,7 +637,9 @@ internal fun LibraryScreen(
     }
 
     val density = LocalDensity.current
-    val headerSource = rememberBackdropSource()
+    val couiHeader = rememberCouiPageSource()
+    val headerSource = if (couiHeader == null) rememberBackdropSource() else null
+    OfferBarSource(headerSource, depth = 1)
     val statusBarPx = WindowInsets.statusBars.getTop(density)
     var headerContentPx by remember { mutableIntStateOf(0) }
     var collapsiblePx by remember { mutableIntStateOf(0) }
@@ -593,37 +659,45 @@ internal fun LibraryScreen(
             }
         }
     }
-    val overviewHeader = remember { floatArrayOf(0f, 0f) }
-    var wasDrilled by remember { mutableStateOf(false) }
-    LaunchedEffect(section, state.libraryFolderId, state.activePlaylistId, albumKey, composerKey, state.librarySortMode, state.libraryViewMode) {
-        val drilled = currentPage.drilledIn
+    // 每一层离开时顶栏收起了多少，返回那一层时恢复（总览、作曲人页）
+    val overviewHeader = remember { Array(3) { floatArrayOf(0f, 0f) } }
+    val lastPage = remember { arrayOf(currentPage) }
+    LaunchedEffect(currentPage, state.librarySortMode, state.libraryViewMode) {
+        val before = lastPage[0]
+        val sameSection = before.section == currentPage.section
         when {
-            drilled && !wasDrilled -> {
-                overviewHeader[0] = headerOffset.floatValue
-                overviewHeader[1] = scrolled.floatValue
+            sameSection && currentPage.depth > before.depth -> {
+                overviewHeader[before.depth.coerceIn(overviewHeader.indices)].let {
+                    it[0] = headerOffset.floatValue
+                    it[1] = scrolled.floatValue
+                }
                 scrolled.floatValue = 0f
                 headerOffset.floatValue = 0f
             }
-            !drilled && wasDrilled -> {
-                headerOffset.floatValue = overviewHeader[0]
-                scrolled.floatValue = overviewHeader[1]
+            sameSection && currentPage.depth < before.depth -> {
+                overviewHeader[currentPage.depth.coerceIn(overviewHeader.indices)].let {
+                    headerOffset.floatValue = it[0]
+                    scrolled.floatValue = it[1]
+                }
             }
             else -> {
                 scrolled.floatValue = 0f
                 headerOffset.floatValue = 0f
             }
         }
-        wasDrilled = drilled
+        lastPage[0] = currentPage
     }
     val topPadding = (with(density) { (statusBarPx + headerContentPx).toDp() } - BarEdge).coerceAtLeast(0.dp)
     val frosted = frostedBarStyle()
+    val bounce = remember { io.github.neoruaa.glasmio.glass.GlasmioHeaderOverscroll() }
 
     Box(Modifier.fillMaxSize()) {
+        BounceUnder(bounce) {
         Box(
             Modifier
                 .fillMaxSize()
                 .nestedScroll(collapse)
-                .backdropSource(headerSource),
+                .then(if (headerSource == null) Modifier.couiDockSource(couiHeader).sharedRaster(null, couiHeader != null) else Modifier.headerContentSource(headerSource)),
         ) {
             @OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
             androidx.compose.animation.SharedTransitionLayout(Modifier.fillMaxSize()) {
@@ -633,11 +707,11 @@ internal fun LibraryScreen(
                 transitionSpec = {
                     val sameSection = initialState.section == targetState.section
                     when {
-                        sameSection && !initialState.drilledIn && targetState.drilledIn ->
+                        sameSection && targetState.depth > initialState.depth ->
                             (fadeIn(tween(220, delayMillis = 40, easing = OlbyineTokens.Motion.easeOut)) +
                                 slideInVertically(tween(300, easing = OlbyineTokens.Motion.easeOut)) { it / 14 })
                                 .togetherWith(fadeOut(tween(160)))
-                        sameSection && initialState.drilledIn && !targetState.drilledIn ->
+                        sameSection && targetState.depth < initialState.depth ->
                             fadeIn(tween(200, delayMillis = 30, easing = OlbyineTokens.Motion.easeOut))
                                 .togetherWith(fadeOut(tween(140)) + slideOutVertically(tween(220, easing = OlbyineTokens.Motion.easeOut)) { it / 14 })
                         else -> fadeIn(tween(OlbyineTokens.Motion.standardMs, easing = OlbyineTokens.Motion.easeOut))
@@ -648,18 +722,26 @@ internal fun LibraryScreen(
             ) { page ->
                 val section = page.section
                 val openAlbum = remember(albums, page.albumKey) { albums.firstOrNull { it.key == page.albumKey } }
-                val albumOpen = section == LibrarySection.ALBUMS && openAlbum != null
+                val albumOpen = openAlbum != null
                 val openComposer = remember(composers, page.composerKey) { composers.firstOrNull { it.name == page.composerKey } }
                 val composerOpen = section == LibrarySection.COMPOSERS && openComposer != null
                 val libraryFolderId = page.folderId
                 val folderOpen = section == LibrarySection.FOLDERS && libraryFolderId != null
                 val selectedPlaylist = state.playlists.firstOrNull { it.id == page.playlistId }
                 val playlistOpen = section == LibrarySection.PLAYLISTS && selectedPlaylist != null
-                val displayedTracks = remember(page, state.tracks, state.visibleTracks, state.playlists, albums, query, state.librarySortMode, state.librarySortDescending, state.trackKeys, playlistSort, playlistDesc, playlistCustomDesc, playlistFilter) {
-                    pageTracks(page, state, albums, query, playlistSort, playlistDesc, playlistCustomDesc, playlistFilter)
+                // AnimatedContent 的退出页沿用离开前的快照，标题栏和内容共享当前页的排序结果。
+                val lastTracks = remember(page) { arrayOf(emptyList<Track>()) }
+                val lastIndex = remember(page) { arrayOf(emptyMap<String, Track>()) }
+                if (page == currentPage) {
+                    lastTracks[0] = displayedTracks
+                    lastIndex[0] = tracksById
                 }
+                val displayedTracks = lastTracks[0]
+                val tracksById = lastIndex[0]
                 androidx.compose.runtime.CompositionLocalProvider(
-                    LocalSharedAlbum provides SharedAlbumScope(this@SharedTransitionLayout, this@AnimatedContent),
+                    LocalSharedAlbum provides remember(this@SharedTransitionLayout, this@AnimatedContent) {
+                        SharedAlbumScope(this@SharedTransitionLayout, this@AnimatedContent)
+                    },
                 ) {
                 when {
                     !state.libraryLoaded && state.tracks.isEmpty() -> LibraryLoading(Modifier.fillMaxSize().padding(top = topPadding))
@@ -696,7 +778,7 @@ internal fun LibraryScreen(
                                 bottomContentPadding = bottomContentPadding,
                             )
                             else -> AlbumGrid(
-                                albums = sortedAlbums,
+                                filtered = visibleAlbums,
                                 query = query,
                                 reorderable = albumSortMode == AlbumSortMode.CUSTOM && query.isBlank(),
                                 sortKey = albumSortMode to state.settings.albumSortDescending,
@@ -721,14 +803,20 @@ internal fun LibraryScreen(
                             )
                         }
                     }
+                    section == LibrarySection.COMPOSERS && composerIndex == null -> LibraryLoading(Modifier.fillMaxSize().padding(top = topPadding))
                     section == LibrarySection.COMPOSERS && openComposer == null -> ComposerGrid(
                         composers = composers,
                         query = query,
-                        onComposer = { composerKey = it.name },
+                        gridState = composerGridState,
+                        onComposer = {
+                            composerScroll.clear()
+                            composerShowsAlbums = false
+                            composerKey = it.name
+                        },
                         topContentPadding = topPadding,
                         bottomContentPadding = bottomContentPadding,
                     )
-                    section == LibrarySection.FOLDERS && state.libraryFolderId == null -> FolderBrowser(
+                    section == LibrarySection.FOLDERS && libraryFolderId == null -> FolderBrowser(
                         tracks = state.tracks,
                         query = query,
                         onFolder = onFolder,
@@ -738,7 +826,7 @@ internal fun LibraryScreen(
                     )
                     section == LibrarySection.PLAYLISTS && selectedPlaylist == null -> PlaylistBrowser(
                         playlists = state.playlists,
-                        tracks = state.tracks + state.streamedTracks,
+                        tracksById = tracksById,
                         query = query,
                         onPlaylist = onPlaylist,
                         onReorder = onReorderPlaylists,
@@ -749,6 +837,12 @@ internal fun LibraryScreen(
                         bottomContentPadding = bottomContentPadding,
                     )
                     else -> {
+                        val composerPage = openComposer.takeIf { composerOpen && !albumOpen }
+                        val composerAlbums = remember(composerPage, albums) { composerPage?.let { composerAlbumsOf(it, albums) }.orEmpty() }
+                        val shownAlbums = remember(composerAlbums, query) {
+                            if (query.isBlank()) composerAlbums else composerAlbums.filter { it.title.contains(query, true) || it.artist.contains(query, true) }
+                        }
+                        val showsAlbums = composerPage != null && composerShowsAlbums
                         val header: @Composable () -> Unit = when {
                             albumOpen && openAlbum != null -> {
                                 {
@@ -781,15 +875,26 @@ internal fun LibraryScreen(
                                         onFanCard = { track -> playFromList(displayedTracks, displayedTracks.indexOf(track).coerceAtLeast(0)) },
                                         onPlay = { playAllFromList(displayedTracks) },
                                         onShuffle = { shuffleList(displayedTracks) },
-                                        sortMode = state.librarySortMode,
+                                        sortMode = state.librarySortMode.takeIf { !showsAlbums },
+                                        sortDescending = state.librarySortDescending,
                                         onSortMode = onSortMode,
+                                        tabs = {
+                                            PillTabs(
+                                                listOf(false to "单曲 ${openComposer.tracks.size}", true to "专辑 ${composerAlbums.size}"),
+                                                composerShowsAlbums,
+                                                { composerShowsAlbums = it; selection.clear() },
+                                                contentPadding = PaddingValues(0.dp),
+                                            )
+                                        },
                                     )
                                 }
                             }
                             folderOpen -> {
                                 {
-                                    val folderTracks = state.tracks.filter {
-                                        if (libraryFolderId == "") it.folderId.isNullOrBlank() else it.folderId == libraryFolderId
+                                    val folderTracks = remember(state.tracks, libraryFolderId) {
+                                        state.tracks.filter {
+                                            if (libraryFolderId == "") it.folderId.isNullOrBlank() else it.folderId == libraryFolderId
+                                        }
                                     }
                                     val path = folderTracks.firstOrNull()?.folderPath?.ifBlank { null } ?: "未分类文件"
                                     CollectionHeader(
@@ -808,8 +913,7 @@ internal fun LibraryScreen(
                             }
                             selectedPlaylist != null && playlistOpen -> {
                                 {
-                                    val tracksById = remember(state.tracks, state.streamedTracks) { (state.tracks + state.streamedTracks).associateBy(Track::id) }
-                                    val playlistTracks = selectedPlaylist.trackIds.distinct().mapNotNull(tracksById::get)
+                                    val playlistTracks = remember(selectedPlaylist.trackIds, tracksById) { selectedPlaylist.trackIds.distinct().mapNotNull(tracksById::get) }
                                     CollectionHeader(
                                         title = selectedPlaylist.name,
                                         subtitle = playlistFilter?.let { "筛选：${PlaylistFilter.label(it)} · ${displayedTracks.size} / ${playlistTracks.size} 首" }
@@ -843,7 +947,7 @@ internal fun LibraryScreen(
                                 {
                                     CollectionActions(
                                         count = displayedTracks.size,
-                                        totalMs = displayedTracks.sumOf { it.durationMs },
+                                        totalMs = remember(displayedTracks) { displayedTracks.sumOf { it.durationMs } },
                                         enabled = displayedTracks.isNotEmpty(),
                                         onPlay = { playAllFromList(displayedTracks) },
                                         onShuffle = { shuffleList(displayedTracks) },
@@ -851,9 +955,10 @@ internal fun LibraryScreen(
                                 }
                             }
                         }
-                        val empty: (@Composable () -> Unit)? = if (displayedTracks.isNotEmpty()) null else {
+                        val empty: (@Composable () -> Unit)? = if (if (showsAlbums) shownAlbums.isNotEmpty() else displayedTracks.isNotEmpty()) null else {
                             {
                                 when {
+                                    showsAlbums && query.isEmpty() -> EmptyState(Icons.Rounded.Album, "没有专辑", message = "这位作曲人的歌都没有写专辑名")
                                     query.isNotEmpty() -> EmptyState(Icons.Rounded.Search, "没有找到「$query」", message = "换个关键词试试")
                                     section == LibrarySection.ALL -> EmptyState(
                                         Icons.Rounded.LibraryMusic,
@@ -903,7 +1008,7 @@ internal fun LibraryScreen(
                                 revealIndex = revealTrackId?.let { request -> displayedTracks.indexOfFirst { it.id == request.trackId } }?.takeIf { it >= 0 },
                                 onRevealed = onRevealHandled,
                             )
-                        } else TrackCollection(
+                        } else WithAlbumColumns(composerPage != null) { columns -> TrackCollection(
                             tracks = displayedTracks,
                             keys = state.trackKeys,
                             viewMode = if (albumOpen || composerOpen || state.libraryViewMode == LibraryViewMode.TILES) LibraryViewMode.LIST else state.libraryViewMode,
@@ -924,23 +1029,57 @@ internal fun LibraryScreen(
                             onRevealed = onRevealHandled,
                             topContentPadding = topPadding,
                             bottomContentPadding = bottomContentPadding,
-                        )
+                            scrollMemory = composerPage?.let { composerScroll.getOrPut(it.name) { ScrollMemory() } },
+                            albumCards = if (!showsAlbums) null else AlbumCards(
+                                albums = shownAlbums,
+                                playingTrackId = state.currentTrack?.id?.takeIf { state.playback.isPlaying },
+                                columns = columns,
+                                onAlbum = { albumKey = it.key },
+                            ),
+                        ) }
                     }
                 }
                 }
             }
             }
         }
+        }
 
         val barAlpha by rememberUpdatedState(rememberBarAlpha(24.dp) { scrolled.floatValue })
-        val headerDynamics = remember {
+        val headerDynamics = remember(statusBarPx) {
             GlassDynamics(
                 visibleHeight = { statusBarPx + headerContentPx + headerOffset.floatValue },
                 materialAlpha = { barAlpha() },
             )
         }
         val material = LocalStyleSpec.current.style == com.olbyine.music.data.UiStyle.MATERIAL
-        Box(Modifier.fillMaxWidth().glass(headerSource, frosted, dynamics = headerDynamics)) {
+        val scrollEdge = headerSource != null && scrollEdgeBar()
+        val headerPlate = when {
+            headerSource == null || scrollEdge -> Modifier
+            miuixStyle() -> Modifier.hyperTopFrost(headerSource, headerDynamics)
+            else -> Modifier.glass(headerSource, frosted, dynamics = headerDynamics)
+        }
+        Box(Modifier.fillMaxWidth().then(headerPlate)) {
+        // 只裁滚走的标题。渐变始终从屏幕顶部取景，折叠到底仍覆盖状态栏和过渡带。
+        if (couiHeader != null) CouiTopFrost(
+            source = couiHeader,
+            modifier = Modifier.matchParentSize().layout { measurable, constraints ->
+                val shift = headerOffset.floatValue.coerceIn(-collapsiblePx.toFloat(), 0f).toInt()
+                val height = (constraints.maxHeight + shift).coerceAtLeast(0)
+                val plate = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
+                layout(constraints.maxWidth, constraints.maxHeight) { plate.place(0, 0) }
+            },
+            reveal = { barAlpha() },
+        )
+        if (headerSource != null && scrollEdge) {
+            val covered by remember { derivedStateOf { scrolled.floatValue > 4f || bounce.visible } }
+            ScrollEdge(
+                headerSource, topPadding, with(density) { statusBarPx.toDp() },
+                progress = rememberHeaderReveal(covered),
+                shift = { headerOffset.floatValue.coerceIn(-collapsiblePx.toFloat(), 0f) },
+            )
+        }
+        headerSource?.fallThrough(LocalContentGlass.current)
         androidx.compose.runtime.CompositionLocalProvider(LocalGlassSource provides headerSource) {
             Column(
                 Modifier
@@ -948,9 +1087,10 @@ internal fun LibraryScreen(
                     .padding(top = with(density) { statusBarPx.toDp() })
                     .onSizeChanged { headerContentPx = it.height }
                     .graphicsLayer {
-                        translationY = headerOffset.floatValue
+                        val offset = headerOffset.floatValue.coerceIn(-collapsiblePx.toFloat(), 0f)
+                        translationY = offset
                         clip = true
-                        shape = TopInsetShape(-headerOffset.floatValue)
+                        shape = TopInsetShape(-offset)
                         if (material && collapsiblePx > 0) {
                             alpha = (1f + headerOffset.floatValue / collapsiblePx * 1.4f).coerceIn(0f, 1f)
                         }
@@ -985,6 +1125,19 @@ internal fun LibraryScreen(
                             HeaderMode.SEARCHING -> SearchHeader(
                                 value = state.search,
                                 onValueChange = onSearch,
+                                scope = when {
+                                    section == LibrarySection.ALL -> null
+                                    albumOpen && openAlbum != null -> openAlbum.title
+                                    composerOpen && openComposer != null -> openComposer.name
+                                    playlistOpen && selectedPlaylist != null -> selectedPlaylist.name
+                                    folderOpen -> remember(state.tracks, state.libraryFolderId) {
+                                        val id = state.libraryFolderId
+                                        val path = state.tracks.firstOrNull { if (id == "") it.folderId.isNullOrBlank() else it.folderId == id }?.folderPath
+                                        path?.ifBlank { null }?.let(::folderName) ?: "未分类文件"
+                                    }
+                                    else -> section.label
+                                },
+                                onScopeClear = { selectSection(LibrarySection.ALL) },
                                 onClose = {
                                     searchOpen = false
                                     onSearch("")
@@ -994,8 +1147,13 @@ internal fun LibraryScreen(
                             HeaderMode.TITLE -> TitleHeader(
                                 section = section,
                                 count = when {
-                                    section == LibrarySection.ALBUMS && !albumOpen -> albums.count { (albumGroups.assignment[it.key] ?: AlbumGroupStore.DEFAULT) == albumGroupId }
+                                    section == LibrarySection.ALBUMS && !albumOpen -> remember(albums, albumGroups.assignment, albumGroupId) {
+                                        albums.count { (albumGroups.assignment[it.key] ?: AlbumGroupStore.DEFAULT) == albumGroupId }
+                                    }
                                     section == LibrarySection.COMPOSERS && !composerOpen -> composers.size
+                                    section == LibrarySection.FOLDERS && !folderOpen -> remember(state.tracks) {
+                                        state.tracks.mapTo(HashSet()) { it.folderId.orEmpty() }.size
+                                    }
                                     section == LibrarySection.PLAYLISTS && !playlistOpen -> state.playlists.size
                                     else -> displayedTracks.size
                                 },
@@ -1004,7 +1162,7 @@ internal fun LibraryScreen(
                                 viewMode = state.libraryViewMode,
                                 sortMode = if (playlistOpen) playlistSort else if (libraryCustom) null else state.librarySortMode,
                                 sortDescending = if (playlistOpen) playlistDesc else state.librarySortDescending,
-                                canSelect = showsTracks && displayedTracks.isNotEmpty(),
+                                canSelect = showsTracks && displayedTracks.isNotEmpty() && !(composerOpen && !albumOpen && composerShowsAlbums),
                                 onSection = selectSection,
                                 onSortMode = { mode ->
                                     haptics.tick(HapticArea.MENUS)
@@ -1136,7 +1294,7 @@ internal fun LibraryScreen(
         ) { Text("删除「${playlist.name}」只会移除歌单，歌曲仍保留在音乐库。") }
     }
     if (addingSongs && selectedPlaylist != null) {
-        PlaylistSongsDialog(selectedPlaylist, state.tracks + state.streamedTracks,
+        PlaylistSongsDialog(selectedPlaylist, remember(tracksById) { tracksById.values.toList() },
             onDismiss = { addingSongs = false }, onAdd = onAddToPlaylist, onRemove = onRemoveFromPlaylist,
             onAddStreamed = { onAddStreamedPlaylist(selectedPlaylist.id) })
     }
@@ -1169,20 +1327,20 @@ internal fun LibraryScreen(
             },
         ) {
             if (state.playlists.isEmpty()) Text("还没有歌单。点击右上角的 + 新建一个。")
-            else LazyColumn(Modifier.heightIn(max = 340.dp)) {
+            else LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.heightIn(max = 340.dp)) {
                 items(state.playlists, key = Playlist::id) { playlist ->
-                    Row(
-                        itemMotion().fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+                    LibraryListRow(
+                        itemMotion().fillMaxWidth().clip(softCorner(12.dp)).clickable {
                             onAddTracksToPlaylist(playlist.id, displayedTracks.filter { it.id in selection.ids }.map { it.id })
                             selection.clear()
                             addSelectionToPlaylist = false
-                        }.padding(horizontal = 6.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        },
+                        padding = PaddingValues(horizontal = 6.dp, vertical = 12.dp),
                     ) {
                         StyledIcon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
                         Text(playlist.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${playlist.trackIds.size} 首", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${playlist.trackIds.size} 首", style = librarySummaryStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -1228,6 +1386,64 @@ internal fun sortAlbums(albums: List<Album>, mode: AlbumSortMode, descending: Bo
     return albums.sortedWith(unknownLast.then(if (descending) comparator.reversed() else comparator))
 }
 
+private class LibraryOption(val label: String, val icon: ImageVector, val selected: Boolean, val invoke: () -> Unit)
+
+/** 业务回调不放进 items，避免播放信息刷新时 COUI 误以为列表变了，收起正在滑选的子菜单。 */
+@Composable
+private fun CouiLibraryMenu(
+    expanded: Boolean,
+    dismiss: () -> Unit,
+    categories: List<LibraryOption>,
+    sorts: List<SortChoice>?,
+    views: List<LibraryOption>,
+    canSelect: Boolean,
+    select: (() -> Unit)?,
+) {
+    val actions = ArrayList<() -> Unit>()
+    fun action(block: () -> Unit): Int {
+        actions.add(block)
+        return actions.lastIndex
+    }
+    val primary = MaterialTheme.colorScheme.primary
+    fun LibraryOption.item(divider: Boolean = false) = CouiMenuItem(
+        action(invoke), label, icon, selected, dividerBefore = divider, iconTint = primary.takeIf { selected },
+    )
+    val items = buildList {
+        categories.forEach { add(it.item()) }
+        if (!sorts.isNullOrEmpty()) {
+            val current = sorts.firstOrNull { it.active }
+            val direction = current?.descending?.let { if (it) " ↓" else " ↑" }.orEmpty()
+            add(CouiMenuItem(
+                -1, listOfNotNull("排序", current?.label).joinToString(" · ") + direction,
+                Icons.AutoMirrored.Rounded.Sort, dividerBefore = true,
+                children = sorts.map { choice ->
+                    val icon = choice.descending?.let { if (it) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward }
+                    CouiMenuItem(action(choice.onClick), choice.label, icon, choice.active,
+                        iconTint = primary.takeIf { choice.active })
+                },
+            ))
+        }
+        views.forEachIndexed { index, option -> add(option.item(divider = index == 0)) }
+        if (select != null) add(CouiMenuItem(action(select), "多选", Icons.Rounded.DoneAll, enabled = canSelect, dividerBefore = true))
+    }
+    val haptics = rememberHaptics()
+    LaunchedEffect(expanded) { if (expanded) haptics.light(HapticArea.MENUS) }
+    val latestActions by rememberUpdatedState(actions)
+    com.itos.coui.menu.Menu(
+        modifier = Modifier.couiPanelMask(com.itos.coui.menu.CouiMenuDefaults.shape, outerClip = true),
+        expanded = expanded, onDismissRequest = dismiss, items = items,
+        headerText = "分类", headerTextAlign = androidx.compose.ui.text.style.TextAlign.Start,
+        showSelectionCheckmark = true,
+        onItemClick = { item ->
+            if (expanded && item.enabled) latestActions.getOrNull(item.value)?.let { runAction ->
+                haptics.click(HapticArea.MENUS)
+                dismiss()
+                runAction()
+            }
+        },
+    )
+}
+
 @Composable
 private fun TitleHeader(
     section: LibrarySection,
@@ -1262,79 +1478,100 @@ private fun TitleHeader(
     var sortExpanded by remember(menu) { mutableStateOf(false) }
     val haptics = rememberHaptics()
     val openMenu = { menu = true }
-    Row(
-        Modifier.fillMaxWidth().padding(start = OlbyineTokens.Spacing.page, end = 14.dp, top = 14.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text("音乐库", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onBackground, maxLines = 1)
-            Row(
-                Modifier.clip(CircleShape).clickable(onClick = openMenu).padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "${section.label} · $count ${when (section) { LibrarySection.ALBUMS -> "张"; LibrarySection.COMPOSERS, LibrarySection.PLAYLISTS -> "个"; else -> "首" }}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-                StyledIcon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    val unit = when (section) {
+        LibrarySection.ALBUMS -> "张"
+        LibrarySection.COMPOSERS, LibrarySection.PLAYLISTS -> "个"
+        LibrarySection.FOLDERS -> if (showsTracks) "首" else "个"
+        else -> "首"
+    }
+    // 歌曲列表用曲目排序；专辑网格用专辑排序。两者共用同一块可展开的「排序」
+    val sortChoices: List<SortChoice>? = when {
+        albumSort != null -> AlbumSortMode.entries.map { mode ->
+            val active = mode == albumSort
+            SortChoice(
+                mode.label,
+                active,
+                if (mode == AlbumSortMode.CUSTOM) null else if (active) albumSortDescending else mode.defaultDescending,
+            ) { onAlbumSort(mode) }
+        }
+        showsTracks -> buildList {
+            if (onCustomOrder != null) {
+                val active = sortMode == null
+                add(SortChoice("自定义顺序", active, customDescending?.let { if (active) it else false }) { onCustomOrder() })
+            }
+            LibrarySortMode.entries.forEach { mode ->
+                val active = mode == sortMode
+                add(SortChoice(mode.label, active, if (active) sortDescending else mode.defaultDescending) { onSortMode(mode) })
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        else -> null
+    }
+    val categories = LibrarySection.entries.map { item ->
+        val icon = when (item) {
+            LibrarySection.ALL -> Icons.Rounded.MusicNote
+            LibrarySection.FAVORITES -> Icons.Rounded.Favorite
+            LibrarySection.ALBUMS -> Icons.Rounded.Album
+            LibrarySection.COMPOSERS -> Icons.Rounded.EditNote
+            LibrarySection.FOLDERS -> Icons.Rounded.FolderOpen
+            LibrarySection.PLAYLISTS -> Icons.AutoMirrored.Rounded.QueueMusic
+        }
+        val label = if (item == LibrarySection.FAVORITES && favoriteCount > 0) "收藏 · $favoriteCount" else item.label
+        LibraryOption(label, icon, item == section) { onSection(item) }
+    }
+    val views = buildList {
+        if (albumStyle != null) {
+            add(LibraryOption("网格", Icons.Rounded.GridView, albumStyle == "grid") { onAlbumStyle("grid") })
+            add(LibraryOption("Cover Flow（iPod）", Icons.Rounded.ViewCarousel, albumStyle == "coverflow") { onAlbumStyle("coverflow") })
+            add(LibraryOption("球形（可旋转）", Icons.Rounded.Public, albumStyle == "sphere") { onAlbumStyle("sphere") })
+        }
+        if (showsTracks) {
+            add(LibraryOption("列表", Icons.AutoMirrored.Rounded.ViewList, viewMode == LibraryViewMode.LIST) { onViewMode(LibraryViewMode.LIST) })
+            add(LibraryOption("网格", Icons.Rounded.GridView, viewMode == LibraryViewMode.GRID) { onViewMode(LibraryViewMode.GRID) })
+            add(LibraryOption("磁贴墙", Icons.Rounded.Dashboard, viewMode == LibraryViewMode.TILES) { onViewMode(LibraryViewMode.TILES) })
+        }
+    }
+    LibraryTitleBar("${section.label} · $count $unit", openMenu) {
+        ButtonGroup(8.dp) {
             OlbyineIconButton(Icons.Rounded.Search, "搜索", {
                 haptics.light(HapticArea.MENUS)
                 onSearch()
             })
             Box {
                 OlbyineIconButton(Icons.Rounded.Tune, "分类与排序", openMenu)
-                OlbyineDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                if (couiStockMenuAvailable()) {
+                    CouiLibraryMenu(menu, { menu = false }, categories, sortChoices, views, canSelect,
+                        if (showsTracks) onStartSelection else null)
+                } else OlbyineDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalMenuChecks provides true) {
                     MenuLabel("分类")
-                    LibrarySection.entries.forEach { item ->
-                        GlassMenuItem(
-                            if (item == LibrarySection.FAVORITES && favoriteCount > 0) "收藏 · $favoriteCount" else item.label,
-                            { menu = false; onSection(item) },
-                            icon = when (item) {
-                                LibrarySection.ALL -> Icons.Rounded.MusicNote
-                                LibrarySection.FAVORITES -> Icons.Rounded.Favorite
-                                LibrarySection.ALBUMS -> Icons.Rounded.Album
-                                LibrarySection.COMPOSERS -> Icons.Rounded.EditNote
-                                LibrarySection.FOLDERS -> Icons.Rounded.FolderOpen
-                                LibrarySection.PLAYLISTS -> Icons.AutoMirrored.Rounded.QueueMusic
-                            },
-                            selected = item == section,
-                        )
-                    }
-                    // 歌曲列表用曲目排序；专辑网格用专辑排序。两者共用同一块可展开的「排序」
-                    val sortChoices: List<SortChoice>? = when {
-                        albumSort != null -> AlbumSortMode.entries.map { mode ->
-                            val active = mode == albumSort
-                            SortChoice(
-                                mode.label,
-                                active,
-                                if (mode == AlbumSortMode.CUSTOM) null else if (active) albumSortDescending else mode.defaultDescending,
-                            ) { onAlbumSort(mode) }
-                        }
-                        showsTracks -> buildList {
-                            if (onCustomOrder != null) {
-                                val active = sortMode == null
-                                add(SortChoice("自定义顺序", active, customDescending?.let { if (active) it else false }) { onCustomOrder() })
-                            }
-                            LibrarySortMode.entries.forEach { mode ->
-                                val active = mode == sortMode
-                                add(SortChoice(mode.label, active, if (active) sortDescending else mode.defaultDescending) { onSortMode(mode) })
-                            }
-                        }
-                        else -> null
+                    categories.forEach { option ->
+                        GlassMenuItem(option.label, { menu = false; option.invoke() },
+                            icon = option.icon, selected = option.selected)
                     }
                     if (sortChoices != null) {
                         val current = sortChoices.firstOrNull { it.active }?.takeIf { albumSort != null || sortMode != null }
                         MenuDivider()
-                        Row(
+                        if (miuixStyle() || couiStyle()) {
+                            GlassMenuItem(
+                                listOfNotNull("排序", current?.label).joinToString(" · "),
+                                { sortExpanded = !sortExpanded },
+                                icon = Icons.AutoMirrored.Rounded.Sort,
+                                trailing = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        current?.descending?.let { desc ->
+                                            StyledIcon(if (desc) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
+                                                if (desc) "降序" else "升序", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        StyledIcon(if (sortExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                            if (sortExpanded) "收起排序" else "展开排序", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                },
+                            )
+                        } else Row(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 6.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(softCorner(12.dp))
                                 .clickable(
                                     role = Role.Button,
                                     onClickLabel = if (sortExpanded) "收起排序" else "展开排序",
@@ -1403,30 +1640,18 @@ private fun TitleHeader(
                             }
                         }
                     }
-                    // 和全部歌曲一样：分类 → 排序 → 显示方式（专辑样式 / 视图）
-                    if (albumStyle != null) {
+                    if (views.isNotEmpty()) {
                         MenuDivider()
-                        MenuLabel("专辑样式")
-                        listOf(
-                            Triple("grid", "网格", Icons.Rounded.GridView),
-                            Triple("coverflow", "Cover Flow（iPod）", Icons.Rounded.ViewCarousel),
-                            Triple("sphere", "球形（可旋转）", Icons.Rounded.Public),
-                        ).forEach { (key, label, icon) ->
-                            GlassMenuItem(label, { menu = false; onAlbumStyle(key) }, icon = icon, selected = key == albumStyle)
+                        MenuLabel(if (albumStyle != null) "专辑样式" else "视图")
+                        views.forEach { option ->
+                            GlassMenuItem(option.label, { menu = false; option.invoke() },
+                                icon = option.icon, selected = option.selected)
                         }
                     }
                     if (showsTracks) {
                         MenuDivider()
-                        MenuLabel("视图")
-                        listOf(
-                            Triple(LibraryViewMode.LIST, "列表", Icons.AutoMirrored.Rounded.ViewList),
-                            Triple(LibraryViewMode.GRID, "网格", Icons.Rounded.GridView),
-                            Triple(LibraryViewMode.TILES, "磁贴墙", Icons.Rounded.Dashboard),
-                        ).forEach { (mode, label, icon) ->
-                            GlassMenuItem(label, { menu = false; onViewMode(mode) }, icon = icon, selected = mode == viewMode)
-                        }
-                        MenuDivider()
                         GlassMenuItem("多选", { menu = false; onStartSelection() }, icon = Icons.Rounded.DoneAll, enabled = canSelect)
+                    }
                     }
                 }
             }
@@ -1437,6 +1662,15 @@ private fun TitleHeader(
 
 @Composable
 private fun MenuLabel(text: String) {
+    val margin = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 2.dp)
+    if (miuixStyle()) {
+        top.yukonga.miuix.kmp.basic.SmallTitle(text, insideMargin = margin)
+        return
+    }
+    if (couiStyle()) {
+        com.itos.coui.text.Text(Modifier.padding(margin), text, com.itos.coui.text.CouiTextKind.GroupTitle, MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
     Text(
         text,
         Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 2.dp),
@@ -1446,8 +1680,17 @@ private fun MenuLabel(text: String) {
 }
 
 @Composable
-private fun SearchHeader(value: String, onValueChange: (String) -> Unit, onClose: () -> Unit) {
+private fun SearchHeader(
+    value: String,
+    onValueChange: (String) -> Unit,
+    /** 现在只在哪一块里搜，搜全部时是 null */
+    scope: String?,
+    onScopeClear: () -> Unit,
+    onClose: () -> Unit,
+) {
     val focus = remember { FocusRequester() }
+    val lastScope = remember { arrayOf("") }
+    if (scope != null) lastScope[0] = scope
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 8.dp),
@@ -1458,6 +1701,11 @@ private fun SearchHeader(value: String, onValueChange: (String) -> Unit, onClose
             onValueChange = onValueChange,
             placeholder = "搜索歌曲、艺术家或专辑",
             modifier = Modifier.weight(1f).focusRequester(focus),
+            token = if (!LocalGlasmio.current) null else ({
+                AnimatedVisibility(scope != null, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
+                    Box(Modifier.padding(end = 8.dp)) { SearchToken(lastScope[0], onScopeClear) }
+                }
+            }),
         )
         GlassTextButton(onClick = onClose) { Text("取消") }
     }
@@ -1472,18 +1720,15 @@ private fun SelectionBar(
     onAddToPlaylist: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 14.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        GhostIconButton(Icons.Rounded.Close, "退出多选", onClose)
+    LibrarySelectionBar {
+        GhostIconButton(Icons.Rounded.Close, "退出多选", onClose, glass = true)
         Column(Modifier.weight(1f).padding(start = 4.dp)) {
-            Text("已选择 $count 首", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text("已选择 $count 首", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold))
             Text(
                 if (count == total) "取消全选" else "全选（$total）",
                 Modifier.clip(CircleShape).clickable(onClick = onSelectAll).padding(vertical = 6.dp),
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
+                color = controlAccent(),
             )
         }
         OlbyineIconButton(Icons.AutoMirrored.Rounded.PlaylistAdd, "加入歌单", onAddToPlaylist)
@@ -1492,8 +1737,8 @@ private fun SelectionBar(
             Icons.Rounded.DeleteOutline,
             "从音乐库移除",
             onDelete,
-            container = MaterialTheme.colorScheme.error.copy(alpha = .14f),
-            tint = MaterialTheme.colorScheme.error,
+            container = destructiveColor().copy(alpha = .14f),
+            tint = destructiveColor(),
         )
     }
 }
@@ -1574,12 +1819,19 @@ internal data class ComposerGroup(val name: String, val tracks: List<Track>, val
  * 这样文件标签里直接写本名的歌也会归到主名字下，不再单独成一个作曲人。
  */
 internal object ComposerAliases {
-    @Volatile private var source: List<Track>? = null
-    @Volatile var map: Map<String, String> = emptyMap()
-        private set
+    private class Snapshot(val tracks: List<Track>, val names: Map<String, String>)
+    private var snapshot by mutableStateOf<Snapshot?>(null)
+    val map: Map<String, String> get() = snapshot?.names.orEmpty()
 
-    fun update(tracks: List<Track>) {
-        if (source === tracks) return
+    suspend fun prepare(tracks: List<Track>) {
+        if (tracks.isEmpty() || snapshot?.tracks === tracks) return
+        val names = withContext(Dispatchers.Default) { build(tracks) }
+        // 取消的请求不再发布，曲目和别名在主线程一次替换。
+        snapshot = Snapshot(tracks, names)
+    }
+
+    fun build(tracks: List<Track>): Map<String, String> {
+        snapshot?.let { if (it.tracks === tracks) return it.names }
         val votes = HashMap<String, MutableMap<String, Int>>()
         tracks.forEach { track ->
             val primary = track.composer?.trim()?.takeIf { it.isNotEmpty() && it != "?" } ?: return@forEach
@@ -1592,17 +1844,22 @@ internal object ComposerAliases {
             val counts = votes.getOrPut(alias) { HashMap() }
             counts[names[0]] = (counts[names[0]] ?: 0) + 1
         }
-        map = votes.mapValues { (_, counts) -> counts.maxBy { it.value }.key }
-        source = tracks
+        return votes.mapValues { (_, counts) -> counts.maxBy { it.value }.key }
     }
 }
 
-internal fun Track.composerNames(): List<String> {
+@Composable
+internal fun PrepareComposerAliases(tracks: List<Track>) {
+    LaunchedEffect(tracks) { ComposerAliases.prepare(tracks) }
+}
+
+internal fun Track.composerNames(): List<String> = composerNames(ComposerAliases.map)
+
+internal fun Track.composerNames(aliases: Map<String, String>): List<String> {
     // 只用艺人主名字（如 Nhato）；网易云补来的作曲署名（如本名 Tatsuya Fukumuro）只在没有主名字时兜底，
     // 署名本身仍会显示在作曲人详情页的副标题里；已知是某个主名字的本名时换成主名字
     val primary = composer?.trim()?.takeIf { it.isNotEmpty() && it != "?" }
     val source = primary ?: composerCredit?.trim()?.takeIf(String::isNotEmpty) ?: return emptyList()
-    val aliases = ComposerAliases.map
     return com.olbyine.music.data.ComposerTags.split(source)
         .map { it.trim() }
         .filter { it.isNotEmpty() }
@@ -1611,20 +1868,20 @@ internal fun Track.composerNames(): List<String> {
 }
 
 internal fun buildComposers(tracks: List<Track>): List<ComposerGroup> {
-    ComposerAliases.update(tracks)
+    val aliases = ComposerAliases.build(tracks)
     val spellings = LinkedHashMap<String, MutableMap<String, Int>>()
-    val members = LinkedHashMap<String, MutableList<Track>>()
+    val members = LinkedHashMap<String, LinkedHashMap<String, Track>>()
     tracks.forEach { track ->
-        track.composerNames().forEach { name ->
+        track.composerNames(aliases).forEach { name ->
             val key = com.olbyine.music.data.ComposerTags.normalize(name)
             if (key.isEmpty()) return@forEach
             val counts = spellings.getOrPut(key) { LinkedHashMap() }
             counts[name] = (counts[name] ?: 0) + 1
-            val list = members.getOrPut(key) { mutableListOf() }
-            if (list.none { it.id == track.id }) list.add(track)
+            members.getOrPut(key) { LinkedHashMap() }.putIfAbsent(track.id, track)
         }
     }
-    return members.map { (key, list) ->
+    return members.map { (key, songs) ->
+        val list = songs.values
         val display = spellings[key].orEmpty().maxByOrNull { it.value }?.key.orEmpty()
         val credit = list.asSequence()
             .mapNotNull { it.composerCredit?.trim()?.takeIf(String::isNotEmpty) }
@@ -1642,6 +1899,7 @@ internal fun buildComposers(tracks: List<Track>): List<ComposerGroup> {
 private fun ComposerGrid(
     composers: List<ComposerGroup>,
     query: String,
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
     onComposer: (ComposerGroup) -> Unit,
     topContentPadding: Dp,
     bottomContentPadding: Dp,
@@ -1660,15 +1918,17 @@ private fun ComposerGrid(
         return
     }
     LazyVerticalGrid(
+        overscrollEffect = pageOverscroll(),
         columns = GridCells.Adaptive(150.dp),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = topContentPadding + 4.dp, bottom = bottomContentPadding + 20.dp),
+        state = gridState,
+        contentPadding = keyboardPadding(start = 14.dp, end = 14.dp, top = topContentPadding + 4.dp, bottom = bottomContentPadding + 20.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         gridItems(visible, key = { it.name }) { composer ->
-            Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable { onComposer(composer) }.padding(6.dp),
+            LibraryCard(
+                Modifier.fillMaxWidth().clip(softCorner(20.dp)).clickable { onComposer(composer) },
             ) {
                 Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
                     CoverMosaic(composer.tracks.take(4), Modifier.fillMaxSize(), 16.dp, composer.name)
@@ -1676,14 +1936,14 @@ private fun ComposerGrid(
                 Text(
                     composer.name,
                     Modifier.padding(start = 2.dp, top = 8.dp),
-                    style = MaterialTheme.typography.titleSmall,
+                    style = libraryTitleStyle(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     "${composer.tracks.size} 首",
                     Modifier.padding(start = 2.dp),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = librarySummaryStyle(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
@@ -1694,7 +1954,7 @@ private fun ComposerGrid(
 
 @Composable
 private fun AlbumGrid(
-    albums: List<Album>,
+    filtered: List<Album>,
     query: String,
     currentTrackId: String?,
     gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
@@ -1717,9 +1977,6 @@ private fun AlbumGrid(
     if (lastSort[0] != sortKey) {
         lastSort[0] = sortKey
         gridState.requestScrollToItem(0)
-    }
-    val filtered = remember(albums, query) {
-        if (query.isBlank()) albums else albums.filter { it.title.contains(query, true) || it.artist.contains(query, true) }
     }
     val drag = rememberGridDragReorder(gridState)
     // 保存后排好序的数据回来，再丢掉拖动时的临时顺序，避免松手瞬间跳回旧位置
@@ -1801,11 +2058,12 @@ private fun AlbumGrid(
         return
     }
     LazyVerticalGrid(
+        overscrollEffect = pageOverscroll(),
         columns = GridCells.Adaptive(150.dp),
         modifier = Modifier.fillMaxSize(),
         state = gridState,
         userScrollEnabled = userScrollEnabled,
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = topContentPadding + 4.dp, bottom = bottomContentPadding + 20.dp),
+        contentPadding = keyboardPadding(start = 14.dp, end = 14.dp, top = topContentPadding + 4.dp, bottom = bottomContentPadding + 20.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -1821,7 +2079,7 @@ private fun AlbumGrid(
             )
             // 格子在屏幕上的位置：拖动开始时以它为起点换算浮层的位置，不依赖网格内部坐标（那套坐标不含顶部留白）
             val slotRoot = remember { floatArrayOf(0f, 0f) }
-            Column(
+            LibraryCard(
                 // 和歌曲列表一样：换排序时每张专辑滑到新位置；被拖着的那张自己跟手，不参与位移动画
                 Modifier.onGloballyPositioned {
                     if (drag.draggingKey != album.key) {
@@ -1842,7 +2100,7 @@ private fun AlbumGrid(
                         if (groupDrag != null && (groupDrag.album?.key == album.key || album.key in groupDrag.gone)) alpha = 0f
                     }
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(softCorner(20.dp))
                     .clickable { onAlbum(album) }
                     .then(
                         if (!draggable) Modifier else Modifier.pointerInput(album.key) {
@@ -1874,31 +2132,36 @@ private fun AlbumGrid(
                                 onDragCancel = { releaseCard(album) },
                             )
                         },
-                    )
-                    .padding(6.dp),
+                    ),
             ) {
-                Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-                    TrackArtwork(album.cover, Modifier.fillMaxSize().sharedAlbumCover(album.key), 16.dp, decodeEdge = 512)
-                    if (playing) {
-                        Box(
-                            Modifier.align(Alignment.BottomStart).padding(8.dp).size(30.dp).clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary),
-                            contentAlignment = Alignment.Center,
-                        ) { EqualizerBars(true, MaterialTheme.colorScheme.onPrimary, Modifier.size(13.dp)) }
-                    }
-                }
-                Text(album.title, Modifier.padding(start = 2.dp, top = 8.dp), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    listOfNotNull(album.artist, album.year.takeIf { it > 0 }?.toString()).joinToString(" · "),
-                    Modifier.padding(start = 2.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                AlbumCardBody(album, playing)
             }
         }
     }
+}
+
+/** 专辑卡片：封面（正在放的带律动标记）、专辑名、艺人和年份 */
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.AlbumCardBody(album: Album, playing: Boolean) {
+    Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+        TrackArtwork(album.cover, Modifier.fillMaxSize().sharedAlbumCover(album.key), 16.dp, decodeEdge = 512)
+        if (playing) {
+            Box(
+                Modifier.align(Alignment.BottomStart).padding(8.dp).size(30.dp).clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center,
+            ) { EqualizerBars(true, MaterialTheme.colorScheme.onPrimary, Modifier.size(13.dp)) }
+        }
+    }
+    Text(album.title, Modifier.padding(start = 2.dp, top = 8.dp), style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(
+        listOfNotNull(album.artist, album.year.takeIf { it > 0 }?.toString()).joinToString(" · "),
+        Modifier.padding(start = 2.dp),
+        style = librarySummaryStyle(),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable
@@ -1921,6 +2184,10 @@ private fun TrackCollection(
     revealId: com.olbyine.music.LibraryReveal? = null,
     onRevealed: () -> Unit = {},
     libraryReorder: ((List<String>) -> Unit)? = null,
+    /** 记住滚动位置：从里面的专辑返回时停在原处 */
+    scrollMemory: ScrollMemory? = null,
+    /** 不为空时，页头下面放专辑卡片，不放歌曲 */
+    albumCards: AlbumCards? = null,
 ) {
     val bottom = bottomContentPadding + 20.dp
     val haptics = rememberHaptics()
@@ -1953,20 +2220,27 @@ private fun TrackCollection(
             gridState.scrollBy(-revealOffset.toFloat())
             onRevealed()
         }
+        val currentAt = remember(tracks, currentTrackId) { tracks.indexOfFirst { it.id == currentTrackId }.let { if (it < 0) -1 else it + 1 } }
+        Box(Modifier.fillMaxSize()) {
+        val listGlass = rememberGlassLayer()
+        val fabSource = if (currentAt >= 0 && couiGlassDock()) rememberCouiPageSource() else null
+        // 取景源单独占一个节点：和滚动列表同一个节点时，每滚一帧系统都会当成取景源移动了，采样它的玻璃全部跟着重建
+        Box(Modifier.fillMaxSize().glassLayer(listGlass).couiDockSource(fabSource).sharedRaster(listGlass)) {
         LazyVerticalGrid(
+            overscrollEffect = pageOverscroll(),
             columns = GridCells.Adaptive(150.dp),
             state = gridState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = topContentPadding, bottom = bottom),
+            contentPadding = keyboardPadding(start = 14.dp, end = 14.dp, top = topContentPadding, bottom = bottom),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            item(span = { GridItemSpan(maxLineSpan) }, key = "header") { header() }
-            gridItemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
+            item(span = { GridItemSpan(maxLineSpan) }, key = "header", contentType = "header") { header() }
+            gridItemsIndexed(tracks, key = { _, track -> track.id }, contentType = { _, _ -> "track" }) { index, track ->
                 TrackCard(
                     track = track,
                     current = track.id == currentTrackId,
-                    isPlaying = isPlaying,
+                    isPlaying = isPlaying && track.id == currentTrackId,
                     callbacks = callbacks,
                     selecting = selection.active,
                     selected = track.id in selection.ids,
@@ -1976,10 +2250,21 @@ private fun TrackCollection(
                 )
             }
         }
+        }
+        GlassFrom(listGlass) {
+        LocateCurrentButton(gridState, currentAt, Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = bottomContentPadding + 14.dp), enabled = !selection.active, fabSource = fabSource)
+        }
+        }
         return
     }
 
-    val listState = rememberLazyListState()
+    val listState = rememberLazyListState(scrollMemory?.index ?: 0, scrollMemory?.offset ?: 0)
+    if (scrollMemory != null) androidx.compose.runtime.DisposableEffect(listState, scrollMemory) {
+        onDispose {
+            scrollMemory.index = listState.firstVisibleItemIndex
+            scrollMemory.offset = listState.firstVisibleItemScrollOffset
+        }
+    }
     val scope = rememberCoroutineScope()
     // 歌单里：长按歌曲打开菜单，长按行尾三条杠拖动排序
     val playlist = callbacks.activePlaylist
@@ -1996,7 +2281,7 @@ private fun TrackCollection(
             if (playlist != null && !selection.active) menuFor.value = track.id else onLongClick(track)
         }
     }
-    val drag: DragReorderHooks? = when {
+    val drag: DragReorderHooks? = remember(canDrag, reorder, tracks, playlist, libraryReorder, callbacks) { when {
         !canDrag -> null
         playlist != null -> DragReorderHooks(reorder, { reorder.arrange(tracks, Track::id).map(Track::id) }) { ids ->
             callbacks.onReorderPlaylistTracks(playlist.id, ids)
@@ -2006,9 +2291,11 @@ private fun TrackCollection(
             libraryReorder(ids)
         }
         else -> null
-    }
+    } }
+    val restoring = remember { booleanArrayOf(scrollMemory != null) }
     LaunchedEffect(callbacks.activePlaylist?.id, tracks.firstOrNull()?.id, sortMode) {
-        if (revealId == null) listState.scrollToItem(0)
+        if (restoring[0]) restoring[0] = false
+        else if (revealId == null) listState.scrollToItem(0)
     }
     var handledReveal by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(revealId, tracks) {
@@ -2024,32 +2311,61 @@ private fun TrackCollection(
         listState.scrollBy(-revealOffset.toFloat())
         onRevealed()
     }
-    val letters = remember(tracks, sortMode, keys) {
-        tracks.mapIndexed { index, track ->
-            val key = sortMode?.let { keys[track.id]?.forMode(it) } ?: SortKeys.cachedOrPlain(track.title)
-            SortKeys.letter(key) to index
-        }.distinctBy { it.first }.toMap()
+    val alphabetical = sortMode == LibrarySortMode.TITLE || sortMode == LibrarySortMode.ARTIST || sortMode == LibrarySortMode.ALBUM
+    val letters = remember(tracks, sortMode, keys, indexEnabled) {
+        if (!indexEnabled || !alphabetical || sortMode == null) emptyMap() else buildMap<String, Int> {
+            for ((index, track) in tracks.withIndex()) {
+                val key = keys[track.id]?.forMode(sortMode) ?: SortKeys.cachedOrPlain(track.title)
+                putIfAbsent(SortKeys.letter(key), index)
+                if (size == 27) break
+            }
+        }
     }
     var activeLetter by remember { mutableStateOf<String?>(null) }
     val lastLetter = remember { arrayOf("") }
     activeLetter?.let { lastLetter[0] = it }
-    val alphabetical = sortMode == LibrarySortMode.TITLE || sortMode == LibrarySortMode.ARTIST || sortMode == LibrarySortMode.ALBUM
     val showIndex = indexEnabled && alphabetical && letters.size > 4 && empty == null && !selection.active
-    val discs = albumStyle && tracks.map { if (it.discNumber > 0) it.discNumber else 1 }.distinct().size > 1
+    val discs = remember(albumStyle, tracks) {
+        albumStyle && tracks.any { it.discNumber.coerceAtLeast(1) != tracks.first().discNumber.coerceAtLeast(1) }
+    }
+    // 当前歌曲在列表里是第几项：前面有页头，专辑页里还夹着“碟 1 / 碟 2”小标题
+    val currentAt = remember(shownTracks, currentTrackId, discs, empty == null, albumCards == null) {
+        val index = shownTracks.indexOfFirst { it.id == currentTrackId }
+        if (index < 0 || empty != null || albumCards != null) -1
+        else if (!discs) 1 + index else 2 + index + (1..index).count {
+            shownTracks[it - 1].discNumber.coerceAtLeast(1) != shownTracks[it].discNumber.coerceAtLeast(1)
+        }
+    }
     Box(Modifier.fillMaxSize()) {
+        val listGlass = rememberGlassLayer()
+        val fabSource = if (currentAt >= 0 && couiGlassDock()) rememberCouiPageSource() else null
+        // 取景源单独占一个节点：和滚动列表同一个节点时，每滚一帧系统都会当成取景源移动了，采样它的玻璃全部跟着重建
+        Box(Modifier.fillMaxSize().glassLayer(listGlass).couiDockSource(fabSource).sharedRaster(listGlass)) {
         LazyColumn(
+            overscrollEffect = pageOverscroll(),
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 12.dp, end = if (showIndex) 26.dp else 12.dp, top = topContentPadding, bottom = bottom),
+            contentPadding = keyboardPadding(start = 12.dp, end = if (showIndex) 26.dp else 12.dp, top = topContentPadding, bottom = bottom),
         ) {
-            item(key = "header") { header() }
+            item(key = "header", contentType = "header") { header() }
             if (empty != null) {
                 item(key = "empty") { Box(Modifier.fillMaxWidth().padding(top = 36.dp)) { empty() } }
+            } else if (albumCards != null) {
+                albumCardItems(albumCards)
             } else if (albumStyle) {
                 albumItems(tracks, discs, currentTrackId, isPlaying, callbacks, selection, onClick, onLongClick)
             } else {
                 trackItems(shownTracks, currentTrackId, isPlaying, callbacks, selection, onClick, rowLongClick, menuFor, drag)
             }
+        }
+        }
+        GlassFrom(listGlass) {
+        LocateCurrentButton(
+            listState, currentAt,
+            Modifier.align(Alignment.BottomEnd).padding(end = if (showIndex) 34.dp else 20.dp, bottom = bottomContentPadding + 14.dp),
+            enabled = !selection.active && reorder.draggingKey == null,
+            fabSource = fabSource,
+        )
         }
         if (showIndex) {
             val sortedLetters = remember(letters) { letters.keys.sortedWith(compareBy { if (it == "#") "~" else it }) }
@@ -2071,13 +2387,47 @@ private fun TrackCollection(
                 exit = fadeOut(tween(OlbyineTokens.Motion.quickMs)) + scaleOut(tween(OlbyineTokens.Motion.quickMs, easing = OlbyineTokens.Motion.easeOut), targetScale = .94f),
             ) {
                 Box(
-                    Modifier.size(84.dp).clip(RoundedCornerShape(20.dp))
+                    Modifier.size(84.dp).clip(softCorner(20.dp))
                         .background(MaterialTheme.colorScheme.inverseSurface.copy(alpha = .86f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(activeLetter ?: lastLetter[0], fontSize = 40.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.inverseOnSurface)
                 }
             }
+        }
+    }
+}
+
+private class ScrollMemory(var index: Int = 0, var offset: Int = 0)
+
+private class AlbumCards(val albums: List<Album>, val playingTrackId: String?, val columns: Int, val onAlbum: (Album) -> Unit)
+
+/** 专辑卡片一行放几张：和专辑分类的网格一样，每张至少 150dp 宽。其他列表不量宽度 */
+@Composable
+private fun WithAlbumColumns(enabled: Boolean, content: @Composable (Int) -> Unit) {
+    if (!enabled) return content(1)
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+        content(((maxWidth - 20.dp) / 154.dp).toInt().coerceAtLeast(1))
+    }
+}
+
+/** 作曲人写过歌的专辑，新的在前；没写专辑名的歌不算专辑 */
+internal fun composerAlbumsOf(composer: ComposerGroup, albums: List<Album>): List<Album> {
+    val ids = composer.tracks.mapTo(HashSet()) { it.id }
+    return albums
+        .filter { album -> album.title.isNotBlank() && album.title != "未知专辑" && album.tracks.any { it.id in ids } }
+        .sortedWith(compareByDescending<Album> { it.year }.thenBy { SortKeys.cachedOrPlain(it.title) })
+}
+
+private fun LazyListScope.albumCardItems(cards: AlbumCards) {
+    items(cards.albums.chunked(cards.columns), key = { row -> "albums-" + row.first().key }) { row ->
+        Row(itemMotion().fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            row.forEach { album ->
+                LibraryCard(Modifier.weight(1f).clip(softCorner(20.dp)).clickable { cards.onAlbum(album) }) {
+                    AlbumCardBody(album, cards.playingTrackId != null && album.tracks.any { it.id == cards.playingTrackId })
+                }
+            }
+            repeat(cards.columns - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
 }
@@ -2093,26 +2443,33 @@ private fun LazyListScope.trackItems(
     menuFor: androidx.compose.runtime.MutableState<String?>? = null,
     drag: DragReorderHooks? = null,
 ) {
-    itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
+    itemsIndexed(tracks, key = { _, track -> track.id }, contentType = { _, _ -> "track" }) { index, track ->
+        // 修饰和回调都记住，别的行变化时这一行才能跳过
+        val motion = itemMotion()
+        val rowModifier = if (drag == null) motion else remember(drag, track.id, motion) { Modifier.dragReorderItem(drag.state, track.id, motion) }
+        val handle = if (drag == null) null else remember(drag, track.id) { Modifier.dragReorderHandle(drag.state, track.id, drag.keys, drag.onMoved) }
+        val swallow: () -> Boolean = if (drag == null) NeverSwallow else remember(drag) { { drag.state.swallowClick() } }
         TrackRow(
             track = track,
             current = track.id == currentTrackId,
-            isPlaying = isPlaying,
+            isPlaying = isPlaying && track.id == currentTrackId,
             callbacks = callbacks,
             selecting = selection.active,
             selected = track.id in selection.ids,
             onClick = { onClick(index, track) },
             onLongClick = { onLongClick(track) },
-            modifier = if (drag != null) Modifier.dragReorderItem(drag.state, track.id, itemMotion()) else itemMotion(),
+            modifier = rowModifier,
             openMenu = menuFor?.value == track.id,
             onMenuOpened = { menuFor?.value = null },
-            dragHandle = drag?.let { Modifier.dragReorderHandle(it.state, track.id, it.keys, it.onMoved) },
+            dragHandle = handle,
             dragOnMenuButton = drag?.onMenuButton == true,
-            swallowMenuClick = drag?.state?.let { state -> { state.swallowClick() } } ?: { false },
+            swallowMenuClick = swallow,
             dragging = drag?.state?.draggingKey == track.id,
         )
     }
 }
+
+private val NeverSwallow: () -> Boolean = { false }
 
 internal class DragReorderHooks(
     val state: DragReorderState,
@@ -2141,12 +2498,12 @@ private fun LazyListScope.albumItems(
                 Overline("碟 $disc", itemMotion().padding(start = 12.dp, top = 14.dp, bottom = 4.dp))
             }
         }
-        item(key = track.id) {
+        item(key = track.id, contentType = "track") {
             AlbumTrackRow(
                 track = track,
                 number = if (track.trackNumber > 0) track.trackNumber else index + 1,
                 current = track.id == currentTrackId,
-                isPlaying = isPlaying,
+                isPlaying = isPlaying && track.id == currentTrackId,
                 callbacks = callbacks,
                 selecting = selection.active,
                 selected = track.id in selection.ids,
@@ -2171,14 +2528,13 @@ private fun AlbumTrackRow(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    LibraryListRow(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(softCorner(14.dp))
             .background(rowFill(selected, current))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(start = 6.dp, top = 11.dp, bottom = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        padding = PaddingValues(start = 6.dp, top = 11.dp, bottom = 11.dp),
     ) {
         Box(Modifier.width(36.dp), contentAlignment = Alignment.Center) {
             SwapContent(if (selecting) 0 else if (current) 1 else 2, contentAlignment = Alignment.Center) { slot ->
@@ -2200,12 +2556,12 @@ private fun AlbumTrackRow(
                 Modifier.then(if (current && !LocalReduceMotion.current) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1_800) else Modifier),
                 maxLines = 1,
                 overflow = if (current && !LocalReduceMotion.current) TextOverflow.Clip else TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleSmall,
+                style = libraryTitleStyle(),
                 fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
                 color = rowInk(current),
             )
             if (track.artist != track.albumOwner && track.artist.isNotBlank()) {
-                Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+                Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = librarySummaryStyle(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -2229,31 +2585,40 @@ private fun AlbumTrackRow(
 
 @Composable
 private fun SelectionMark(selected: Boolean) {
+    val miuix = miuixStyle()
+    if (miuix || couiStyle()) {
+        val look = Modifier.semantics { contentDescription = if (selected) "已选择" else "未选择" }
+        if (miuix) MiuixCheckMark(selected, look) else CouiCheckMark(selected, look)
+        return
+    }
     AnimatedContent(
         targetState = selected,
         transitionSpec = { (fadeIn(tween(120)) + scaleIn(initialScale = .86f, animationSpec = appleSpring(response = .22f))).togetherWith(fadeOut(tween(80))) },
         label = "select-mark",
     ) { on ->
-        Icon(
+        StyledIcon(
             if (on) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
             if (on) "已选择" else "未选择",
             Modifier.size(24.dp).then(morphBlur(2.dp)),
-            tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
+            tint = if (on) controlAccent() else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
         )
     }
 }
 
 @Composable
 private fun SelectingSwap(selecting: Boolean, gap: Dp, actions: @Composable () -> Unit) {
-    AnimatedContent(
-        targetState = selecting,
+    val swap = rememberSwap(selecting)
+    if (swap == null) {
+        Box(contentAlignment = Alignment.CenterEnd) { if (selecting) Spacer(Modifier.width(gap)) else actions() }
+        return
+    }
+    rememberTransition(swap, label = "row-actions").AnimatedContent(
         transitionSpec = {
             (fadeIn(tween(OlbyineTokens.Motion.standardMs, easing = OlbyineTokens.Motion.easeOut)) + scaleIn(initialScale = .85f, animationSpec = tween(OlbyineTokens.Motion.standardMs, easing = OlbyineTokens.Motion.easeOut)))
                 .togetherWith(fadeOut(tween(OlbyineTokens.Motion.quickMs)))
                 .using(androidx.compose.animation.SizeTransform(clip = false) { _, _ -> OlbyineMotion.resize })
         },
         contentAlignment = Alignment.CenterEnd,
-        label = "row-actions",
     ) { on -> if (on) Spacer(Modifier.width(gap)) else actions() }
 }
 
@@ -2296,14 +2661,15 @@ private fun CollectionHeader(
     onCustomOrder: (() -> Unit)? = null,
     extraAction: (@Composable () -> Unit)? = null,
     onFanCard: ((Track) -> Unit)? = null,
+    tabs: (@Composable () -> Unit)? = null,
 ) {
-    val fan = remember(tracks) { tracks.distinctBy { it.coverPath ?: it.artworkUrl ?: it.id }.take(5) }
+    val fan = remember(tracks) { tracks.asSequence().distinctBy { it.coverPath ?: it.artworkUrl ?: it.id }.take(5).toList() }
     val showFan = onFanCard != null && fan.size >= 3 && playerFx(com.olbyine.music.data.PlayerFx.BOUNCE_CARDS)
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 38.dp, iconSize = 19.dp)
             Spacer(Modifier.weight(1f))
-            extraAction?.invoke()
+            extraAction?.let { ButtonGroup(0.dp, content = it) }
         }
         if (showFan) {
             BounceCards(fan, Modifier.padding(top = 4.dp), onCardClick = { index -> onFanCard?.invoke(fan[index]) })
@@ -2318,7 +2684,7 @@ private fun CollectionHeader(
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Text(subtitle, style = librarySummaryStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -2328,9 +2694,19 @@ private fun CollectionHeader(
             Spacer(Modifier.width(8.dp))
             PillButton("随机", onShuffle, icon = Icons.Rounded.Shuffle, style = PillStyle.TONAL, enabled = tracks.isNotEmpty())
             Spacer(Modifier.weight(1f))
-            if (sortMode != null || onCustomOrder != null) SortButton(sortMode, sortDescending, customDescending, onSortMode, onCustomOrder)
+            // 切到「专辑」时排序按钮淡出，期间还显示原来的排序方式
+            val sortable = sortMode != null || onCustomOrder != null
+            val lastSort = remember { arrayOf(sortMode) }
+            if (sortable) lastSort[0] = sortMode
+            AnimatedVisibility(sortable, enter = fadeIn(tween(OlbyineTokens.Motion.standardMs)), exit = fadeOut(tween(OlbyineTokens.Motion.quickMs))) {
+                SortButton(lastSort[0], sortDescending, customDescending, onSortMode, onCustomOrder)
+            }
         }
         Spacer(Modifier.height(12.dp))
+        if (tabs != null) {
+            tabs()
+            Spacer(Modifier.height(10.dp))
+        }
     }
 }
 
@@ -2338,7 +2714,11 @@ private fun CollectionHeader(
 private fun SortButton(sortMode: LibrarySortMode?, sortDescending: Boolean, customDescending: Boolean, onSortMode: (LibrarySortMode) -> Unit, onCustomOrder: (() -> Unit)? = null) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        Row(
+        if (miuixStyle() || couiStyle()) {
+            val down = if (sortMode == null) customDescending else sortDescending
+            VendorChip((sortMode?.let(::sortLabel) ?: "自定义顺序") + if (down) " ↓" else " ↑",
+                selected = false, icon = Icons.AutoMirrored.Rounded.Sort) { expanded = true }
+        } else Row(
             Modifier.height(36.dp).clip(CircleShape).clickable(onClickLabel = "排序方式") { expanded = true }.padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -2401,6 +2781,44 @@ private fun AlphabetIndex(
     val haptics = rememberHaptics()
     val currentOnActive by rememberUpdatedState(onActive)
     var heightPx by remember { mutableIntStateOf(1) }
+    if (LocalGlasmio.current) {
+        // 外观用系统的索引条：字母挤在中间，放不下时隔几个换成圆点。手势还是这里处理，松手时要收起中间的大字母
+        Box(
+            modifier.width(26.dp).fillMaxHeight().pointerInput(letters) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(pass = PointerEventPass.Initial)
+                    val top = (size.height - heightPx) / 2f
+                    val slack = 14.dp.toPx()
+                    if (down.position.y < top - slack || down.position.y > top + heightPx + slack) return@awaitEachGesture
+                    var last = -1
+                    fun pick(y: Float) {
+                        val index = ((y - top) / heightPx.coerceAtLeast(1) * letters.size).toInt().coerceIn(0, letters.lastIndex)
+                        if (index != last) {
+                            last = index
+                            haptics.tick(HapticArea.SCRUB)
+                            currentOnActive(letters[index])
+                        }
+                    }
+                    down.consume()
+                    pick(down.position.y)
+                    while (true) {
+                        val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                        change.consume()
+                        if (!change.pressed) break
+                        pick(change.position.y)
+                    }
+                    currentOnActive(null)
+                }
+            },
+            contentAlignment = Alignment.Center,
+        ) {
+            GlasmioScope {
+                // 这里的回调只有读屏会走到
+                GlasmioSectionIndex(letters, { currentOnActive(letters[it]); currentOnActive(null) }, Modifier.onSizeChanged { heightPx = it.height })
+            }
+        }
+        return
+    }
     Column(
         modifier
             .width(26.dp)
@@ -2468,9 +2886,10 @@ private fun TrackRow(
     swallowMenuClick: () -> Boolean = { false },
     dragging: Boolean = false,
 ) {
-    val rowInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val menuDrag = dragHandle != null && dragOnMenuButton
+    val rowInteraction = if (menuDrag) remember { androidx.compose.foundation.interaction.MutableInteractionSource() } else null
     var rowSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-    if (dragHandle != null && dragOnMenuButton) {
+    if (rowInteraction != null) {
         // 歌单里按住的三条杠是整行的一部分，整行会从把手处亮起按压高亮、一直亮到松手；
         // 菜单按钮会自己吃掉按压，这里在拖动开始时替整行补上同样的高亮
         val density = LocalDensity.current
@@ -2489,22 +2908,21 @@ private fun TrackRow(
             }
         }
     }
-    Row(
+    LibraryListRow(
         modifier
             .fillMaxWidth()
-            .onSizeChanged { rowSize = it }
-            .clip(RoundedCornerShape(16.dp))
+            .then(if (menuDrag) Modifier.onSizeChanged { rowSize = it } else Modifier)
+            .clip(softCorner(16.dp))
             .background(rowFill(selected, current))
             .combinedClickable(
                 interactionSource = rowInteraction,
                 indication = androidx.compose.foundation.LocalIndication.current,
                 onClick = onClick,
                 onLongClick = onLongClick,
-            )
-            .padding(start = 8.dp, top = 7.dp, bottom = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            ),
+        padding = PaddingValues(start = 8.dp, top = 7.dp, bottom = 7.dp),
     ) {
-        androidx.compose.animation.AnimatedVisibility(
+        RevealOnce(
             selecting,
             enter = fadeIn() + androidx.compose.animation.expandHorizontally(),
             exit = fadeOut() + androidx.compose.animation.shrinkHorizontally(),
@@ -2513,13 +2931,13 @@ private fun TrackRow(
         }
         Box(Modifier.size(52.dp)) {
             TrackArtwork(track, Modifier.fillMaxSize(), OlbyineTokens.Corner.thumb)
-            androidx.compose.animation.AnimatedVisibility(
+            RevealOnce(
                 visible = current,
                 enter = fadeIn(tween(OlbyineTokens.Motion.standardMs, easing = OlbyineTokens.Motion.easeOut)),
                 exit = fadeOut(tween(OlbyineTokens.Motion.quickMs)),
             ) {
                 Box(
-                    Modifier.fillMaxSize().clip(RoundedCornerShape(OlbyineTokens.Corner.thumb)).background(Color.Black.copy(alpha = .42f)),
+                    Modifier.fillMaxSize().clip(softCorner(OlbyineTokens.Corner.thumb)).background(Color.Black.copy(alpha = .42f)),
                     contentAlignment = Alignment.Center,
                 ) { EqualizerBars(isPlaying, Color.White, Modifier.size(18.dp)) }
             }
@@ -2535,7 +2953,7 @@ private fun TrackRow(
                         .then(if (current && !LocalReduceMotion.current) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1_800) else Modifier),
                     maxLines = 1,
                     overflow = if (current && !LocalReduceMotion.current) TextOverflow.Clip else TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = libraryTitleStyle(),
                     fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
                     color = rowInk(current),
                 )
@@ -2551,10 +2969,10 @@ private fun TrackRow(
                     Spacer(Modifier.width(4.dp))
                 }
                 Text(
-                    listOf(track.artist, track.album).filter(String::isNotBlank).joinToString(" · "),
+                    remember(track.artist, track.album) { listOf(track.artist, track.album).filter(String::isNotBlank).joinToString(" · ") },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = librarySummaryStyle(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -2575,7 +2993,6 @@ private fun TrackRow(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        val menuDrag = dragHandle != null && dragOnMenuButton
         SelectingSwap(selecting, if (dragHandle != null && !menuDrag) 0.dp else 14.dp) {
             TrackActions(
                 track, callbacks, openMenu, onMenuOpened,
@@ -2586,7 +3003,7 @@ private fun TrackRow(
         if (dragHandle != null && !menuDrag && !selecting) {
             // 长按三条杠后上下拖动调整歌单顺序
             Box(dragHandle.size(width = 36.dp, height = 44.dp).padding(end = 4.dp), contentAlignment = Alignment.Center) {
-                Icon(
+                StyledIcon(
                     Icons.Rounded.DragHandle,
                     contentDescription = "长按拖动调整顺序",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .7f),
@@ -2609,10 +3026,10 @@ private fun TrackCard(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-            .background(rowFill(selected, current = false))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(6.dp),
+    LibraryCard(
+        modifier.fillMaxWidth().clip(softCorner(20.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        fill = rowFill(selected, current = false),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             TrackArtwork(track, Modifier.fillMaxSize(), 16.dp, decodeEdge = 512)
@@ -2629,7 +3046,7 @@ private fun TrackCard(
                 ) { EqualizerBars(isPlaying, MaterialTheme.colorScheme.onPrimary, Modifier.size(14.dp)) }
             }
             if (track.favorite) {
-                Icon(
+                StyledIcon(
                     Icons.Rounded.Favorite, "已收藏",
                     Modifier.align(Alignment.TopEnd).padding(8.dp).size(16.dp),
                     tint = Color.White,
@@ -2642,14 +3059,14 @@ private fun TrackCard(
                     track.title,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = libraryTitleStyle(),
                     color = rowInk(current),
                 )
                 Text(
                     track.artist,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = librarySummaryStyle(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -2731,15 +3148,15 @@ private fun TrackActions(
         },
         ) {
             if (callbacks.playlists.isEmpty()) Text("还没有歌单。点击音乐库右上角的 + 新建一个。")
-            else LazyColumn(Modifier.heightIn(max = 340.dp)) {
+            else LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.heightIn(max = 340.dp)) {
                 items(callbacks.playlists, key = Playlist::id) { playlist ->
                     val included = track.id in playlist.trackIds
-                    Row(
-                        itemMotion().fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+                    LibraryListRow(
+                        itemMotion().fillMaxWidth().clip(softCorner(12.dp)).clickable {
                             if (included) callbacks.onRemoveFromPlaylist(playlist.id, track.id)
                             else callbacks.onAddToPlaylist(playlist.id, track.id)
-                        }.padding(start = 4.dp, top = 2.dp, bottom = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        },
+                        padding = PaddingValues(start = 4.dp, top = 2.dp, bottom = 2.dp),
                     ) {
                         Text(playlist.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                             color = MaterialTheme.colorScheme.onSurface)
@@ -2753,9 +3170,7 @@ private fun TrackActions(
         }
     }
     if (editDialog) {
-        TrackEditDialog(track, onDismiss = { editDialog = false }) { title, artist, album ->
-            callbacks.onEdit(track, title, artist, album); editDialog = false
-        }
+        TrackEditDialog(track, callbacks.editor, onDismiss = { editDialog = false })
     }
     if (deleteDialog) {
         OlbyineDialog(
@@ -2801,11 +3216,13 @@ private fun FolderBrowser(
     topContentPadding: Dp,
     bottomContentPadding: Dp,
 ) {
-    val folders = remember(tracks, query) {
+    val allFolders = remember(tracks) {
         tracks.groupBy { it.folderId ?: "" }.map { (id, songs) ->
             Triple(id, songs.first().folderPath?.ifBlank { null } ?: "未分类文件", songs)
-        }.filter { (_, path, _) -> query.isBlank() || path.contains(query, ignoreCase = true) }
-            .sortedBy { SortKeys.cachedOrPlain(folderName(it.second)) }
+        }.sortedBy { SortKeys.cachedOrPlain(folderName(it.second)) }
+    }
+    val folders = remember(allFolders, query) {
+        if (query.isBlank()) allFolders else allFolders.filter { (_, path, _) -> path.contains(query, ignoreCase = true) }
     }
     if (folders.isEmpty()) {
         EmptyState(
@@ -2817,24 +3234,24 @@ private fun FolderBrowser(
         return
     }
     LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding + 4.dp, bottom = bottomContentPadding + 20.dp),
+        overscrollEffect = pageOverscroll(),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = keyboardPadding(start = 12.dp, end = 12.dp, top = topContentPadding + 4.dp, bottom = bottomContentPadding + 20.dp),
     ) {
         items(folders, key = { it.first }) { (id, path, songs) ->
-            Row(
-                itemMotion().fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable { onFolder(id) }
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            LibraryListRow(
+                itemMotion().fillMaxWidth().clip(softCorner(18.dp)).clickable { onFolder(id) },
+                padding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
             ) {
                 CoverMosaic(songs.take(4), Modifier.size(56.dp), 14.dp, path)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(folderName(path), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                    Text(folderName(path), maxLines = 1, overflow = TextOverflow.Ellipsis, style = libraryTitleStyle())
                     Text(
                         "${songs.size} 首 · $path",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = librarySummaryStyle(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -2847,7 +3264,7 @@ private fun FolderBrowser(
 @Composable
 private fun PlaylistBrowser(
     playlists: List<Playlist>,
-    tracks: List<Track>,
+    tracksById: Map<String, Track>,
     query: String,
     onPlaylist: (String?) -> Unit,
     onReorder: (List<String>) -> Unit,
@@ -2857,20 +3274,21 @@ private fun PlaylistBrowser(
     topContentPadding: Dp,
     bottomContentPadding: Dp,
 ) {
-    val visible = playlists.filter { it.name.contains(query, ignoreCase = true) }
-    val tracksById = remember(tracks) { tracks.associateBy(Track::id) }
+    val visible = remember(playlists, query) { if (query.isBlank()) playlists else playlists.filter { it.name.contains(query, ignoreCase = true) } }
+    val positions = remember(playlists) { playlists.mapIndexed { index, item -> item.id to index }.toMap() }
     LazyVerticalGrid(
+        overscrollEffect = pageOverscroll(),
         columns = GridCells.Adaptive(150.dp),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = topContentPadding + 4.dp, bottom = bottomContentPadding + 20.dp),
+        contentPadding = keyboardPadding(start = 14.dp, end = 14.dp, top = topContentPadding + 4.dp, bottom = bottomContentPadding + 20.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (query.isBlank()) item(key = "create") {
-            Column(itemMotion().fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(onClick = onCreate).padding(6.dp)) {
+            LibraryCard(itemMotion().fillMaxWidth().clip(softCorner(20.dp)).clickable(onClick = onCreate)) {
                 Box(
-                    Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp))
-                        .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                    Modifier.fillMaxWidth().aspectRatio(1f).clip(softCorner(16.dp))
+                        .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant, softCorner(16.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLow),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -2879,21 +3297,21 @@ private fun PlaylistBrowser(
                         contentAlignment = Alignment.Center,
                     ) { StyledIcon(Icons.Rounded.Add, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.primary) }
                 }
-                Text("新建歌单", Modifier.padding(start = 2.dp, top = 8.dp), style = MaterialTheme.typography.titleSmall)
-                Text("收藏一组喜欢的歌", Modifier.padding(start = 2.dp), style = MaterialTheme.typography.bodySmall,
+                Text("新建歌单", Modifier.padding(start = 2.dp, top = 8.dp), style = libraryTitleStyle())
+                Text("收藏一组喜欢的歌", Modifier.padding(start = 2.dp), style = librarySummaryStyle(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         gridItems(visible, key = Playlist::id) { playlist ->
             var menu by remember { mutableStateOf(false) }
-            val position = playlists.indexOfFirst { it.id == playlist.id }
+            val position = positions.getValue(playlist.id)
             val covers = remember(playlist.trackIds, tracksById) { playlist.trackIds.asSequence().mapNotNull(tracksById::get).take(4).toList() }
-            Column(itemMotion().fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable { onPlaylist(playlist.id) }.padding(6.dp)) {
+            LibraryCard(itemMotion().fillMaxWidth().clip(softCorner(20.dp)).clickable { onPlaylist(playlist.id) }) {
                 CoverMosaic(covers, Modifier.fillMaxWidth().aspectRatio(1f), 16.dp, playlist.id)
                 Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.Top) {
                     Column(Modifier.weight(1f).padding(start = 2.dp)) {
-                        Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                        Text("${playlist.trackIds.size} 首", style = MaterialTheme.typography.bodySmall,
+                        Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = libraryTitleStyle())
+                        Text("${playlist.trackIds.size} 首", style = librarySummaryStyle(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Box(Modifier.offset(x = 8.dp, y = (-6).dp)) {
@@ -2956,7 +3374,9 @@ internal fun StreamedPlaylistDialog(
         },
     ) {
         Column {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (miuixStyle() || couiStyle()) {
+                PillTabs(StreamedSource.entries.map { it to it.label }, state.source, onSource, contentPadding = PaddingValues(0.dp))
+            } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StreamedSource.entries.forEach { source ->
                     PillButton(
                         source.label,
@@ -2969,13 +3389,13 @@ internal fun StreamedPlaylistDialog(
             Spacer(Modifier.height(10.dp))
             Box(Modifier.fillMaxWidth().height(34.dp), contentAlignment = Alignment.CenterStart) {
                 state.message?.let { notice ->
-                    Text(notice, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(notice, maxLines = 2, overflow = TextOverflow.Ellipsis, style = librarySummaryStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             Spacer(Modifier.height(6.dp))
             when {
                 state.loading -> Box(Modifier.fillMaxWidth().height(320.dp), contentAlignment = Alignment.Center) {
-                    androidx.compose.material3.CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                    OlbyineSpinner(Modifier.size(22.dp), strokeWidth = 2.dp)
                 }
                 state.items.isEmpty() -> Box(Modifier.fillMaxWidth().height(320.dp), contentAlignment = Alignment.Center) {
                     Text(
@@ -2984,37 +3404,36 @@ internal fun StreamedPlaylistDialog(
                             StreamedSource.LX -> "洛雪歌单里还没有内容"
                             StreamedSource.SOUNDCLOUD -> "登录 SoundCloud 后可读取你的歌单"
                         },
-                        style = MaterialTheme.typography.bodySmall,
+                        style = librarySummaryStyle(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                else -> LazyColumn(Modifier.height(320.dp)) {
+                else -> LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.height(320.dp)) {
                     items(state.items, key = { it.key }) { item ->
                         val busy = state.importing == item.key
-                        Row(
+                        LibraryListRow(
                             Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable(enabled = state.importing == null) { onPick(item) }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .clip(softCorner(12.dp))
+                                .clickable(enabled = state.importing == null) { onPick(item) },
+                            padding = PaddingValues(vertical = 6.dp),
                         ) {
-                            Box(Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
+                            Box(Modifier.size(44.dp).clip(softCorner(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
                                 UrlImage(item.cover, Modifier.fillMaxSize())
                             }
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                                Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = libraryTitleStyle())
                                 Text(
                                     "${item.source.label} · ${item.count} 首",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = librarySummaryStyle(),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
                             if (busy) {
-                                androidx.compose.material3.CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                OlbyineSpinner(Modifier.size(18.dp), strokeWidth = 2.dp)
                             } else {
-                                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                StyledIcon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -3041,22 +3460,27 @@ private fun PlaylistSongsDialog(playlist: Playlist, tracks: List<Track>, onDismi
             Spacer(Modifier.height(8.dp))
             OlbyineSearchField(search, { search = it }, "搜索音乐库", Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
-            LazyColumn(Modifier.height(380.dp)) {
-                items(tracks.filter { it.matches(search.trim()) }, key = Track::id) { track ->
-                    val included = track.id in playlist.trackIds
-                    Row(
-                        itemMotion().fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+            val includedIds = remember(playlist.trackIds) { playlist.trackIds.toHashSet() }
+            val matches = remember(tracks, search) {
+                val query = search.trim()
+                if (query.isBlank()) tracks else tracks.filter { it.matches(query) }
+            }
+            LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.height(380.dp)) {
+                items(matches, key = Track::id) { track ->
+                    val included = track.id in includedIds
+                    LibraryListRow(
+                        itemMotion().fillMaxWidth().clip(softCorner(12.dp)).clickable {
                             if (included) onRemove(playlist.id, track.id) else onAdd(playlist.id, track.id)
-                        }.padding(vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        },
+                        padding = PaddingValues(vertical = 5.dp),
                     ) {
                         TrackArtwork(track, Modifier.size(40.dp), 8.dp)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                                style = libraryTitleStyle(), color = MaterialTheme.colorScheme.onSurface)
                             Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                style = librarySummaryStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         GlassCheck(included, onCheckedChange = { checked ->
                             if (checked) onAdd(playlist.id, track.id) else onRemove(playlist.id, track.id)
@@ -3064,31 +3488,6 @@ private fun PlaylistSongsDialog(playlist: Playlist, tracks: List<Track>, onDismi
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun TrackEditDialog(track: Track, onDismiss: () -> Unit, onSave: (String, String, String) -> Unit) {
-    var title by remember(track.id) { mutableStateOf(track.title) }
-    var artist by remember(track.id) { mutableStateOf(track.artist) }
-    var album by remember(track.id) { mutableStateOf(track.album) }
-    OlbyineDialog(
-        onDismissRequest = onDismiss,
-        title = "编辑歌曲信息",
-        confirmButton = { GlassTextButton(onClick = { onSave(title, artist, album) }, enabled = title.isNotBlank()) { Text("保存") } },
-        dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消") } },
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TrackArtwork(track, Modifier.size(56.dp), 12.dp)
-                Spacer(Modifier.width(12.dp))
-                Text(track.displayName, style = MaterialTheme.typography.bodySmall, maxLines = 2,
-                    overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Start)
-            }
-            OlbyineTextField(title, { title = it }, "歌曲名")
-            OlbyineTextField(artist, { artist = it }, "艺术家")
-            OlbyineTextField(album, { album = it }, "专辑")
         }
     }
 }

@@ -1,7 +1,6 @@
 package com.olbyine.music.ui
 
 import android.net.Uri
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -31,11 +30,8 @@ import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storefront
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -47,7 +43,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.draw.clipToBounds
@@ -109,7 +104,7 @@ internal fun ColumnScope.CustomDesignPage(state: MainUiState, viewModel: MainVie
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val design = withContext(Dispatchers.IO) { LockDesignStore.import(context, uri, purpose) }
-            Toast.makeText(context, if (design != null) "已导入“${design.name}”" else "不是有效的模板文件", Toast.LENGTH_SHORT).show()
+            notice(context, if (design != null) "已导入“${design.name}”" else "不是有效的模板文件")
         }
     }
     if (pickTemplate) {
@@ -130,7 +125,7 @@ internal fun ColumnScope.CustomDesignPage(state: MainUiState, viewModel: MainVie
         Spacer(Modifier.width(18.dp))
         Column(Modifier.weight(1f)) {
             Text("正在使用", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(shown?.name ?: "默认$label", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(shown?.name ?: "默认$label", style = MaterialTheme.typography.headlineSmall, fontWeight = titleWeight(FontWeight.Bold))
             Text(
                 if (purpose == PURPOSE_THEME) "整个应用的背景和强调色都由设计决定，可放图片、渐变、光斑、二次元场景和随音乐律动的图层"
                 else "整页播放界面由图层拼成：封面、歌词、进度、按钮、频谱、唱片、文字……每一层都能拖、能调、能加动画",
@@ -181,12 +176,16 @@ internal fun ColumnScope.CustomDesignPage(state: MainUiState, viewModel: MainVie
 
 @Composable
 private fun GalleryPill(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    if (miuixStyle() || couiStyle()) {
+        VendorChip(label, true, icon = icon, subtle = true, onClick = onClick)
+        return
+    }
     Row(
-        Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary.copy(alpha = .14f)).clickable(onClick = onClick)
+        Modifier.glassPlate(MaterialTheme.colorScheme.primary.copy(alpha = .14f), shape = RoundedCornerShape(50)).clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+        StyledIcon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
         Text(label, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge, maxLines = 1)
     }
@@ -288,7 +287,7 @@ internal fun ColumnScope.WorkshopPage(state: MainUiState, viewModel: MainViewMod
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val design = withContext(Dispatchers.IO) { LockDesignStore.import(context, uri) }
-            Toast.makeText(context, if (design != null) "已导入${purposeLabel(design.purpose)}“${design.name}”" else "不是有效的模板文件", Toast.LENGTH_SHORT).show()
+            notice(context, if (design != null) "已导入${purposeLabel(design.purpose)}“${design.name}”" else "不是有效的模板文件")
         }
     }
 
@@ -298,13 +297,13 @@ internal fun ColumnScope.WorkshopPage(state: MainUiState, viewModel: MainViewMod
                 LockDesignStore.template(item.id, item.purpose).copy(name = item.name).also { LockDesignStore.save(context, it) }
             }
             if (use) applyDesign(context, viewModel, design)
-            Toast.makeText(context, if (use) "已应用“${item.name}”" else "已加入我的${purposeLabel(item.purpose)}设计", Toast.LENGTH_SHORT).show()
+            notice(context, if (use) "已应用“${item.name}”" else "已加入我的${purposeLabel(item.purpose)}设计")
         }
     }
 
     // 顶部横幅
     Box(
-        Modifier.padding(horizontal = 16.dp, vertical = 10.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp))
+        Modifier.padding(horizontal = 16.dp, vertical = 10.dp).fillMaxWidth().clip(softCorner(20.dp))
             .background(GBrush.linearGradient(listOf(Color(0xFFEC7FA3), Color(0xFF7A72E6), Color(0xFF2E9FD8)))),
     ) {
         Column(Modifier.padding(18.dp)) {
@@ -322,11 +321,9 @@ internal fun ColumnScope.WorkshopPage(state: MainUiState, viewModel: MainViewMod
         }
     }
 
-    OutlinedTextField(
-        value = query, onValueChange = { query = it }, singleLine = true,
-        leadingIcon = { Icon(Icons.Rounded.Search, null) }, placeholder = { Text("搜索作品、作者、标签") },
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    OlbyineSearchField(
+        query, { query = it }, "搜索作品、作者、标签",
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
     )
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("all" to "全部", PURPOSE_THEME to "主题", PURPOSE_PLAYER to "播放页", PURPOSE_LOCK to "锁屏").forEach { (id, label) ->
@@ -340,7 +337,7 @@ internal fun ColumnScope.WorkshopPage(state: MainUiState, viewModel: MainViewMod
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         GalleryPill(Icons.Rounded.FileOpen, "导入文件") { importAny.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
         GalleryPill(Icons.Rounded.CloudUpload, "发布我的作品") {
-            Toast.makeText(context, "发布功能会在社区服务器接入后开放；现在可以在设计器里导出文件分享", Toast.LENGTH_LONG).show()
+            notice(context, "发布功能会在社区服务器接入后开放；现在可以在设计器里导出文件分享", long = true)
         }
     }
 
@@ -364,23 +361,23 @@ internal fun ColumnScope.WorkshopPage(state: MainUiState, viewModel: MainViewMod
     Spacer(Modifier.height(24.dp))
 
     preview?.let { item ->
-        androidx.compose.ui.window.Dialog(onDismissRequest = { preview = null }) {
-            Column(Modifier.clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surface).padding(18.dp)) {
+        OlbyineDialog(
+            onDismissRequest = { preview = null },
+            title = item.name,
+            confirmButton = { GlassTextButton({ preview = null; obtain(item, use = true) }) { Text("立即使用") } },
+            dismissButton = { GlassTextButton({ preview = null }) { Text("关闭") } },
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 val design = remember(item) { LockDesignStore.template(item.id, item.purpose) }
                 PhoneFrame(Modifier.width(220.dp).align(Alignment.CenterHorizontally)) { DesignThumb(design, model) }
                 Spacer(Modifier.height(12.dp))
-                Text(item.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text("${purposeLabel(item.purpose)} · ${item.author} · ${design.layers.size} 个图层", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconStat(Icons.Rounded.Favorite, "${item.likes}", MaterialTheme.colorScheme.onSurfaceVariant)
                     IconStat(Icons.Rounded.Download, "${item.downloads}", MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(item.tags.joinToString(" ") { "#$it" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { preview = null }) { Text("关闭") }
-                    TextButton(onClick = { preview = null; obtain(item, use = false) }) { Text("下载到我的设计") }
-                    TextButton(onClick = { preview = null; obtain(item, use = true) }) { Text("立即使用", fontWeight = FontWeight.Bold) }
-                }
+                PillButton("下载到我的设计", { preview = null; obtain(item, use = false) }, Modifier.padding(top = 14.dp), icon = Icons.Rounded.Download, style = PillStyle.TONAL)
             }
         }
     }
@@ -388,15 +385,18 @@ internal fun ColumnScope.WorkshopPage(state: MainUiState, viewModel: MainViewMod
 
 @Composable
 private fun WorkshopChip(label: String, selected: Boolean, subtle: Boolean = false, onClick: () -> Unit) {
-    val primary = MaterialTheme.colorScheme.primary
+    if (miuixStyle() || couiStyle()) {
+        VendorChip(label, selected, subtle = subtle, onClick = onClick)
+        return
+    }
+    val primary = controlAccent()
     Box(
-        Modifier.clip(RoundedCornerShape(50))
-            .background(if (selected) primary.copy(alpha = if (subtle) .16f else 1f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .6f))
+        Modifier.glassPlate(if (selected) primary.copy(alpha = if (subtle) .16f else 1f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .6f), shape = RoundedCornerShape(50), accent = primary.takeIf { selected && !subtle })
             .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 7.dp),
     ) {
         Text(
             label, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = when { selected && !subtle -> MaterialTheme.colorScheme.onPrimary; selected -> primary; else -> MaterialTheme.colorScheme.onSurfaceVariant },
+            color = when { selected && !subtle -> onControlAccent(); selected -> primary; else -> MaterialTheme.colorScheme.onSurfaceVariant },
         )
     }
 }
@@ -407,8 +407,8 @@ private fun WorkshopCard(item: WorkshopItem, model: LockModel, liked: Boolean, m
     // 滚到屏幕里才画预览，屏幕外的卡片只是个占位
     var seen by remember { mutableStateOf(false) }
     Column(
-        modifier.onGloballyPositioned { if (!seen && it.boundsInWindowNonEmpty()) seen = true }.clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .45f))
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f), RoundedCornerShape(18.dp))
+        modifier.onGloballyPositioned { if (!seen && it.boundsInWindowNonEmpty()) seen = true }.cardSurface(18.dp, MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .45f))
+            .then(if (vendorSettings()) Modifier else Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f), RoundedCornerShape(18.dp)))
             .clickable(onClick = onOpen).padding(8.dp),
     ) {
         Box {
@@ -420,14 +420,14 @@ private fun WorkshopCard(item: WorkshopItem, model: LockModel, liked: Boolean, m
                 Modifier.padding(6.dp).clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = .5f)).padding(horizontal = 8.dp, vertical = 3.dp),
             ) { Text(purposeLabel(item.purpose), color = Color.White, fontSize = 10.sp) }
         }
-        Text(item.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp, start = 2.dp))
+        Text(item.name, style = MaterialTheme.typography.titleSmall, fontWeight = titleWeight(FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp, start = 2.dp))
         Row(Modifier.fillMaxWidth().padding(start = 2.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(item.author, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f), maxLines = 1)
-            Icon(Icons.Rounded.Favorite, "点赞", tint = if (liked) Color(0xFFFF5A7A) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
+            StyledIcon(Icons.Rounded.Favorite, "点赞", tint = if (liked) Color(0xFFFF5A7A) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
                 modifier = Modifier.size(16.dp).clickable(onClick = onLike))
             Text(" ${item.likes + if (liked) 1 else 0}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.width(6.dp))
-            Icon(Icons.Rounded.Download, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f), modifier = Modifier.size(14.dp))
+            StyledIcon(Icons.Rounded.Download, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f), modifier = Modifier.size(14.dp))
             Text(" ${item.downloads}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

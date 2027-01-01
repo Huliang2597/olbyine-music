@@ -12,7 +12,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -47,6 +47,9 @@ internal data class GlassTuning(
 }
 
 internal val LocalGlassTuning = staticCompositionLocalOf { GlassTuning() }
+
+/** 设置里的「弹窗背景模糊」，只有菜单、弹窗和浮层面板看它 */
+internal val LocalPopupBlur = staticCompositionLocalOf { true }
 
 internal val LocalOnGlass = compositionLocalOf { false }
 
@@ -118,22 +121,34 @@ internal fun TrackGlassLight(enabled: Boolean) {
     }
 }
 
-internal fun Modifier.lightRim(shape: Shape, strength: Float, width: Dp = 1.dp): Modifier = drawWithContent {
-    drawContent()
-    if (strength <= 0f) return@drawWithContent
-    val dir = Offset(GlassLight.x, GlassLight.y)
-    val r = size.maxDimension / 2f
-    val c = Offset(size.width / 2f, size.height / 2f)
-    val bright = strength.coerceIn(0f, 1f)
-    val brush = Brush.linearGradient(
-        0f to Color.White.copy(alpha = bright),
-        .45f to Color.White.copy(alpha = bright * .12f),
-        .8f to Color.White.copy(alpha = bright * .05f),
-        1f to Color.White.copy(alpha = bright * .35f),
-        start = c + dir * r,
-        end = c - dir * r,
-    )
-    drawOutline(shape.createOutline(size, layoutDirection, this), brush, style = Stroke(width.toPx()))
+/** 描边与底下的页面分别失效，正在滚动的列表不需要每帧重建圆角路径和高光。 */
+internal fun Modifier.lightRim(shape: Shape, strength: Float, width: Dp = 1.dp): Modifier {
+    if (strength <= 0f) return this
+    return drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val stroke = Stroke(width.toPx())
+        val r = size.maxDimension / 2f
+        val c = Offset(size.width / 2f, size.height / 2f)
+        val bright = strength.coerceIn(0f, 1f)
+        var direction = Offset.Unspecified
+        var highlight: Brush? = null
+        onDrawWithContent {
+            drawContent()
+            val dir = Offset(GlassLight.x, GlassLight.y)
+            if (dir != direction) {
+                direction = dir
+                highlight = Brush.linearGradient(
+                    0f to Color.White.copy(alpha = bright),
+                    .45f to Color.White.copy(alpha = bright * .12f),
+                    .8f to Color.White.copy(alpha = bright * .05f),
+                    1f to Color.White.copy(alpha = bright * .35f),
+                    start = c + dir * r,
+                    end = c - dir * r,
+                )
+            }
+            highlight?.let { drawOutline(outline, it, style = stroke) }
+        }
+    }
 }
 
 internal val com.olbyine.music.data.UserSettings.glassTuning: GlassTuning

@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.node.requireLayoutCoordinates
 import androidx.compose.ui.node.invalidateDraw
 import kotlinx.coroutines.launch
 import com.olbyine.music.data.HapticArea
@@ -111,22 +112,18 @@ private class HapticIndicationNode(
     private val source: androidx.compose.foundation.interaction.InteractionSource,
     inner: androidx.compose.ui.node.DelegatableNode,
     private val haptics: Haptics,
-) : androidx.compose.ui.node.DelegatingNode(), androidx.compose.ui.node.GlobalPositionAwareModifierNode {
-    private var coordinates: androidx.compose.ui.layout.LayoutCoordinates? = null
+) : androidx.compose.ui.node.DelegatingNode() {
 
     init {
         delegate(inner)
-    }
-
-    override fun onGloballyPositioned(coordinates: androidx.compose.ui.layout.LayoutCoordinates) {
-        this.coordinates = coordinates
     }
 
     override fun onAttach() {
         coroutineScope.launch {
             source.interactions.collect { interaction ->
                 if (interaction is androidx.compose.foundation.interaction.PressInteraction.Press) {
-                    coordinates?.takeIf { it.isAttached }?.let { AppTouchOrigin.press(it.boundsInRoot()) }
+                    // 滚动时不为每个可点击的节点分发位置回调。按下时取一次最新坐标即可。
+                    if (isAttached) AppTouchOrigin.press(requireLayoutCoordinates().boundsInRoot())
                 }
                 if (interaction is androidx.compose.foundation.interaction.PressInteraction.Release) haptics.light(HapticArea.MENUS)
             }
@@ -141,7 +138,7 @@ internal fun HapticRipple(content: @Composable () -> Unit) {
     val colors = androidx.compose.material3.MaterialTheme.colorScheme
     val dark = colors.background.luminance() < .5f
     val ripple = androidx.compose.foundation.LocalIndication.current
-    val base: androidx.compose.foundation.Indication = when (style) {
+    val base: androidx.compose.foundation.Indication = if (miuixStyle()) ripple else when (style) {
         com.olbyine.music.data.UiStyle.MATERIAL -> ripple
         else -> remember(style, colors.onSurface, dark) {
             StylePressIndication(

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,12 +34,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import android.content.Intent
-import android.widget.Toast
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Person
@@ -53,7 +52,6 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Sell
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -73,7 +71,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -91,6 +88,12 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 
 @Composable
 private fun ExtrasHeader(title: String, subtitle: String?, onBack: () -> Unit, trailing: @Composable () -> Unit = {}) {
+    if (miuixStyle() || couiStyle()) {
+        VendorHeader(title, subtitle, insetStatusBar = true, navigation = {
+            OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 40.dp, iconSize = 20.dp)
+        }) { trailing() }
+        return
+    }
     Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 10.dp)) {
         Spacer(Modifier.size(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -99,7 +102,7 @@ private fun ExtrasHeader(title: String, subtitle: String?, onBack: () -> Unit, t
             trailing()
         }
         Spacer(Modifier.size(10.dp))
-        Text(title, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(title, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.headlineMedium, fontWeight = titleWeight(FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (!subtitle.isNullOrBlank()) {
             Text(subtitle, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -120,7 +123,10 @@ internal fun NeteaseRankingScreen(
     val rows = state.value.orEmpty()
     val songs = remember(rows) { rows.map { it.first } }
     val top = rows.firstOrNull()?.second?.coerceAtLeast(1) ?: 1
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp + LocalOverlayMiniInset.current)) {
+    val listState = rememberLazyListState()
+    val currentAt = remember(songs, currentTrackId) { songs.indexOfFirst { NeteaseSong.trackId(it.id) == currentTrackId }.let { if (it < 0) -1 else it + 1 } }
+    LocatableList(listState, currentAt, overlayBottomInset()) {
+    LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 32.dp + LocalOverlayMiniInset.current)) {
         item(key = "head") {
             Column {
                 ExtrasHeader("听歌排行", "按播放次数排列", onBack) {
@@ -159,6 +165,7 @@ internal fun NeteaseRankingScreen(
         }
         item(key = "bottom") { Spacer(Modifier.navigationBarsPadding()) }
     }
+    }
 }
 
 @Composable
@@ -181,6 +188,7 @@ internal fun NeteaseSavedAlbumsScreen(client: NeteaseClient, onBack: () -> Unit,
     val albums = state.value.orEmpty().filter { it.id !in removed }
     val scope = rememberCoroutineScope()
     LazyVerticalGrid(
+        overscrollEffect = pageOverscroll(),
         columns = GridCells.Adaptive(150.dp),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 32.dp + LocalOverlayMiniInset.current),
@@ -195,11 +203,8 @@ internal fun NeteaseSavedAlbumsScreen(client: NeteaseClient, onBack: () -> Unit,
         gridItems(albums, key = { it.id }) { album ->
             var menu by remember { mutableStateOf(false) }
             var unsaving by remember { mutableStateOf(false) }
-            Column(
-                itemMotion().fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                    .combinedClickable(onClick = { onOpen(album) }, onLongClick = { menu = true })
-                    .padding(6.dp),
-            ) {
+            LibraryCard(itemMotion().fillMaxWidth().clip(softCorner(20.dp))
+                    .combinedClickable(onClick = { onOpen(album) }, onLongClick = { menu = true })) {
                 Box {
                     UrlImage(
                         album.coverUrl?.let { "$it?param=400y400" },
@@ -224,7 +229,7 @@ internal fun NeteaseSavedAlbumsScreen(client: NeteaseClient, onBack: () -> Unit,
                                         onDownloadSongs(songs)
                                     } catch (error: Throwable) {
                                         if (error is CancellationException) throw error
-                                        Toast.makeText(context, error.message ?: "读取专辑失败，请重试", Toast.LENGTH_SHORT).show()
+                                        notice(context, error.message ?: "读取专辑失败，请重试")
                                     } finally { downloading = null }
                                 }
                             }
@@ -235,13 +240,13 @@ internal fun NeteaseSavedAlbumsScreen(client: NeteaseClient, onBack: () -> Unit,
                             runCatching {
                                 context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
                                     .putExtra(Intent.EXTRA_TEXT, text).putExtra(Intent.EXTRA_SUBJECT, album.name), "分享专辑"))
-                            }.onFailure { Toast.makeText(context, "暂时无法打开分享", Toast.LENGTH_SHORT).show() }
+                            }.onFailure { notice(context, "暂时无法打开分享") }
                         }, icon = Icons.Rounded.Share)
                         GlassMenuItem("歌手", {
                             menu = false
                             val artists = album.artists
                             when (artists.size) {
-                                0 -> Toast.makeText(context, "暂无这张专辑的歌手信息", Toast.LENGTH_SHORT).show()
+                                0 -> notice(context, "暂无这张专辑的歌手信息")
                                 1 -> onOpenArtist(artists[0].first.takeIf { it > 0L }, artists[0].second)
                                 else -> artistChoices = album to artists
                             }
@@ -252,11 +257,11 @@ internal fun NeteaseSavedAlbumsScreen(client: NeteaseClient, onBack: () -> Unit,
                         }, icon = Icons.Rounded.DeleteOutline)
                     }
                 }
-                Text(album.name, Modifier.padding(start = 2.dp, top = 8.dp), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(album.name, Modifier.padding(start = 2.dp, top = 8.dp), style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     listOf(album.creator, "${album.trackCount} 首").filter(String::isNotBlank).joinToString(" · "),
                     Modifier.padding(start = 2.dp),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = librarySummaryStyle(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -287,22 +292,22 @@ internal fun NeteaseSavedAlbumsScreen(client: NeteaseClient, onBack: () -> Unit,
 
 @Composable
 private fun PodcastRow(podcast: NeteaseClient.Podcast, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    LibraryListRow(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick),
+        PaddingValues(horizontal = 10.dp, vertical = 8.dp),
     ) {
         UrlImage(podcast.coverUrl, Modifier.size(58.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(podcast.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(podcast.name, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 listOfNotNull(podcast.host.takeIf(String::isNotBlank), podcast.programCount.takeIf { it > 0 }?.let { "$it 期" }).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
+                style = librarySummaryStyle(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
             if (podcast.note.isNotBlank()) {
-                Text(podcast.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(podcast.note, style = librarySummaryStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -313,7 +318,7 @@ internal fun NeteasePodcastsScreen(client: NeteaseClient, onBack: () -> Unit, on
     val (mine, _) = rememberLoad(client.signedIn) { client.subscribedPodcasts() }
     val (created, _) = rememberLoad(client.signedIn) { client.myPodcasts() }
     val (hot, retry) = rememberLoad(Unit) { client.hotPodcasts() }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 4.dp, end = 4.dp, bottom = 32.dp + LocalOverlayMiniInset.current)) {
+    LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 4.dp, end = 4.dp, bottom = 32.dp + LocalOverlayMiniInset.current)) {
         item(key = "head") { ExtrasHeader("播客", "我的播客、订阅的电台和正在流行的节目", onBack) }
         val own = created.value.orEmpty()
         if (own.isNotEmpty()) {
@@ -352,7 +357,12 @@ internal fun NeteasePodcastScreen(
     var subscribed by remember(podcast.id) { mutableStateOf<Boolean?>(null) }
     val scope = rememberCoroutineScope()
     val dates = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.CHINA) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 6.dp, end = 6.dp, bottom = 32.dp + LocalOverlayMiniInset.current)) {
+    val listState = rememberLazyListState()
+    val currentAt = remember(episodes, currentTrackId) {
+        episodes.indexOfFirst { it.song != null && NeteaseSong.trackId(it.song.id) == currentTrackId }.let { if (it < 0) -1 else it + 1 }
+    }
+    LocatableList(listState, currentAt, overlayBottomInset()) {
+    LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(start = 6.dp, end = 6.dp, bottom = 32.dp + LocalOverlayMiniInset.current)) {
         item(key = "head") {
             Column {
                 ExtrasHeader(
@@ -382,22 +392,21 @@ internal fun NeteasePodcastScreen(
         itemsIndexed(episodes, key = { _, it -> it.id }) { _, episode ->
             val song = episode.song
             val current = song != null && currentTrackId == NeteaseSong.trackId(song.id)
-            Row(
+            LibraryListRow(
                 itemMotion().fillMaxWidth().clip(RoundedCornerShape(16.dp))
                     .background(if (current) MaterialTheme.colorScheme.primary.copy(alpha = .08f) else Color.Transparent)
                     .clickable(enabled = song != null) {
                         val at = playable.indexOfFirst { it.id == song?.id }
                         if (at >= 0) onPlay(playable, at)
-                    }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    },
+                PaddingValues(horizontal = 10.dp, vertical = 8.dp),
             ) {
                 UrlImage(episode.coverUrl ?: podcast.coverUrl, Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         episode.name,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = libraryTitleStyle(),
                         color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -408,7 +417,7 @@ internal fun NeteasePodcastScreen(
                             episode.durationMs.takeIf { it > 0 }?.let { formatDuration(it) },
                             episode.listeners.takeIf { it > 0 }?.let { playCountLabel(it) + " 人收听" },
                         ).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = librarySummaryStyle(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
@@ -416,6 +425,7 @@ internal fun NeteasePodcastScreen(
             }
         }
         item(key = "bottom") { Spacer(Modifier.navigationBarsPadding()) }
+    }
     }
 }
 
@@ -486,7 +496,9 @@ internal fun NeteaseMvScreen(client: NeteaseClient, mvId: Long, active: Boolean,
     }
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlassOnCard {
             OlbyineIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, size = 40.dp, iconSize = 20.dp)
+            }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(detail.value?.first ?: "MV", style = MaterialTheme.typography.titleMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -577,7 +589,7 @@ internal fun NeteasePlaylistManager(client: NeteaseClient, onBack: () -> Unit, o
     var notice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 6.dp, end = 6.dp, bottom = 32.dp + LocalOverlayMiniInset.current)) {
+    LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 6.dp, end = 6.dp, bottom = 32.dp + LocalOverlayMiniInset.current)) {
         item(key = "head") {
             ExtrasHeader("歌单管理", notice ?: "调整顺序、设置分类、删除或取消收藏", onBack) {
                 PopIn(reordered) {
@@ -673,17 +685,17 @@ internal fun NeteasePlaylistManager(client: NeteaseClient, onBack: () -> Unit, o
 
 @Composable
 private fun ManagedRow(playlist: NeteasePlaylistSummary, onClick: () -> Unit, actions: @Composable () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    LibraryListRow(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick),
+        PaddingValues(horizontal = 10.dp, vertical = 6.dp),
     ) {
         UrlImage(playlist.coverUrl?.let { "$it?param=120y120" }, Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(playlist.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(playlist.name, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 listOfNotNull("${playlist.trackCount} 首", playlist.creator.takeIf { !playlist.own && it.isNotBlank() }).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
+                style = librarySummaryStyle(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
@@ -703,7 +715,7 @@ private fun PlaylistTagsDialog(client: NeteaseClient, playlist: NeteasePlaylistS
         confirmButton = { GlassTextButton(onClick = { onSave(chosen.toList()) }) { Text("保存") } },
         dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消") } },
     ) {
-        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+        Column(Modifier.heightIn(max = 420.dp).pageVerticalScroll(rememberScrollState())) {
             Text("最多选择 3 个（已选 ${chosen.size}）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             val list = groups.value
             if (list == null) LoadingOrError(groups.loading, groups.error, retry)
@@ -712,14 +724,14 @@ private fun PlaylistTagsDialog(client: NeteaseClient, playlist: NeteasePlaylistS
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     names.forEach { name ->
                         val on = name in chosen
-                        Text(
+                        if (vendorSettings()) VendorChip(name, on) { if (on) chosen.remove(name) else if (chosen.size < 3) chosen += name }
+                        else Text(
                             name,
-                            Modifier.clip(CircleShape)
-                                .background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = .07f))
+                            Modifier.glassPlate(if (on) controlAccent() else MaterialTheme.colorScheme.onSurface.copy(alpha = .07f), shape = CircleShape, live = false)
                                 .clickable { if (on) chosen.remove(name) else if (chosen.size < 3) chosen += name }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            color = if (on) onControlAccent() else MaterialTheme.colorScheme.onSurface,
                         )
                     }
                 }
@@ -740,8 +752,9 @@ internal fun NeteaseMineShortcuts(userId: Long, modifier: Modifier = Modifier) {
             Triple("歌单管理", Icons.Rounded.Tune, NcmRoute.ManagePlaylists),
         ).forEach { (label, icon, route) ->
             Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .05f))
+                Modifier.weight(1f)
+                    .then(if (vendorSettings()) Modifier.cardSurface(18.dp, Color.Transparent)
+                        else Modifier.glassPlate(MaterialTheme.colorScheme.onSurface.copy(alpha = .05f), shape = RoundedCornerShape(18.dp), corner = 18.dp))
                     .pressable(label = label) {
                         haptics.light(HapticArea.MENUS)
                         push(route)
@@ -749,7 +762,7 @@ internal fun NeteaseMineShortcuts(userId: Long, modifier: Modifier = Modifier) {
                     .padding(vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+                StyledIcon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.size(5.dp))
                 Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
             }

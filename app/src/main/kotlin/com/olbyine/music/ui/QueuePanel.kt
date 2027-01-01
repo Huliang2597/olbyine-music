@@ -58,7 +58,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,7 +72,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
@@ -94,7 +98,7 @@ private fun queueGlass(): GlassStyle {
     val spec = LocalStyleSpec.current
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < .5f
-    return when (spec.style) {
+    val style = when (spec.style) {
         UiStyle.IOS -> GlassStyle(
             cornerRadius = 34.dp,
             blur = 30.dp,
@@ -129,19 +133,21 @@ private fun queueGlass(): GlassStyle {
         )
         UiStyle.MATERIAL -> GlassStyle(
             cornerRadius = 28.dp,
-            blur = 0.dp,
-            tint = colors.surfaceContainerLow,
+            blur = if (spec.legacy) 0.dp else 24.dp,
+            tint = if (spec.legacy) colors.surfaceContainerLow else colors.surfaceContainerLow.copy(alpha = if (dark) .78f else .72f),
             saturation = 1f,
             shadow = 8.dp,
             fallback = colors.surfaceContainerLow,
         )
     }
+    return if (LocalPopupBlur.current) style else style.copy(blur = 0.dp)
 }
 
 @Composable
 internal fun QueuePanel(
     visible: Boolean,
     source: BackdropSource,
+    menuSource: BackdropSource?,
     queue: List<Track>,
     playback: PlaybackState,
     onDismiss: () -> Unit,
@@ -202,7 +208,8 @@ internal fun QueuePanel(
     BackHandler(enabled = visible, onBack = onDismiss)
     val style = queueGlass()
     val density = LocalDensity.current
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // 队列只录制自身，菜单与队列保持同窗，手指滑选不会被新窗口截断。
+    BoxWithConstraints(Modifier.fillMaxSize().glassLayer(menuSource).sharedRaster(menuSource)) {
         val panelHeight = maxHeight * .74f
         val panelPx = with(density) { panelHeight.toPx() }
         handoff[0] = panelPx + 40f
@@ -264,7 +271,7 @@ internal fun QueuePanel(
                     }
                     Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 16.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(if (roomMode) "一起听队列" else "播放队列", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                            Text(if (roomMode) "一起听队列" else "播放队列", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
                             Text(
                                 if (roomMode) "房间推荐 · ${togetherState?.room?.playback?.waitSongCount ?: 0} 首待播" else "${queue.size} 首 · ${formatTotalDuration(queue.sumOf { it.durationMs })}",
                                 style = MaterialTheme.typography.bodySmall.copy(shadow = queueShadow),
@@ -306,6 +313,10 @@ internal fun QueuePanel(
                 val latestKeys = androidx.compose.runtime.rememberUpdatedState(keys)
                 val latestMove = androidx.compose.runtime.rememberUpdatedState(onMove)
                 val listState = rememberLazyListState(initialFirstVisibleItemIndex = (order.indexOf(current) - 1).coerceAtLeast(0))
+                val swipes = remember { SwipeGroup() }
+                LaunchedEffect(listState) {
+                    androidx.compose.runtime.snapshotFlow { listState.isScrollInProgress }.collect { if (it) swipes.open = null }
+                }
                 fun dragSwap() {
                     val list = liveOrder ?: return
                     val info = listState.layoutInfo.visibleItemsInfo
@@ -342,6 +353,7 @@ internal fun QueuePanel(
                 val zone = if (shredderOn) (shredFall + 4.dp + 10.dp - navDp).coerceAtLeast(10.dp) else 0.dp
                 Box(Modifier.fillMaxWidth().weight(1f)) {
                     LazyColumn(
+                        overscrollEffect = pageOverscroll(),
                         state = listState,
                         modifier = Modifier.fillMaxSize().padding(bottom = zone),
                         contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 18.dp),
@@ -386,6 +398,7 @@ internal fun QueuePanel(
                                 )
                             }
                             SwipeToRemove(
+                                group = swipes,
                                 enabled = index != current && !dragged,
                                 onRemove = {
                                     val at = keys.indexOf(key)
@@ -435,6 +448,11 @@ internal fun QueuePanel(
                         },
                         fall = shredFall,
                     )
+                    LocateCurrentButton(
+                        listState, currentPos,
+                        Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = zone + 14.dp),
+                        enabled = draggingKey == null,
+                    )
                 }
                 }
             }
@@ -467,7 +485,7 @@ private fun QueueActionSheet(track: Track, current: Boolean, actions: QueueItemA
                 TrackArtwork(track, Modifier.size(48.dp), 10.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(track.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(track.title, style = MaterialTheme.typography.titleSmall, fontWeight = titleWeight(FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(track.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -485,8 +503,140 @@ private fun QueueActionSheet(track: Track, current: Boolean, actions: QueueItemA
     }
 }
 
+/** 整个列表同时只有一行停在露出删除按钮的位置 */
+@androidx.compose.runtime.Stable
+private class SwipeGroup { var open by mutableStateOf<Any?>(null) }
+
+/**
+ * iOS 风格的左滑删除：右边长出一颗红色胶囊，跟着手指变宽。滑一点松手就停住，点胶囊删除、点这一行收回；
+ * 滑过 [SwipeToRemove] 原来的位置还是直接删。没滑动时只是一层位移，列表滚动不多花时间。
+ */
 @Composable
-private fun SwipeToRemove(enabled: Boolean, onRemove: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+private fun SwipeCapsule(group: SwipeGroup, enabled: Boolean, onRemove: () -> Unit, modifier: Modifier, content: @Composable () -> Unit) {
+    val me = remember { Any() }
+    val offset = remember { Animatable(0f) }
+    val resting = remember { booleanArrayOf(false) }
+    val rowWidth = remember { floatArrayOf(1f) }
+    val scope = rememberCoroutineScope()
+    val haptics = rememberHaptics()
+    val currentRemove by rememberUpdatedState(onRemove)
+    val rest = with(LocalDensity.current) { 96.dp.toPx() }
+    val opened = group.open === me
+    val shifted by remember { derivedStateOf { offset.value < -.5f } }
+    LaunchedEffect(opened, enabled) {
+        if (opened && !enabled) group.open = null
+        if (!opened && resting[0]) {
+            resting[0] = false
+            offset.animateTo(0f, appleSpring(response = .3f))
+        }
+    }
+    DisposableEffect(group) { onDispose { if (group.open === me) group.open = null } }
+    suspend fun slideOut(velocity: Float) {
+        resting[0] = false
+        offset.animateTo(-rowWidth[0], tween(160, easing = OlbyineTokens.Motion.easeOut), initialVelocity = velocity)
+        currentRemove()
+        offset.snapTo(0f)
+        if (group.open === me) group.open = null
+    }
+    Box(
+        modifier
+            .fillMaxWidth()
+            .onSizeChanged { rowWidth[0] = it.width.toFloat().coerceAtLeast(1f) }
+            .then(
+                if (!enabled) Modifier else Modifier.pointerInput(group) {
+                    val tracker = VelocityTracker()
+                    var armed = false
+                    fun settle(velocity: Float, target: Float) {
+                        scope.launch {
+                            if (-target > rowWidth[0] * .38f) slideOut(velocity)
+                            else if (-target > rest / 2f) {
+                                resting[0] = true
+                                group.open = me
+                                offset.animateTo(-rest, appleSpring(response = .3f), initialVelocity = velocity)
+                            } else {
+                                resting[0] = false
+                                if (group.open === me) group.open = null
+                                offset.animateTo(0f, appleSpring(response = .3f), initialVelocity = velocity)
+                            }
+                        }
+                        armed = false
+                    }
+                    detectHorizontalDragGestures(
+                        onDragStart = { tracker.resetTracking(); if (group.open !== me) group.open = null },
+                        onDragEnd = {
+                            val velocity = tracker.calculateVelocity().x
+                            settle(velocity, offset.value + projectFling(velocity))
+                        },
+                        onDragCancel = { settle(0f, 0f) },
+                    ) { change, amount ->
+                        change.consume()
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        val next = (offset.value + amount).coerceAtMost(0f)
+                        scope.launch { offset.snapTo(next) }
+                        val nowArmed = -next > rowWidth[0] * .38f
+                        if (nowArmed != armed) {
+                            armed = nowArmed
+                            haptics.tick(HapticArea.GESTURES)
+                        }
+                    }
+                },
+            ),
+    ) {
+        if (shifted) Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
+            Row(
+                Modifier
+                    .layout { measurable, constraints ->
+                        val gap = 8.dp.roundToPx()
+                        val height = minOf(45.dp.roundToPx(), constraints.maxHeight)
+                        val room = -offset.value - gap * 2
+                        val width = maxOf(room.toInt(), height)
+                        val pill = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(width, height))
+                        // 还不够放一个圆时从右边缩着长出来
+                        layout(width + gap, height) {
+                            pill.placeWithLayer(0, 0) {
+                                val grown = (room / height).coerceIn(0f, 1f)
+                                scaleX = grown
+                                scaleY = grown
+                                alpha = grown
+                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, .5f)
+                            }
+                        }
+                    }
+                    .clip(CircleShape)
+                    .background(destructiveColor())
+                    .clickable(enabled = opened, onClickLabel = "删除") { scope.launch { slideOut(0f) } },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                StyledIcon(Icons.Rounded.DeleteOutline, null, Modifier.size(19.dp), tint = Color.White)
+                Text(
+                    "删除",
+                    Modifier
+                        .layout { measurable, _ ->
+                            val text = measurable.measure(androidx.compose.ui.unit.Constraints())
+                            val shown = ((-offset.value - 62.dp.toPx()) / 30.dp.toPx()).coerceIn(0f, 1f)
+                            layout((text.width * shown).toInt(), text.height) { text.placeWithLayer(0, 0) { alpha = shown } }
+                        }
+                        .padding(start = 4.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White,
+                    maxLines = 1,
+                )
+            }
+        }
+        Box(Modifier.graphicsLayer { translationX = offset.value }) {
+            content()
+            if (opened) Box(Modifier.matchParentSize().pointerInput(group) { detectTapGestures { group.open = null } })
+        }
+    }
+}
+
+@Composable
+private fun SwipeToRemove(group: SwipeGroup, enabled: Boolean, onRemove: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    if (LocalGlasmio.current) {
+        SwipeCapsule(group, enabled, onRemove, modifier, content)
+        return
+    }
     val offset = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
@@ -550,12 +700,15 @@ private fun SwipeToRemove(enabled: Boolean, onRemove: () -> Unit, modifier: Modi
 
 @Composable
 private fun ModeChip(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
+    if (miuixStyle() || couiStyle()) {
+        VendorChip(label, active, icon = icon, subtle = true, onClick = onClick)
+        return
+    }
     val ink = MaterialTheme.colorScheme.onSurface
     Row(
         Modifier
             .height(34.dp)
-            .clip(CircleShape)
-            .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = .22f) else ink.copy(alpha = .08f))
+            .glassPlate(if (active) MaterialTheme.colorScheme.primary.copy(alpha = .22f) else ink.copy(alpha = .08f), shape = CircleShape, live = false)
             .pressable(label = label, onClick = onClick)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -588,26 +741,28 @@ private fun QueueRow(
     val itemRects = remember { androidx.compose.runtime.mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>() }
     val rowCoords = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
     val menuHaptics = rememberHaptics()
+    // 弹出菜单和播放状态变化都会更新操作回调，不能在手指滑选途中重启手势。
+    val latestActions by androidx.compose.runtime.rememberUpdatedState(menu.orEmpty())
     val slideModifier = if (menu.isNullOrEmpty()) Modifier else Modifier
         .onGloballyPositioned { rowCoords[0] = it }
-        .pointerInput(menu) {
+        .pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
                     val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
                     if (!menuOpen) continue
                     val change = event.changes.firstOrNull() ?: continue
                     val attached = rowCoords[0]?.takeIf { it.isAttached }
-                    val root = attached?.localToRoot(change.position) ?: change.position
+                    val root = attached?.localToScreen(change.position) ?: change.position
                     if (change.pressed) {
                         // 菜单打开期间吃掉移动，列表不会跟着滚、也不会触发左滑删除
                         event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        val hit = menu.firstOrNull { itemRects[it.id]?.contains(root) == true }?.id
+                        val hit = latestActions.firstOrNull { itemRects[it.id]?.contains(root) == true }?.id
                         if (hit != hovered) {
                             hovered = hit
                             if (hit != null) menuHaptics.tick(HapticArea.MENUS)
                         }
                     } else {
-                        val picked = menu.firstOrNull { it.id == hovered }
+                        val picked = latestActions.firstOrNull { it.id == hovered }
                         hovered = null
                         if (picked != null) {
                             menuOpen = false
@@ -623,7 +778,7 @@ private fun QueueRow(
     if (!menu.isNullOrEmpty()) {
         OlbyineDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false; hovered = null }) {
             menu.forEach { action ->
-                Box(Modifier.onGloballyPositioned { itemRects[action.id] = it.boundsInRoot() }) {
+                Box(Modifier.onGloballyPositioned { itemRects[action.id] = it.screenBounds() }) {
                     GlassMenuItem(
                         action.label,
                         { menuOpen = false; hovered = null; action.run() },
@@ -640,6 +795,10 @@ private fun QueueRow(
         modifier, queueInk, inkLight, dragHandle)
     }
 }
+
+/** 液态菜单在单独的窗口里，和列表对不上同一个原点，统一按屏幕坐标比 */
+private fun androidx.compose.ui.layout.LayoutCoordinates.screenBounds(): androidx.compose.ui.geometry.Rect =
+    androidx.compose.ui.geometry.Rect(localToScreen(androidx.compose.ui.geometry.Offset.Zero), localToScreen(androidx.compose.ui.geometry.Offset(size.width.toFloat(), size.height.toFloat())))
 
 internal class QueueMenuAction(
     val id: String,
@@ -688,7 +847,7 @@ private fun QueueRowContent(
     Row(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(if (current) softCorner(20.dp) else RoundedCornerShape(20.dp))
             .background(if (current) ink.copy(alpha = .10f) else Color.Transparent)
             .combinedClickable(onLongClick = onLongPress, onClick = onClick)
             .padding(start = 10.dp, top = 8.dp, bottom = 8.dp)
@@ -698,7 +857,7 @@ private fun QueueRowContent(
         Box(Modifier.size(if (current) 54.dp else 46.dp)) {
             TrackArtwork(track, Modifier.fillMaxSize(), 12.dp)
             if (current) {
-                Box(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = .38f)), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxSize().clip(softCorner(12.dp)).background(Color.Black.copy(alpha = .38f)), contentAlignment = Alignment.Center) {
                     EqualizerBars(playing, Color.White, Modifier.size(16.dp))
                 }
             }

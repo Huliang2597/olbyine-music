@@ -112,7 +112,7 @@ class NavidromeClient(context: Context) {
 
     private fun call(server: NdServer, method: String, params: Map<String, String>): JSONObject {
         val request = Request.Builder().url(base(server, method, params)).header("Accept", "application/json").build()
-        http.newCall(request).execute().use { response ->
+        LocalNetwork.guard(request.url.host) { http.newCall(request).execute() }.use { response ->
             require(response.isSuccessful) { "服务器没有响应（HTTP ${response.code}）" }
             val body = JSONObject(response.body?.string().orEmpty().ifBlank { "{}" })
             val root = body.optJSONObject("subsonic-response") ?: error("这不是 Navidrome / Subsonic 服务器")

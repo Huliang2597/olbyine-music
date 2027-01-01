@@ -44,7 +44,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
@@ -66,7 +65,6 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -81,7 +79,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -131,8 +128,8 @@ internal fun EventComposerSheet(
 ) {
     val context = LocalContext.current
     GlassBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
-            Text(if (editing != null) "编辑动态" else "发动态", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).pageVerticalScroll(rememberScrollState())) {
+            Text(if (editing != null) "编辑动态" else "发动态", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold))
             Spacer(Modifier.height(12.dp))
             EventComposer(
                 client = client,
@@ -140,7 +137,7 @@ internal fun EventComposerSheet(
                 songLocked = false,
                 currentSongId = currentSongId,
                 editing = editing,
-                onMessage = { message -> android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show() },
+                onMessage = { message -> notice(context, message) },
                 onDone = {
                     onPublished()
                     onDismiss()
@@ -196,27 +193,40 @@ internal fun EventComposer(
         if (editing != null) {
             Text(
                 "网易云没有公开的编辑接口：会先发一条新动态，再删掉原来那条，原动态的点赞和评论不会保留",
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.tertiaryContainer.copy(alpha = .5f)).padding(10.dp),
+                Modifier.fillMaxWidth().clip(softCorner(12.dp)).background(colors.tertiaryContainer.copy(alpha = .5f)).padding(10.dp),
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.onTertiaryContainer,
             )
             Spacer(Modifier.height(10.dp))
         }
-        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.onSurface.copy(alpha = .06f)).padding(14.dp)) {
+        val prompt = if (song != null) "说点什么，配上这首歌…" else "分享新鲜事…"
+        if (miuixStyle()) {
+            top.yukonga.miuix.kmp.basic.TextField(
+                value = text, onValueChange = { if (it.text.length <= EVENT_TEXT_LIMIT) text = it },
+                modifier = Modifier.fillMaxWidth(), minLines = 4, label = prompt, useLabelAsPlaceholder = true, enabled = !busy,
+            )
+        } else {
+        // 需要 TextFieldValue 的光标位置在选区插入表情，COUI 的字符串重载无法同步该选区。
+        val coui = couiStyle()
+        val field = if (coui) com.itos.coui.textfield.CouiTextFieldDefaults.colors() else null
+        val font = if (coui) com.itos.coui.textfield.CouiTextFieldDefaults.textStyle() else MaterialTheme.typography.bodyLarge
+        val inset = if (coui) com.itos.coui.textfield.CouiTextFieldDefaults.contentPadding else PaddingValues(14.dp)
+        Box(Modifier.fillMaxWidth().clip(softCorner(18.dp)).background(colors.onSurface.copy(alpha = .06f)).padding(inset)) {
             BasicTextField(
                 value = text,
                 onValueChange = { if (it.text.length <= EVENT_TEXT_LIMIT) text = it },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp),
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-                cursorBrush = SolidColor(colors.primary),
+                textStyle = font.copy(color = field?.text ?: colors.onSurface),
+                cursorBrush = SolidColor(field?.cursor ?: controlAccent()),
                 enabled = !busy,
                 decorationBox = { inner ->
                     Box {
-                        if (text.text.isEmpty()) Text(if (song != null) "说点什么，配上这首歌…" else "分享新鲜事…", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant.copy(alpha = .7f))
+                        if (text.text.isEmpty()) Text(prompt, style = font, color = field?.placeholder ?: colors.onSurfaceVariant.copy(alpha = .7f))
                         inner()
                     }
                 },
             )
+        }
         }
         if (NeteaseEmoji.contains(text.text)) {
             Spacer(Modifier.height(6.dp))
@@ -226,13 +236,13 @@ internal fun EventComposer(
         val attached = song
         if (attached != null) {
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.onSurface.copy(alpha = .05f)).padding(8.dp),
+                Modifier.fillMaxWidth().clip(softCorner(14.dp)).background(colors.onSurface.copy(alpha = .05f)).padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(48.dp)) {
                     UrlImage(attached.coverUrl?.replace("600y600", "160y160"), Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(colors.surfaceContainerHighest))
                     Box(Modifier.align(Alignment.Center).size(22.dp).clip(CircleShape).background(Color.Black.copy(alpha = .35f)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.PlayArrow, null, Modifier.size(15.dp), tint = Color.White)
+                        StyledIcon(Icons.Rounded.PlayArrow, null, Modifier.size(15.dp), tint = Color.White)
                     }
                 }
                 Spacer(Modifier.width(10.dp))
@@ -255,7 +265,7 @@ internal fun EventComposer(
                         if (!busy) Box(
                             Modifier.align(Alignment.TopEnd).padding(4.dp).size(22.dp).clip(CircleShape).background(Color.Black.copy(alpha = .55f)).clickable { pictures.remove(uri) },
                             contentAlignment = Alignment.Center,
-                        ) { Icon(Icons.Rounded.Close, "移除", Modifier.size(14.dp), tint = Color.White) }
+                        ) { StyledIcon(Icons.Rounded.Close, "移除", Modifier.size(14.dp), tint = Color.White) }
                     }
                 }
             }
@@ -277,17 +287,28 @@ internal fun EventComposer(
             Box {
                 val current = EventPrivacy.firstOrNull { it.first == privacy } ?: EventPrivacy.first()
                 Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(colors.onSurface.copy(alpha = .06f)).clickable(enabled = !busy) { privacyMenu = true }
+                    Modifier.glassPlate(colors.onSurface.copy(alpha = .06f), shape = RoundedCornerShape(50), live = false).clickable(enabled = !busy) { privacyMenu = true }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(current.third, null, Modifier.size(15.dp), tint = colors.onSurfaceVariant)
+                    StyledIcon(current.third, null, Modifier.size(15.dp), tint = colors.onSurfaceVariant)
                     Spacer(Modifier.width(4.dp))
                     AnimatedContent(current.second, label = "privacyLabel") { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant) }
                 }
-                OlbyineDropdownMenu(expanded = privacyMenu, onDismissRequest = { privacyMenu = false }) {
+                if (couiStyle()) {
+                    val backdrop = if (LocalPopupBlur.current) com.itos.coui.menu.rememberCouiWindowBackdrop() else null
+                    com.itos.coui.menu.ProvideCouiMenuBackdrop(backdrop = backdrop) {
+                        com.itos.coui.menu.Menu(
+                            modifier = Modifier.couiPanelMask(com.itos.coui.menu.CouiMenuDefaults.shape, outerClip = true),
+                            expanded = privacyMenu, onDismissRequest = { privacyMenu = false },
+                            items = EventPrivacy.map { (id, label, icon) -> com.itos.coui.menu.CouiMenuItem(id, label, styledVector(icon), selected = id == privacy) },
+                            onItemClick = { privacy = it.value; privacyMenu = false },
+                        )
+                    }
+                } else OlbyineDropdownMenu(expanded = privacyMenu, onDismissRequest = { privacyMenu = false }) {
                     EventPrivacy.forEach { (value, label, icon) ->
-                        GlassMenuItem(label, { privacy = value; privacyMenu = false }, icon = if (value == privacy) Icons.Rounded.Check else icon)
+                        GlassMenuItem(label, { privacy = value; privacyMenu = false }, icon = if (value == privacy && !iosLook()) Icons.Rounded.Check else icon,
+                            selected = if (iosLook()) value == privacy else null)
                     }
                 }
             }
@@ -366,9 +387,9 @@ private fun SongPicker(client: NeteaseClient, currentSongId: Long?, open: Boolea
                 val list = results
                 if (list == null) Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) { OlbyineSpinner(Modifier.size(22.dp), strokeWidth = 2.dp) }
                 else list.forEach { item ->
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPick(item) }.padding(horizontal = 6.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    LibraryListRow(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPick(item) },
+                        PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                     ) {
                         UrlImage(item.coverUrl?.replace("600y600", "120y120"), Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).background(colors.surfaceContainerHighest))
                         Spacer(Modifier.width(10.dp))
@@ -425,7 +446,7 @@ internal fun EventMenuSheet(
     var page by remember { mutableStateOf(MenuPage.MAIN) }
     var busy by remember { mutableStateOf(false) }
     var forward by remember { mutableStateOf("") }
-    val toast: (String) -> Unit = { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
+    val toast: (String) -> Unit = { notice(context, it) }
     val link = client.eventLink(event)
     GlassBottomSheet(onDismissRequest = onDismiss) {
         AnimatedContent(
@@ -439,7 +460,7 @@ internal fun EventMenuSheet(
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                 when (current) {
                     MenuPage.MAIN -> {
-                        Text("分享", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("分享", style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold))
                         Spacer(Modifier.height(12.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             if (!mine) MenuTile(Icons.Rounded.Repeat, "转发到动态") { page = MenuPage.FORWARD }
@@ -480,13 +501,13 @@ internal fun EventMenuSheet(
                         }
                     }
                     MenuPage.FORWARD -> {
-                        Text("转发到我的动态", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("转发到我的动态", style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold))
                         Spacer(Modifier.height(10.dp))
                         OlbyineTextField(forward, { if (it.length <= EVENT_TEXT_LIMIT) forward = it }, "说点什么（可不填）", minLines = 2)
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PillButton("返回", { page = MenuPage.MAIN }, style = PillStyle.TONAL, enabled = !busy, modifier = Modifier.weight(1f))
-                            PillButton(if (busy) "转发中…" else "转发", {
+                            PillButton("转发", busyText = "转发中…".takeIf { busy }, onClick = {
                                 busy = true
                                 scope.launch {
                                     runCatching { client.forwardEvent(event, forward.trim().ifEmpty { "转发" }) }
@@ -498,13 +519,14 @@ internal fun EventMenuSheet(
                         }
                     }
                     MenuPage.PRIVACY -> {
-                        Text("谁可以看", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("谁可以看", style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold))
                         Spacer(Modifier.height(8.dp))
                         EventPrivacy.forEach { (value, label, icon) ->
                             val selected = value == privacy
-                            Row(
+                            val marked = selected && !iosLook()
+                            LibraryListRow(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                                    .background(if (selected) colors.primary.copy(alpha = .10f) else Color.Transparent)
+                                    .background(if (marked) colors.primary.copy(alpha = .10f) else Color.Transparent)
                                     .clickable(enabled = !busy) {
                                         if (selected) { page = MenuPage.MAIN; return@clickable }
                                         busy = true
@@ -514,25 +536,27 @@ internal fun EventMenuSheet(
                                                 .onFailure { if (it is CancellationException) throw it; toast(it.message ?: "修改失败") }
                                             busy = false
                                         }
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                    },
+                                PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                             ) {
-                                Icon(icon, null, Modifier.size(20.dp), tint = if (selected) colors.primary else colors.onSurfaceVariant)
+                                StyledIcon(icon, null, Modifier.size(20.dp), tint = if (marked) colors.primary else colors.onSurfaceVariant)
                                 Spacer(Modifier.width(12.dp))
-                                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = if (selected) colors.primary else colors.onSurface)
-                                AnimatedTick(selected, colors.primary)
+                                Text(label, Modifier.weight(1f), style = libraryTitleStyle(), color = if (marked) colors.primary else colors.onSurface)
+                                if (miuixStyle()) MiuixRadioMark(selected)
+                                else if (couiStyle()) CouiRadioMark(selected)
+                                else if (iosLook()) IosCheckMark(selected)
+                                else AnimatedTick(selected, colors.primary)
                             }
                         }
                     }
                     MenuPage.DELETE -> {
-                        Text("删除这条动态？", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("删除这条动态？", style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold))
                         Spacer(Modifier.height(6.dp))
                         Text("删除后无法恢复，点赞和评论也会一起消失", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                         Spacer(Modifier.height(14.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PillButton("取消", { page = MenuPage.MAIN }, style = PillStyle.TONAL, enabled = !busy, modifier = Modifier.weight(1f))
-                            PillButton(if (busy) "删除中…" else "删除", {
+                            PillButton("删除", busyText = "删除中…".takeIf { busy }, onClick = {
                                 busy = true
                                 scope.launch {
                                     runCatching { client.deleteEvent(event.id) }
@@ -554,11 +578,11 @@ internal fun EventMenuSheet(
 private fun MenuTile(icon: ImageVector, label: String, danger: Boolean = false, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.width(68.dp).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(54.dp).clip(CircleShape).background(colors.onSurface.copy(alpha = .07f)), contentAlignment = Alignment.Center) {
-            Icon(icon, label, Modifier.size(24.dp), tint = if (danger) colors.error else colors.onSurface)
+        Box(Modifier.size(54.dp).glassPlate(colors.onSurface.copy(alpha = .07f), shape = CircleShape, live = false), contentAlignment = Alignment.Center) {
+            StyledIcon(icon, label, Modifier.size(24.dp), tint = if (danger) destructiveColor() else colors.onSurface)
         }
         Spacer(Modifier.height(6.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = if (danger) colors.error else colors.onSurface, maxLines = 1, textAlign = TextAlign.Center)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = if (danger) destructiveColor() else colors.onSurface, maxLines = 1, textAlign = TextAlign.Center)
     }
 }
 
@@ -633,12 +657,13 @@ internal fun FeedHeader(
         }
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("我的关注", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("我的关注", style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold))
             Spacer(Modifier.weight(1f))
             FeedFilter.entries.forEach { item ->
                 val selected = item == filter
                 val ink by animateColorAsState(if (selected) colors.onSurface else colors.onSurfaceVariant.copy(alpha = .7f), label = "feedFilter")
-                Text(
+                if (vendorSettings()) VendorChip(item.label, selected, Modifier.padding(start = 6.dp), subtle = true) { onFilter(item) }
+                else Text(
                     item.label,
                     Modifier.clip(RoundedCornerShape(50)).clickable { onFilter(item) }.padding(horizontal = 8.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.labelLarge,
@@ -647,8 +672,8 @@ internal fun FeedHeader(
                 )
             }
             Spacer(Modifier.width(6.dp))
-            Box(Modifier.size(34.dp).clip(CircleShape).background(FeedRed).clickable(onClick = onCompose), contentAlignment = Alignment.Center) {
-                Icon(androidx.compose.material.icons.Icons.Rounded.Edit, "发动态", Modifier.size(17.dp), tint = Color.White)
+            Box(Modifier.size(34.dp).glassPlate(FeedRed, shape = CircleShape, accent = FeedRed).clickable(onClick = onCompose), contentAlignment = Alignment.Center) {
+                StyledIcon(androidx.compose.material.icons.Icons.Rounded.Edit, "发动态", Modifier.size(17.dp), tint = Color.White)
             }
         }
     }
@@ -729,24 +754,24 @@ internal fun FansGroupSheet(client: NeteaseClient, onDismiss: () -> Unit, onPict
             },
             label = "fansGroup",
         ) { group ->
-            Column(Modifier.fillMaxWidth().heightIn(min = 320.dp).padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth().heightIn(min = 320.dp).padding(horizontal = 20.dp).pageVerticalScroll(rememberScrollState())) {
                 if (group == null) {
-                    Text("我的乐迷团", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text("我的乐迷团", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold))
                     Spacer(Modifier.height(10.dp))
                     val list = groups.value.orEmpty()
                     when {
                         list.isEmpty() && groups.loading -> Box(Modifier.fillMaxWidth().padding(30.dp), contentAlignment = Alignment.Center) { OlbyineSpinner(Modifier.size(26.dp), strokeWidth = 2.5.dp) }
                         list.isEmpty() -> LoadingOrError(false, groups.error ?: "还没有加入乐迷团，去歌手主页加入后会显示在这里", retry)
                         else -> list.forEach { item ->
-                            Row(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { open = item }.padding(horizontal = 6.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                            LibraryListRow(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { open = item },
+                                PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                             ) {
                                 UrlImage(item.avatarUrl?.let { if (it.contains("?")) it else "$it?param=120y120" }, Modifier.size(50.dp).clip(CircleShape).background(colors.surfaceContainerHighest))
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(item.name.ifBlank { "乐迷团" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (item.note.isNotBlank()) Text(item.note, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(item.name.ifBlank { "乐迷团" }, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (item.note.isNotBlank()) Text(item.note, style = librarySummaryStyle(), color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 if (item.level.isNotBlank()) Badge(item.level, color = Color(0xFFB45CF2), filled = true)
                             }
@@ -756,7 +781,7 @@ internal fun FansGroupSheet(client: NeteaseClient, onDismiss: () -> Unit, onPict
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         GhostIconButton(androidx.compose.material.icons.Icons.AutoMirrored.Rounded.ArrowBack, "返回", { open = null }, size = 38.dp, iconSize = 20.dp)
                         Spacer(Modifier.width(6.dp))
-                        Text(group.name.ifBlank { "乐迷团" }, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(group.name.ifBlank { "乐迷团" }, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (group.level.isNotBlank()) Badge(group.level, color = Color(0xFFB45CF2), filled = true)
                     }
                     Spacer(Modifier.height(10.dp))
@@ -766,7 +791,7 @@ internal fun FansGroupSheet(client: NeteaseClient, onDismiss: () -> Unit, onPict
                         list.isEmpty() && notes.loading -> Box(Modifier.fillMaxWidth().padding(30.dp), contentAlignment = Alignment.Center) { OlbyineSpinner(Modifier.size(26.dp), strokeWidth = 2.5.dp) }
                         list.isEmpty() -> LoadingOrError(false, notes.error ?: "这个乐迷团还没有推荐笔记", retryNotes)
                         else -> list.forEach { note ->
-                            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(18.dp)).background(colors.onSurface.copy(alpha = .05f)).padding(12.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(softCorner(18.dp)).background(colors.onSurface.copy(alpha = .05f)).padding(12.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     UrlImage(note.avatarUrl, Modifier.size(30.dp).clip(CircleShape).background(colors.surfaceContainerHighest))
                                     Spacer(Modifier.width(8.dp))

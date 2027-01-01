@@ -82,6 +82,9 @@ data class Album(
 
 data class ImportProgress(val done: Int, val total: Int, val phase: String)
 
+/** 歌词菜单里可以切换的一份歌词。key：embedded = 音频内嵌，file:… = 同文件夹的歌词文件，other = 在线匹配或手动导入的 */
+data class LyricChoice(val key: String, val label: String, val selected: Boolean)
+
 data class StoredLyricsText(
     val lines: String?,
     val words: String?,
@@ -146,6 +149,10 @@ data class UserSettings(
     val lyricAlignPosition: Float = 0.5f,
     val hapticsEnabled: Boolean = true,
     val statusBarLyricsEnabled: Boolean = false,
+    /** 把歌词交给词幕（Lyricon，LSPosed 模块）显示在状态栏 */
+    val lyriconLyrics: Boolean = false,
+    /** ColorOS 16、17 锁屏岛和锁屏歌词页：把整首歌词附在系统媒体信息上 */
+    val lockScreenLyrics: Boolean = true,
     val automaticLyricsEnabled: Boolean = false,
     val showLyricPreview: Boolean = true,
     val fullScreenCover: Boolean = false,
@@ -157,9 +164,19 @@ data class UserSettings(
     val lyricFontPath: String? = null,
     val usbBitPerfectEnabled: Boolean = true,
     val liquidGlassEnabled: Boolean = false,
+    /** 所有界面风格共用，切换渲染方式时保留各项玻璃效果设置。 */
+    val legacyGlassRenderer: Boolean = false,
+    /** 往下滑动时把悬浮底栏收成圆钮，只对悬浮胶囊底栏（iOS 风格）起作用 */
+    val dockMinimize: Boolean = true,
+    /** 顶栏后面用 iOS 27 的滚动边缘；关掉是原来的渐进模糊。只对 iOS 风格起作用 */
+    val scrollEdgeBar: Boolean = true,
+    /** 玻璃高光用 HDR 亮度显示，屏幕和系统支持才有效。更耗电，默认关 */
+    val hdrHighlights: Boolean = false,
     val dynamicAccentEnabled: Boolean = true,
     val playerGlassButtons: Boolean = false,
     val glassPopups: Boolean = true,
+    /** 只管菜单和弹窗；其他玻璃的模糊强度是 glassBlur */
+    val popupBlur: Boolean = true,
     val glassHighlight: Float = 1f,
     val glassBlur: Float = 1f,
     val glassOpacity: Float = 1f,
@@ -204,6 +221,8 @@ data class UserSettings(
     val usbDirectDriver: Boolean = false,
     val importMinDurationSec: Int = 30,
     val importSkipDuplicates: Boolean = true,
+    /** 启动软件时，自动导入扫描列表里那些文件夹新增的歌 */
+    val autoScanFolders: Boolean = false,
     val autoCompleteMetadata: Boolean = true,
     val hapticAreas: Int = HapticArea.DEFAULT,
     val artworkBackdrop: Boolean = true,
@@ -238,6 +257,9 @@ data class UserSettings(
     val usbBufferMs: Int = 240,
     val usbVolumeMode: UsbVolumeMode = UsbVolumeMode.HARDWARE,
     val usbMaxVolume: Int = 100,
+    val usbVolumeSteps: Int = 100,
+    val usbVolumeKeyStep: Int = 4,
+    val usbDsdMode: com.olbyine.music.playback.usb.UsbDsdMode = com.olbyine.music.playback.usb.UsbDsdMode.AUTO,
     val neteaseOnline: Boolean = true,
     val neteaseDownloadQuality: String = "exhigh",
     val neteaseDownloadLyrics: Boolean = true,
@@ -246,9 +268,18 @@ data class UserSettings(
     val downloadSkipDuplicates: Boolean = false,
     /** 不自动跳过时，遇到下载过的歌先问一句 */
     val downloadAskDuplicates: Boolean = true,
+    /** 同时下载几首，0 = 无限制 */
+    val downloadParallel: Int = DownloadGate.DEFAULT_LIMIT,
+    /** 缓存总上限（MB），0 = 无限制 */
+    val cacheLimitMb: Int = CacheLimit.DEFAULT_MB,
     val kuwoQualityWifi: String = "320k",
     val kuwoQualityMobile: String = "320k",
+    /** 洛雪歌曲的取地址方式，见 [LxPlaybackSource] */
+    val lxPlaybackSource: String = LxPlaybackSource.AUTO,
+    val lxSearchSource: String = LxSearchSource.DEFAULT,
     val openPlayerOnPlay: Boolean = true,
+    /** 启动软件时接着上次的歌继续播放 */
+    val autoPlayOnLaunch: Boolean = false,
     val autoUpdateCheck: Boolean = true,
     val neteaseQualityWifi: String = "exhigh",
     val neteaseQualityMobile: String = "exhigh",

@@ -1,0 +1,73 @@
+// 锁屏歌词助手：单独一个小应用，不打进 Olbyine 的安装包。
+// ColorOS 只给系统名单里的播放器显示锁屏歌词，认的是包名，没有 Root 改不了名单，所以助手借用名单里的包名。
+// 手机上已经装着哪个播放器，就不能再装同名的助手，因此做了三个版本，装一个就行。
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.olbyine.lockcard'
+    compileSdkVersion "android-37.0"
+
+    defaultConfig {
+        minSdk 33
+        targetSdk 33
+        // 写得很大，免得应用商店把它当成旧版的同名播放器去更新（签名不同，更新一定失败）
+        versionCode 1900000001
+        versionName '1.0'
+    }
+
+    flavorDimensions = ['name']
+    productFlavors {
+        kugou { dimension 'name'; applicationId 'com.kugou.android' }
+        qqmusic { dimension 'name'; applicationId 'com.tencent.qqmusic' }
+        netease { dimension 'name'; applicationId 'com.netease.cloudmusic' }
+    }
+
+    // 必须和 Olbyine 用同一把签名：两边靠签名互相确认
+    signingConfigs {
+        release {
+            def keystorePropertiesFile = rootProject.file('keystore.properties')
+            if (keystorePropertiesFile.exists()) {
+                def keystoreProperties = new Properties()
+                keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+                storeFile rootProject.file(keystoreProperties['storeFile'])
+                storePassword keystoreProperties['storePassword']
+                keyAlias keystoreProperties['keyAlias']
+                keyPassword keystoreProperties['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            signingConfig rootProject.file('keystore.properties').exists() ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+    packaging {
+        resources {
+            excludes += ['DebugProbesKt.bin', '/META-INF/*.version', '/kotlin/**']
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}

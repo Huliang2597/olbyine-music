@@ -529,6 +529,22 @@ class OnlineMetadataRepository(private val context: Context, private val apple: 
 
     private val imageLock = Any()
 
+    /** 可以重新获取的资料与图片；用户编辑过的（连同它的图片）不算 */
+    private fun disposable(): List<File> {
+        val rows = root.listFiles { file -> file.name.endsWith(".json") }.orEmpty().map { it to readJson(it) }
+        val kept = rows.filter { (_, row) -> row?.optBoolean("edited") == true }
+        val keptFiles = kept.map { it.first.absolutePath }.toSet() +
+            kept.flatMap { (_, row) -> listOf(row!!.optString("image"), row.optString("cover")) }
+        return root.walkTopDown().filter { it.isFile && it.absolutePath !in keptFiles }.toList()
+    }
+
+    fun cacheBytes(): Long = disposable().sumOf(File::length)
+
+    /** 返回清掉的字节数 */
+    fun clearCache(): Long = synchronized(imageLock) {
+        disposable().sumOf { file -> file.length().takeIf { file.delete() } ?: 0L }
+    }.also { _revision.value++ }
+
     // 旧图在资料真正写进去时才删（只留写进去的那张）：两处同时下图时，不会出现记下的路径已经被另一处删掉
     private fun pruneImages(kind: String, key: String, keep: String?) {
         if (keep == null) return
@@ -538,6 +554,7 @@ class OnlineMetadataRepository(private val context: Context, private val apple: 
     fun saveImage(kind: String, key: String, bytes: ByteArray): String {
         require(bytes.size in 1..MAX_IMAGE_BYTES) { "图片无效或过大" }
         val file = File(imageDir, "$kind-${hash(key)}-${System.currentTimeMillis()}.jpg")
+        imageDir.mkdirs()
         file.writeBytes(bytes)
         return file.absolutePath
     }

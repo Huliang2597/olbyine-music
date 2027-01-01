@@ -40,17 +40,46 @@
 ## Liquid glass
 
 - Kyant0/AndroidLiquidGlass (https://github.com/Kyant0/AndroidLiquidGlass), Apache-2.0 — lens, refraction and highlight shaders ported.
+- Glasmio 0.1.8 (https://github.com/NEORUAA/Glasmio, Copyright 2026 NEORUAA), Apache-2.0 — `glasmio-core`, `glasmio-glass` and `glasmio-ui` are used for the iOS style's tab bar, buttons, switches, sliders, menus, search scopes, pickers, progress indicators, toasts and glass material. The modified renderer in `third_party/glasmio-glass/` is built from the 0.1.8 sources and reuses liquid menu shader programs. `glasmio-icons` is replaced by the modified copy in `third_party/glasmio-icons/`, which leaves out the SF Symbols glyph data and fonts; icons come from the app and from Material Icons instead. `DockMinimize.kt` adapts the scroll-to-minimize logic of `glasmio-scaffold` 0.1.8 (`GlasmioNavigationScrollState`), rewritten for nested scrolling. `IosOverscroll.kt` and `PullRefresh.kt` adapt its `GlasmioOverscrollEffect.kt` and `GlasmioPullToRefreshBox.kt`; the former comes from Miuix (Copyright 2025 compose-miuix-ui contributors, Apache-2.0).
+- Capsule 2.1.3 and Shapes 1.2.1 by Kyant0 (https://github.com/Kyant0/Capsule, https://github.com/Kyant0/Shapes), Apache-2.0 — continuous-corner shapes used by Glasmio.
+- Reorderable 3.1.0 (https://github.com/Calvin-LL/Reorderable), Apache-2.0 — dependency of `glasmio-ui`.
+
+## miuix
+
+- miuix 0.9.4 (https://github.com/compose-miuix-ui/miuix, Copyright compose-miuix-ui contributors), Apache-2.0 — `miuix-ui` with its `miuix-core`, `miuix-shader` and `miuix-squircle` modules, plus `miuix-icons`, unmodified, from Maven Central; used for the HyperOS style's switches, sliders, buttons, text fields, lists, cards, tabs, dialogs, sheets, navigation bar, corner shapes and icons (`ui/MiuixGlyphs.kt` only changes the padding around each icon).
+
+## COUI-Kit
+
+- COUI-Kit 17.0.3 (https://github.com/ItosEO/COUI-Kit, by ItosEO), MPL-2.0 — `io.github.itoseo:coui`, unmodified, from Maven Central; used for the ColorOS style's switches, sliders, buttons, text fields, tabs, dialogs, sheets, navigation bar and corner shapes. The source code is available from the project page above. Full text in `licenses/COUI-Kit-MPL-2.0.txt` (also bundled as `assets/licenses/COUI-Kit-MPL-2.0.txt`); upstream notices in `licenses/COUI-Kit-NOTICE.txt`.
+- Parts of COUI-Kit derived from Skia (`CouiShadowFastGeometry`, `CouiShadowTessellator`): Copyright 2016 Google Inc., Copyright 2017 Google LLC, BSD-3-Clause — `licenses/COUI-Kit-Skia-BSD.txt`. Its search icon comes from AndroidX Material Icons, Apache-2.0.
+- Three COUI-Kit images that come from ColorOS system material rather than the project's own MPL-2.0 work (`coui_switch_loading`, `coui_menu_selection_checkmark`, `coui_pop_up_next`) are replaced by self-drawn vectors of the same names in `app/src/native/res/`, and its icon set is not used.
 
 ## Lyricify
 
 - WXRIW/Lyricify-Lyrics-Helper (Apache-2.0) — lyric matching and Apple Music lyric flow.
 - WXRIW/Lyricify-Backgrounds (Apache-2.0) — animated background.
 
+## Lyricon
+
+- tomakino/lyricon (https://github.com/tomakino/lyricon), Apache-2.0 — its provider SDK (`io.github.proify.lyricon:provider` 0.1.70, unmodified, from Maven Central) sends the current lyrics to the Lyricon status bar module.
+
+## Islands and lock screen lyrics (reference only)
+
+Field names, limits and behaviour were read from these projects. The code in `playback/LyricIslands.kt`, `playback/LockScreenLyricInfo.kt`, `playback/ColorOsMediaWhitelist.kt`, `playback/LockCard.kt`, `xposed/SystemUiHook.kt` and the separate `lockcard` helper app is written for this app; no source files are copied.
+
+- ColorOS Live Lyrics Bridge (https://github.com/Andrea-lyz/ColorOS-Live-Lyrics-Bridge), Apache-2.0 — the `lyricInfo` metadata format of the ColorOS lock screen island.
+- coloros-lyrics-unlock (https://github.com/fahmid1603/coloros-lyrics-unlock), GPL-3.0 — where ColorOS keeps the list of players allowed to show lock screen lyrics.
+- LyricBridge (https://github.com/ShadowBonn21/lyricbridge), GPL-3.0 — showing lock screen lyrics on ColorOS 16 / 17 without root by publishing the media session from a package on the system list, and how the lyrics page reacts to repeated song ids, empty lyrics and silent players.
+- NeriPlayer (https://github.com/cwuom/NeriPlayer, and the hapgam/NeriPlayer fork), GPL-3.0 — that the list cannot be changed through Shizuku on ColorOS 17, and that a package name on the list works without root.
+- rl-mobile (https://github.com/meowarex/rl-mobile), GPL-3.0 — that the heart on the ColorOS media card follows the heart rating of the media session.
+- HuaweiPods for ColorOS (https://github.com/ByteJuno/HuaweiPods-ColorOS), GPL-3.0, Status C17 (https://github.com/SANWU5/c17-statusbar), GPL-3.0, and FacePass (https://github.com/axiom-fn/FacePass, © axiom-fn, all rights reserved; only the names of the system fields were looked up, none of its code is used) — the capsule and card fields of Fluid Cloud on ColorOS 17.
+- HyperIsland ToolKit (https://github.com/D4vidDf/HyperIsland-ToolKit), Apache-2.0, and Capsulyric (https://github.com/FrancoGiudans/Capsulyric), GPL-3.0 — the focus notification fields of the HyperOS island.
+
 ## Icons
 
 - Framework7 Icons (https://github.com/framework7io/framework7-icons), MIT — iOS style.
-- Lucide (https://github.com/lucide-icons/lucide), ISC — ColorOS style; also the icon outlines redrawn as path strings for the 雾笺 nebbia lyric style (`ui/lyricfx/NebbiaIcons.kt`) and the 商籁 sonnet fallback Flower icon (`ui/lyricfx/SonnetPost.kt`).
-- MingCute (https://github.com/mingcute-design/mingcute-icons), Apache-2.0 — HyperOS style.
+- Lucide (https://github.com/lucide-icons/lucide), ISC — ColorOS style, including the outlines in `ui/GlyphLines.kt`, which also fill in HyperOS style icons that miuix does not have; also the icon outlines redrawn as path strings for the 雾笺 nebbia lyric style (`ui/lyricfx/NebbiaIcons.kt`) and the 商籁 sonnet fallback Flower icon (`ui/lyricfx/SonnetPost.kt`).
+- MingCute (https://github.com/mingcute-design/mingcute-icons), Apache-2.0 — HyperOS style playback icons, and the whole HyperOS set when the old controls are switched on.
 - Material Icons (Google), Apache-2.0 — stock Android style.
 
 ## Interface references
@@ -63,12 +92,14 @@
 ## Service APIs (reference only)
 
 - NeteaseCloudMusicApi (https://github.com/Binaryify/NeteaseCloudMusicApi) and api-enhanced (https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced), MIT.
+- LX Music mobile (https://github.com/lyswhut/lx-music-mobile), Apache-2.0 — behaviour reference for the custom-source script environment (`assets/lx/runner.js`, `data/LxScriptRunner.kt`) and for searching the same song on other platforms (`data/LxOtherSources.kt`).
 - soundcloud.py (https://github.com/7x11x13/soundcloud.py), MIT.
 - Music Party (https://github.com/tabidachinokaze/music-party, © tabidachinokaze), AGPL-3.0 — reference for the NetEase official Listen Together integration and the ported notification codec; see `licenses/music-party.md`.
 - Navidrome / OpenSubsonic (https://github.com/navidrome/navidrome), GPL-3.0.
 
 ## Libraries
 
+- The variable-radius blur in `ProgressiveBlur.kt` is adapted from the linear-gradient blur of AndroidX Compose (Copyright The Android Open Source Project), Apache-2.0.
 - AndroidX Media3, Jetpack Compose, AndroidX (Apache-2.0), OkHttp (Apache-2.0), ZXing (Apache-2.0), Guava (Apache-2.0), Kotlin coroutines (Apache-2.0).
 - glslang 11.11.0 (https://github.com/KhronosGroup/glslang), from the Android NDK sources, compiled into `libolbyinefx.so` to compile the lyric styles' shaders to SPIR-V at run time: BSD-3-Clause (3Dlabs, LunarG, Google, ARM, Khronos, NVIDIA, AMD), the SPIR-V headers under the Khronos MIT-style license, and the Bison-generated parser under GPL-3.0 with the Bison special exception. Full text in `licenses/glslang-LICENSE.txt` (also bundled as `assets/licenses/glslang-LICENSE.txt`).
 - Arm Accuracy Super Resolution (https://github.com/arm/accuracy-super-resolution-generic-library), MIT, © 2023 Advanced Micro Devices, Inc. and © 2024-2025 Arm Limited; itself derived from AMD FidelityFX Super Resolution 2.2.2 (MIT). Its temporal upscaling algorithm (balanced preset: reconstruct & dilate, depth clip, lock, Lanczos upsampling, history rectification and accumulation, RCAS sharpening) is ported to GLSL ES 3.00 fragment passes for the 町景 machi style in `ui/lyricfx/MachiAsr.kt`. Full text in `licenses/arm-asr-LICENSE.txt` (also bundled as `assets/licenses/arm-asr-LICENSE.txt`).

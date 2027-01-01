@@ -88,7 +88,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -201,7 +200,7 @@ internal fun SoundCloudScreen(
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
     val appContext = androidx.compose.ui.platform.LocalContext.current
-    val failed: (Throwable) -> Unit = { error -> android.widget.Toast.makeText(appContext, error.message ?: "操作失败", android.widget.Toast.LENGTH_SHORT).show() }
+    val failed: (Throwable) -> Unit = { error -> notice(appContext, error.message ?: "操作失败") }
     val onLike: ((ScTrack) -> Unit)? = if (account == null) null else { track ->
         val was = track.id in liked
         haptics.click(HapticArea.PLAYBACK)
@@ -270,7 +269,8 @@ private fun ScHome(account: ScUser?, tab: ScTab, onTab: (ScTab) -> Unit, searchS
     val haptics = rememberHaptics()
     var loginOpen by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.statusBarsPadding().padding(start = 20.dp, top = 18.dp, end = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (miuixStyle() || couiStyle()) ScreenHeader("SoundCloud") { LocalStreamingSwitch.current?.invoke() }
+        else Row(Modifier.statusBarsPadding().padding(start = 20.dp, top = 18.dp, end = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("SoundCloud", Modifier.weight(1f), style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onBackground, maxLines = 1)
             LocalStreamingSwitch.current?.invoke()
         }
@@ -299,7 +299,9 @@ private fun ScDiscover(bottomPadding: Dp) {
     var selections by remember { mutableStateOf<List<ScSelection>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableStateOf(0) }
+    var fetching by remember { mutableStateOf(false) }
     LaunchedEffect(attempt) {
+        fetching = true
         error = null
         try {
             selections = sc.client.discover()
@@ -307,16 +309,19 @@ private fun ScDiscover(bottomPadding: Dp) {
             if (failure is CancellationException) throw failure
             error = failure.message ?: "加载失败，请检查网络"
         }
+        fetching = false
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPadding + 24.dp)) {
+    PullRefresh(fetching, { attempt++ }) {
+    LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPadding + 24.dp)) {
         item(key = "genres") {
             Column(Modifier.padding(horizontal = 18.dp)) {
                 Overline("曲风", Modifier.padding(bottom = 6.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     SoundCloudClient.GENRES.forEach { genre ->
-                        Text(
+                        if (vendorSettings()) VendorChip(genre, false) { sc.open(ScRoute.Genre(genre)) }
+                        else Text(
                             genre,
-                            Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .07f))
+                            Modifier.glassPlate(MaterialTheme.colorScheme.onSurface.copy(alpha = .07f), shape = CircleShape, live = false)
                                 .clickable { sc.open(ScRoute.Genre(genre)) }.padding(horizontal = 10.dp, vertical = 4.dp),
                             style = MaterialTheme.typography.labelMedium,
                         )
@@ -346,17 +351,18 @@ private fun ScDiscover(bottomPadding: Dp) {
             }
         }
     }
+    }
 }
 
 @Composable
 private fun ScCoverCard(playlist: ScPlaylist, modifier: Modifier, onClick: () -> Unit) {
-    Column(modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(6.dp)) {
+    LibraryCard(modifier.clip(softCorner(18.dp)).clickable(onClick = onClick), corner = 18.dp) {
         UrlImage(playlist.artworkUrl, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest))
-        Text(playlist.title, Modifier.padding(start = 2.dp, top = 7.dp), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(playlist.title, Modifier.padding(start = 2.dp, top = 7.dp), style = libraryTitleStyle(), maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(
             listOfNotNull(playlist.user.username.takeIf { it.isNotBlank() }, if (playlist.album) "专辑" else null).joinToString(" · ").ifBlank { "SoundCloud" },
             Modifier.padding(start = 2.dp),
-            style = MaterialTheme.typography.bodySmall,
+            style = librarySummaryStyle(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -404,16 +410,15 @@ private fun ScSearch(seed: String?, bottomPadding: Dp) {
         val showSuggest = input.isNotBlank() && input.trim() != query && suggestions.isNotEmpty()
         if (showSuggest || query.isBlank()) {
             if (showSuggest) {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
+                LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), contentPadding = keyboardPadding(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
                     items(suggestions, key = { "sg$it" }) { suggestion ->
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { submit(suggestion) }
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        LibraryListRow(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { submit(suggestion) },
+                            PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                         ) {
                             StyledIcon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.width(12.dp))
-                            Text(suggestion, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(suggestion, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -428,7 +433,11 @@ private fun ScSearch(seed: String?, bottomPadding: Dp) {
                         StyledIcon(Icons.Rounded.History, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.width(6.dp))
                         Text("搜索历史", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                        Text(
+                        if (vendorSettings()) GlassTextButton(onClick = {
+                            history.clear()
+                            recent = emptyList()
+                        }) { Text("清空") }
+                        else Text(
                             "清空",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -444,10 +453,10 @@ private fun ScSearch(seed: String?, bottomPadding: Dp) {
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         recent.forEach { word ->
-                            Text(
+                            if (vendorSettings()) VendorChip(word, false) { submit(word) }
+                            else Text(
                                 word,
-                                Modifier.clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .07f))
+                                Modifier.glassPlate(MaterialTheme.colorScheme.onSurface.copy(alpha = .07f), shape = CircleShape, live = false)
                                     .clickable { submit(word) }
                                     .padding(horizontal = 14.dp, vertical = 7.dp),
                                 style = MaterialTheme.typography.labelLarge,
@@ -462,8 +471,8 @@ private fun ScSearch(seed: String?, bottomPadding: Dp) {
             EmptyState(Icons.Rounded.Waves, "在 SoundCloud 上搜索", Modifier.fillMaxSize(), message = "独立音乐人、混音、Remix 和播客")
             return@Column
         }
-        PillTabs(ScSearchKind.entries.map { it to it.label }, kind, { kind = it }, Modifier.padding(vertical = 10.dp))
-        Paged(key = query + kind.name, bottomPadding = bottomPadding, load = { next -> sc.client.search(query, kind.path, next) }) { items, index ->
+        SearchScopes(ScSearchKind.entries.map { it to it.label }, kind, { kind = it }, Modifier.padding(vertical = 10.dp))
+        Paged(key = query + kind.name, bottomPadding = bottomPadding, load = { next -> sc.client.search(query, kind.path, next) }, trackOf = { it as? ScTrack }) { items, index ->
             when (val item = items[index]) {
                 is ScTrack -> ScTrackRow(items.filterIsInstance<ScTrack>(), items.filterIsInstance<ScTrack>().indexOf(item))
                 is ScUser -> ScUserRow(item) { sc.open(ScRoute.User(item)) }
@@ -482,6 +491,7 @@ private fun <T> Paged(
     load: suspend (next: String?) -> com.olbyine.music.data.ScPage<T>,
     revealMatch: ((T) -> Boolean)? = null,
     onRevealed: () -> Unit = {},
+    trackOf: (T) -> ScTrack? = { null },
     row: @Composable (List<T>, Int) -> Unit,
 ) {
     val items = remember(key) { mutableStateListOf<T>() }
@@ -509,6 +519,25 @@ private fun <T> Paged(
         }
     }
     LaunchedEffect(key) { more() }
+    val refresh: () -> Unit = {
+        if (!loading) {
+            loading = true
+            error = null
+            scope.launch {
+                try {
+                    val page = load(null)
+                    items.clear()
+                    items += page.items
+                    next = page.next
+                    done = page.next == null || page.items.isEmpty()
+                } catch (failure: Throwable) {
+                    if (failure is CancellationException) throw failure
+                    error = failure.message ?: "加载失败，请检查网络"
+                }
+                loading = false
+            }
+        }
+    }
     val listState = externalState ?: androidx.compose.foundation.lazy.rememberLazyListState()
     val revealOffset = with(androidx.compose.ui.platform.LocalDensity.current) { 96.dp.roundToPx() }
     var handledReveal by remember { mutableStateOf(false) }
@@ -522,10 +551,20 @@ private fun <T> Paged(
         listState.scrollBy(-revealOffset.toFloat())
         onRevealed()
     }
+    val playing = LocalSc.current?.currentTrackId
+    val currentAt by remember(key, playing, header != null) {
+        androidx.compose.runtime.derivedStateOf {
+            val at = if (playing == null) -1 else items.indexOfFirst { item -> trackOf(item)?.let { ScTrack.trackId(it.id) } == playing }
+            if (at < 0) -1 else at + if (header != null) 1 else 0
+        }
+    }
+    PullRefresh(loading, refresh) {
+    LocatableList(listState, currentAt, bottomPadding) {
     LazyColumn(
-        Modifier.fillMaxSize(),
+        overscrollEffect = pageOverscroll(),
+        modifier = Modifier.fillMaxSize(),
         state = listState,
-        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp),
+        contentPadding = keyboardPadding(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp),
     ) {
         if (header != null) item(key = "header") { header() }
         items(items.size, key = { "$key:$it" }) { index ->
@@ -537,6 +576,8 @@ private fun <T> Paged(
         else if (done && items.isEmpty()) item(key = "empty") {
             Text("这里还没有内容", itemMotion().fillMaxWidth().padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+    }
     }
 }
 
@@ -559,12 +600,11 @@ private fun ScTrackRow(tracks: List<ScTrack>, index: Int) {
     val titleInk by androidx.compose.animation.animateColorAsState(
         if (current) ScOrange else MaterialTheme.colorScheme.onSurface, tween(OlbyineTokens.Motion.standardMs), label = "sc-row-title",
     )
-    Row(
+    LibraryListRow(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
             .background(highlight)
-            .clickable(enabled = track.streamable) { haptics.click(HapticArea.PLAYBACK); sc.onPlay(tracks, index, false) }
-            .padding(start = 6.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .clickable(enabled = track.streamable) { haptics.click(HapticArea.PLAYBACK); sc.onPlay(tracks, index, false) },
+        PaddingValues(start = 6.dp, top = 6.dp, bottom = 6.dp),
     ) {
         Box(Modifier.size(52.dp)) {
             UrlImage(track.artworkUrl ?: track.user.avatarUrl, Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest))
@@ -580,7 +620,7 @@ private fun ScTrackRow(tracks: List<ScTrack>, index: Int) {
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(track.title, style = MaterialTheme.typography.titleSmall, color = titleInk,
+            Text(track.title, style = libraryTitleStyle(), color = titleInk,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (track.preview) {
@@ -592,7 +632,7 @@ private fun ScTrackRow(tracks: List<ScTrack>, index: Int) {
                 }
                 Text(
                     listOfNotNull(track.user.username, track.playCount.takeIf { it > 0 }?.let { "▶ " + playCountLabel(it) }, formatDuration(track.durationMs)).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = librarySummaryStyle(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -637,14 +677,14 @@ private fun ScTrackRow(tracks: List<ScTrack>, index: Int) {
 
 @Composable
 private fun ScUserRow(user: ScUser, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    LibraryListRow(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick), PaddingValues(8.dp)) {
         UrlImage(user.avatarUrl, Modifier.size(52.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest))
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(user.username, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(user.username, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 listOfNotNull("${playCountLabel(user.followers.toLong())} 粉丝", "${user.trackCount} 首曲目", user.city.takeIf { it.isNotBlank() }).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
+                style = librarySummaryStyle(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
@@ -654,14 +694,14 @@ private fun ScUserRow(user: ScUser, onClick: () -> Unit) {
 
 @Composable
 private fun ScPlaylistRow(playlist: ScPlaylist, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    LibraryListRow(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick), PaddingValues(8.dp)) {
         UrlImage(playlist.artworkUrl, Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest))
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(playlist.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(playlist.title, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 listOf(playlist.user.username, "${playlist.trackCount} 首", if (playlist.album) "专辑" else "歌单").filter(String::isNotBlank).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
+                style = librarySummaryStyle(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
@@ -743,8 +783,11 @@ private fun ScPlaylistPage(
             com.olbyine.music.PlayOrigin("sc:playlist", playlist.urn, playlist.title, cover = playlist.artworkUrl, scPlaylist = playlist),
         )
     }
+    val currentAt = remember(tracks, sc.currentTrackId) { tracks.indexOfFirst { ScTrack.trackId(it.id) == sc.currentTrackId }.let { if (it < 0) -1 else it + 1 } }
+    LocatableList(listState, currentAt, bottomPadding) {
     LazyColumn(
-        Modifier.fillMaxSize(),
+        overscrollEffect = pageOverscroll(),
+        modifier = Modifier.fillMaxSize(),
         state = listState,
         contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp),
     ) {
@@ -753,12 +796,13 @@ private fun ScPlaylistPage(
                 playlist.title,
                 listOf(playlist.user.username, "${tracks.size.takeIf { it > 0 } ?: playlist.trackCount} 首", if (playlist.album) "专辑" else "歌单").filter(String::isNotBlank).joinToString(" · "),
                 onBack,
-                art = { UrlImage(playlist.artworkUrl, Modifier.size(116.dp).clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)) },
+                art = { UrlImage(playlist.artworkUrl, Modifier.size(116.dp).clip(softCorner(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)) },
             ) { PlayButtons(tracks) }
         }
         if (loaded == null && error == null) skeletonRows(10)
         else if (loaded == null) item(key = "state") { Box(itemMotion()) { ScState(false, error) { attempt++ } } }
         items(tracks.size, key = { "${tracks[it].id}:$it" }) { index -> MotionItem { ScTrackRow(tracks, index) } }
+    }
     }
 }
 
@@ -815,11 +859,12 @@ private fun ScUserPage(
             load = { next -> if (shelf == 1) sc.client.userLikes(target.id, next) else sc.client.userTracks(target.id, next) },
             revealMatch = revealTrackId?.let { id -> { track: ScTrack -> track.id == id } },
             onRevealed = onRevealed,
+            trackOf = { it },
         ) { items, index ->
             ScTrackRow(items, index)
         }
     } else {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
+        LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
             item(key = "header") { header() }
             val list = playlists
             if (list == null) skeletonRows(6)
@@ -848,6 +893,7 @@ private fun ScTrackListPage(
             })
         },
         load = load,
+        trackOf = { it },
     ) { items, index -> ScTrackRow(items, index) }
 }
 
@@ -861,7 +907,9 @@ private fun ScMine(account: ScUser, bottomPadding: Dp, onSignOut: () -> Unit) {
     var playlists by remember(shelf) { mutableStateOf<List<ScPlaylist>?>(null) }
     var error by remember(shelf) { mutableStateOf<String?>(null) }
     var attempt by remember { mutableStateOf(0) }
+    var fetching by remember { mutableStateOf(false) }
     LaunchedEffect(shelf, attempt) {
+        fetching = true
         error = null
         try {
             when (shelf) {
@@ -874,12 +922,18 @@ private fun ScMine(account: ScUser, bottomPadding: Dp, onSignOut: () -> Unit) {
             if (failure is CancellationException) throw failure
             error = failure.message ?: "加载失败"
         }
+        fetching = false
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val shelved = tracks.takeIf { shelf != ScShelf.PLAYLISTS }
+    // 前面三项：账号、分类标签、播放按钮
+    val currentAt = remember(shelved, sc.currentTrackId) { shelved.orEmpty().indexOfFirst { ScTrack.trackId(it.id) == sc.currentTrackId }.let { if (it < 0) -1 else it + 3 } }
+    PullRefresh(fetching, { attempt++ }) {
+    LocatableList(listState, currentAt, bottomPadding) {
+    LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
         item(key = "account") {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp).clip(RoundedCornerShape(24.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = .78f))
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp).cardSurface(24.dp, MaterialTheme.colorScheme.surfaceContainer.copy(alpha = .78f))
                     .clickable { sc.open(ScRoute.User(account)) }.padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -889,7 +943,7 @@ private fun ScMine(account: ScUser, bottomPadding: Dp, onSignOut: () -> Unit) {
                     Text(account.username, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("查看我的主页 ›", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                GhostIconButton(Icons.AutoMirrored.Rounded.Logout, "退出登录", onSignOut, size = 40.dp, iconSize = 20.dp)
+                GhostIconButton(Icons.AutoMirrored.Rounded.Logout, "退出登录", onSignOut, size = 40.dp, iconSize = 20.dp, glass = true)
             }
         }
         item(key = "shelves") { PillTabs(ScShelf.entries.map { it to it.label }, shelf, { shelf = it }, Modifier.padding(vertical = 12.dp), PaddingValues(horizontal = 4.dp)) }
@@ -908,12 +962,14 @@ private fun ScMine(account: ScUser, bottomPadding: Dp, onSignOut: () -> Unit) {
             }
         }
     }
+    }
+    }
 }
 
 @Composable
 private fun ScLoginCard(onLogin: () -> Unit) {
     Box(Modifier.fillMaxSize().wrapContentHeight(Alignment.Top, unbounded = false), contentAlignment = Alignment.TopCenter) { Column(
-        Modifier.widthIn(max = 640.dp).fillMaxWidth().wrapContentHeight().padding(16.dp).clip(RoundedCornerShape(20.dp))
+        Modifier.widthIn(max = 640.dp).fillMaxWidth().wrapContentHeight().padding(16.dp).clip(softCorner(20.dp))
             .background(Brush.linearGradient(listOf(ScOrange, Color(0xFFFF2D55))))
             .padding(22.dp),
     ) {
@@ -921,7 +977,7 @@ private fun ScLoginCard(onLogin: () -> Unit) {
             StyledIcon(Icons.Rounded.Waves, null, Modifier.size(30.dp), tint = Color.White)
         }
         Spacer(Modifier.height(16.dp))
-        Text("登录 SoundCloud", style = MaterialTheme.typography.headlineSmall, color = Color.White, fontWeight = FontWeight.SemiBold)
+        Text("登录 SoundCloud", style = MaterialTheme.typography.headlineSmall, color = Color.White, fontWeight = titleWeight(FontWeight.SemiBold))
         Spacer(Modifier.height(6.dp))
         Text(
             "不登录也能发现、搜索和收听。登录后可以看到你喜欢的曲目、歌单、关注的动态和最近播放，红心会同步回 SoundCloud。Go+ 付费曲目按你的账号权限播放（没有权限的只有 30 秒试听）。登录令牌只保存在本机，只发送给 SoundCloud。",
@@ -963,11 +1019,11 @@ private fun ScLoginSheet(client: SoundCloudClient, onDismiss: () -> Unit) {
     }
     GlassBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).imePadding()) {
-            Text("登录 SoundCloud", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text("登录 SoundCloud", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold))
             Spacer(Modifier.height(6.dp))
             Text("在 SoundCloud 自己的登录页登录（邮箱或 Apple 账号），完成后自动回到这里。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
-            PillButton(if (busy) "正在登录…" else "打开 SoundCloud 登录页", { web = true }, enabled = !busy)
+            PillButton("打开 SoundCloud 登录页", { web = true }, enabled = !busy, busyText = "正在登录…".takeIf { busy })
             Spacer(Modifier.height(20.dp))
             Overline("或者粘贴令牌")
             Spacer(Modifier.height(6.dp))
@@ -1008,7 +1064,7 @@ private fun ScWebLogin(onToken: (String) -> Unit, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                GhostIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "关闭", onDismiss)
+                GhostIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "关闭", onDismiss, glass = true)
                 Text("SoundCloud 登录", style = MaterialTheme.typography.titleMedium)
             }
             AndroidView(
@@ -1050,7 +1106,7 @@ internal fun ScCommentsSheet(client: SoundCloudClient, trackId: Long, title: Str
     GlassBottomSheet(onDismissRequest = onDismiss, dismissBlocked = !scAtTop, protectContentScroll = true) {
         Column(Modifier.fillMaxWidth().height(sheetHeight).imePadding()) {
             Column(Modifier.padding(horizontal = 22.dp)) {
-                Text("评论", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text("评论", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold))
                 Text(title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Box(Modifier.weight(1f)) {
@@ -1108,7 +1164,7 @@ private fun scDate(raw: String): String = runCatching {
 @Composable
 private fun ScFeed(bottomPadding: Dp) {
     val sc = LocalSc.current ?: return
-    Paged(key = "feed", bottomPadding = bottomPadding, load = { next -> sc.client.feed(next) }) { items, index ->
+    Paged(key = "feed", bottomPadding = bottomPadding, load = { next -> sc.client.feed(next) }, trackOf = { it.track }) { items, index ->
         val item = items[index]
         Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
             Row(Modifier.padding(start = 8.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1160,22 +1216,22 @@ private fun ScInbox(bottomPadding: Dp) {
                         item.type.contains("affiliation") || item.type.contains("follow") -> "关注了你"
                         else -> "与你互动"
                     }
-                    Row(
+                    LibraryListRow(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable {
                             when {
                                 item.track != null -> sc.onPlay(listOf(item.track), 0, false)
                                 item.playlist != null -> sc.open(ScRoute.Playlist(item.playlist))
                                 else -> sc.open(ScRoute.User(item.user))
                             }
-                        }.padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        },
+                        PaddingValues(8.dp),
                     ) {
                         UrlImage(item.user.avatarUrl, Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest).clickable { sc.open(ScRoute.User(item.user)) })
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text("${item.user.username} $verb", style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             val what = item.track?.title ?: item.playlist?.title
-                            if (item.comment.isNotBlank()) Text("「${item.comment}」", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (item.comment.isNotBlank()) Text("「${item.comment}」", style = librarySummaryStyle(), maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(listOfNotNull(what, scDate(item.createdAt).takeIf(String::isNotBlank)).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (item.user.id > 0 && (item.type.contains("affiliation") || item.type.contains("follow"))) {
@@ -1198,9 +1254,9 @@ private fun ScInbox(bottomPadding: Dp) {
                     load = { next -> sc.client.conversations(next) },
                 ) { items, index ->
                     val item = items[index]
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { sc.open(ScRoute.Conversation(item.id, item.other)) }.padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    LibraryListRow(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { sc.open(ScRoute.Conversation(item.id, item.other)) },
+                        PaddingValues(8.dp),
                     ) {
                         Box {
                             UrlImage(item.other.avatarUrl, Modifier.size(50.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest))
@@ -1208,8 +1264,8 @@ private fun ScInbox(bottomPadding: Dp) {
                         }
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(item.other.username, style = MaterialTheme.typography.titleSmall, maxLines = 1)
-                            Text(item.lastMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(item.other.username, style = libraryTitleStyle(), maxLines = 1)
+                            Text(item.lastMessage, style = librarySummaryStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Text(scDate(item.lastAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -1254,11 +1310,11 @@ private fun ScConversationPage(id: String, user: ScUser, bottomPadding: Dp, onBa
             UrlImage(user.avatarUrl, Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest).clickable { sc.open(ScRoute.User(user)) })
             Spacer(Modifier.width(10.dp))
             Text(user.username, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            GhostIconButton(Icons.AutoMirrored.Rounded.OpenInNew, "网页版私信", { sc.open(ScRoute.Web("https://soundcloud.com/messages", "SoundCloud 私信")) }, size = 40.dp, iconSize = 20.dp)
+            GhostIconButton(Icons.AutoMirrored.Rounded.OpenInNew, "网页版私信", { sc.open(ScRoute.Web("https://soundcloud.com/messages", "SoundCloud 私信")) }, size = 40.dp, iconSize = 20.dp, glass = true)
         }
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val bubbleMax = maxWidth * .78f
-            LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (messages.isEmpty()) item(key = "state") {
                     Box(itemMotion()) {
                         if (loading || error != null) ScState(loading, error) {} else Text("还没有消息，打个招呼吧", Modifier.fillMaxWidth().padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1269,7 +1325,7 @@ private fun ScConversationPage(id: String, user: ScUser, bottomPadding: Dp, onBa
                     Box(itemMotion().fillMaxWidth(), contentAlignment = if (message.fromMe) Alignment.CenterEnd else Alignment.CenterStart) {
                         Text(
                             message.text,
-                            Modifier.widthIn(max = bubbleMax).clip(RoundedCornerShape(18.dp))
+                            Modifier.widthIn(max = bubbleMax).clip(softCorner(18.dp))
                                 .background(if (message.fromMe) ScOrange else MaterialTheme.colorScheme.onSurface.copy(alpha = .08f))
                                 .padding(horizontal = 14.dp, vertical = 9.dp),
                             color = if (message.fromMe) Color.White else MaterialTheme.colorScheme.onSurface,
@@ -1363,8 +1419,12 @@ private fun ScCommentRow(comment: ScComment) {
 
 @Composable
 private fun ScCount(label: String, count: Int, onClick: (() -> Unit)?) {
+    if (vendorSettings() && onClick != null) {
+        VendorChip("${playCountLabel(count.toLong())} $label ›", false, onClick = onClick)
+        return
+    }
     Row(
-        Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .07f))
+        Modifier.glassPlate(MaterialTheme.colorScheme.onSurface.copy(alpha = .07f), shape = CircleShape)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

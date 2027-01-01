@@ -15,7 +15,13 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Olbyine"
 include(":app")
+// 锁屏歌词助手，单独出包，不进 Olbyine 的安装包
+include(":lockcard")
 include(":alac-decoder")
 include(":xposed-stub")
 include(":lyrickt")
+include(":glasmio-icons")
+project(":glasmio-icons").projectDir = file("third_party/glasmio-icons")
 project(":lyrickt").projectDir = file("third_party/LyricKt/lyrics")
+include(":glasmio-glass")
+project(":glasmio-glass").projectDir = file("third_party/glasmio-glass")

@@ -6,17 +6,26 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.icu.lang.UCharacter
 import android.icu.lang.UProperty
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.os.Trace
 import android.text.TextPaint
 import android.util.DisplayMetrics
 import android.util.LruCache
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -144,7 +153,8 @@ internal class LyricGlyphInk private constructor(
         val height: Int,
     ) : TextureKey {
         val samples: Int get() = if (width <= 2_048 && height <= 1_024 && width * height <= 96_000) 2 else 1
-        val colorGlyph: Boolean by lazy(LazyThreadSafetyMode.NONE) {
+        // Row workers read this too.
+        val colorGlyph: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
             var offset = 0
             while (offset < text.length) {
                 val point = text.codePointAt(offset)
@@ -175,11 +185,21 @@ internal class LyricGlyphInk private constructor(
         // cache pressure until its row releases it, even if halo prewarm fills the LRU.
         private val retained = HashMap<TextureKey, Retained>()
         private val queuedHalos = HashSet<HaloKey>()
+        // Bodies being drawn right now, so the UI thread and the row workers never draw one twice.
+        private val drawing = HashMap<Shape, FutureTask<Texture>>()
         private val shaderToBand = Matrix()
         private val shaderToBitmap = Matrix()
 
+        /**
+         * Set for a window in HDR mode. Skia converts both the plain paint color and the alpha mask to the
+         * extended range there, which turns white ink gray. A color filter takes the path that converts once.
+         */
+        internal var extendedRange = false
+
         internal fun drawTexture(canvas: Canvas, bitmap: Bitmap, bounds: RectF, paint: Paint) {
             val shader = paint.shader
+            val filter = if (extendedRange && shader == null && bitmap.config == Bitmap.Config.ALPHA_8) whiteInk else null
+            if (paint.colorFilter !== filter) paint.colorFilter = filter
             if (shader == null || bitmap.config != Bitmap.Config.ALPHA_8) {
                 canvas.drawBitmap(bitmap, null, bounds, paint)
                 return
@@ -232,16 +252,72 @@ internal class LyricGlyphInk private constructor(
         }
 
         internal fun bodyTexture(shape: Shape, paint: TextPaint, retain: Boolean): Texture = texture(shape, retain) {
-            val tracing = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Trace.isEnabled()
-            if (tracing) Trace.beginSection("LyricKt.glyphRaster")
-            try {
-                rasterize(shape, paint).also {
-                    it.bitmap.prepareToDraw()
-                    entries.put(shape, it)
+            LyricWork.timed(LyricWork.lateInks, LyricWork.lateInkNanos) { drawBodyOnce(shape, paint) }
+        }
+
+        /** Draws [shape] here, or waits for the thread that is already drawing the same glyph. */
+        private fun drawBodyOnce(shape: Shape, paint: TextPaint): Texture {
+            val task = synchronized(drawing) {
+                drawing.getOrPut(shape) {
+                    FutureTask {
+                        val tracing = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Trace.isEnabled()
+                        if (tracing) Trace.beginSection("LyricKt.glyphRaster")
+                        try {
+                            rasterize(shape, paint).also {
+                                it.bitmap.prepareToDraw()
+                                entries.put(shape, it)
+                            }
+                        } finally {
+                            if (tracing) Trace.endSection()
+                        }
+                    }
                 }
-            } finally {
-                if (tracing) Trace.endSection()
             }
+            task.run()
+            return try {
+                task.get()
+            } catch (failure: ExecutionException) {
+                throw failure.cause ?: failure
+            } finally {
+                synchronized(drawing) { if (drawing[shape] === task) drawing.remove(shape) }
+            }
+        }
+
+        /**
+         * Draws the glyph bodies of a measured row on a worker and uploads them between frames. [ready] runs on
+         * the main thread. Returns null when every body is already available. The textures are identical to the
+         * ones a draw pass would have created, which still draws whatever has not arrived when it needs it.
+         */
+        internal fun prepareBodies(inks: List<LyricGlyphInk>, ready: (RowWork) -> Unit): RowWork? {
+            var missing: LinkedHashMap<Shape, TextPaint>? = null
+            for (ink in inks) {
+                val shape = ink.shape
+                if (ink.retainedBody != null || retained.containsKey(shape) || missing?.containsKey(shape) == true ||
+                    entries.get(shape) != null) continue
+                (missing ?: LinkedHashMap<Shape, TextPaint>().also { missing = it })[shape] = ink.sourcePaint
+            }
+            val wanted = missing ?: return null
+            // The row keeps changing its own paints while it draws.
+            val copies = java.util.IdentityHashMap<TextPaint, TextPaint>()
+            val jobs = wanted.map { (shape, paint) -> shape to copies.getOrPut(paint) { TextPaint(paint) } }
+            val work = RowWork()
+            rowWorkers.execute {
+                try {
+                    // From the end: a draw pass that cannot wait starts at the beginning and meets this worker.
+                    for (index in jobs.indices.reversed()) {
+                        if (work.cancelled) return@execute
+                        val (shape, paint) = jobs[index]
+                        if (entries.get(shape) == null) {
+                            drawBodyOnce(shape, paint)
+                            LyricWork.earlyInks.incrementAndGet()
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // The draw pass repeats the work and reports its own error.
+                }
+                if (!work.cancelled) mainThread.post { ready(work) }
+            }
+            return work
         }
 
         internal fun haloTexture(key: HaloKey, retain: Boolean, body: () -> Texture): Texture =
@@ -336,11 +412,26 @@ internal class LyricGlyphInk private constructor(
             }
         }
 
+        internal class RowWork {
+            @Volatile var cancelled = false
+        }
+
         companion object {
-            private const val MIN_LYRIC_BYTES = 16 * 1024 * 1024
-            private const val MAX_LYRIC_BYTES = 24 * 1024 * 1024
+            private const val MIN_LYRIC_BYTES = 20 * 1024 * 1024
+            private const val MAX_LYRIC_BYTES = 40 * 1024 * 1024
             private const val REFERENCE_SCALED_DENSITY = 3f
             private const val MAX_QUEUED_HALOS = 16
+            private const val ROW_WORKERS = 3
+            private val whiteInk = PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+            private val mainThread by lazy { Handler(Looper.getMainLooper()) }
+            private val rowWorkers = ThreadPoolExecutor(
+                ROW_WORKERS, ROW_WORKERS, 10L, TimeUnit.SECONDS, LinkedBlockingQueue(),
+            ) { work ->
+                Thread({
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
+                    work.run()
+                }, "LyricKt ink").apply { isDaemon = true }
+            }.apply { allowCoreThreadTimeOut(true) }
             private val haloWorker = Executors.newSingleThreadExecutor { work ->
                 Thread({
                     Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
@@ -350,8 +441,8 @@ internal class LyricGlyphInk private constructor(
 
             /**
              * Leaves room for both the outgoing and incoming lyric viewports during a seek.
-             * At ordinary phone density this is 16 MiB. Larger text scales grow the budget
-             * quadratically, capped at 24 MiB.
+             * At ordinary phone density this is 20 MiB. Larger text scales grow the budget
+             * quadratically, capped at 40 MiB.
              */
             internal fun forLyrics(metrics: DisplayMetrics): Cache =
                 Cache(recommendedBytesFor(metrics))

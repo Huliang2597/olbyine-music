@@ -14,7 +14,7 @@ import kotlin.math.sqrt
  * 幅度：DSD 满调制（全 1）对应 PCM 满幅，SACD 的 0 dB（50% 调制）约为 -6 dBFS，不会削波。
  */
 internal class DsdToPcm(val dsdRate: Int) {
-    val outRate: Int = 44_100
+    val outRate: Int = OUT_RATE
     /** 每输出一个 PCM 采样消耗的 DSD 字节数（每声道） */
     val bytesPerOutput: Int
     private val bytesPerStage1: Int
@@ -25,7 +25,7 @@ internal class DsdToPcm(val dsdRate: Int) {
     private val decimation2: Int
 
     init {
-        require(dsdRate % MID_RATE == 0 && (dsdRate / MID_RATE) % 8 == 0) { "不支持的 DSD 采样率 $dsdRate" }
+        require(supports(dsdRate)) { "不支持的 DSD 采样率 $dsdRate" }
         bytesPerStage1 = dsdRate / MID_RATE / 8
         decimation2 = MID_RATE / outRate
         bytesPerOutput = bytesPerStage1 * decimation2
@@ -119,6 +119,9 @@ internal class DsdToPcm(val dsdRate: Int) {
     companion object {
         /** 中间采样率 */
         const val MID_RATE = 352_800
+        const val OUT_RATE = 44_100
+
+        fun supports(dsdRate: Int): Boolean = dsdRate > 0 && dsdRate % MID_RATE == 0 && (dsdRate / MID_RATE) % 8 == 0
 
         /** DSD 静音（交替 0/1） */
         const val SILENCE: Byte = 0x69

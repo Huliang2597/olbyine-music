@@ -2,8 +2,14 @@ package com.olbyine.music.playback
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
+import android.os.ProxyFileDescriptorCallback
+import android.os.storage.StorageManager
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.OsConstants
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
@@ -11,6 +17,7 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
+import com.olbyine.music.data.RemoteAudio
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -173,6 +180,7 @@ internal object FfmpegAudio {
         return extensionOf(when (plain.scheme) {
             "file" -> plain.lastPathSegment
             "content" -> names.getOrPut(plain.toString()) { displayName(context, plain) ?: "" }
+            "http", "https" -> plain.lastPathSegment
             else -> null
         })
     }
@@ -194,30 +202,68 @@ internal object FfmpegAudio {
         val name = when (plain.scheme) {
             "file" -> plain.lastPathSegment
             "content" -> names.getOrPut(plain.toString()) { displayName(context, plain) ?: "" }
+            "http", "https" -> if (webDav()?.owns(plain.toString()) == true) plain.lastPathSegment else return false
             else -> return false
         }
         return isFfmpegName(name)
     }
 
+    private fun webDav() = com.olbyine.music.OlbyineApplication.instance?.webDav
+
+    /** 网盘里的文件没有本地句柄，让系统造一个：FFmpeg 读到哪里，就从网上取哪里 */
+    private fun remoteFd(context: Context, remote: RemoteAudio): ParcelFileDescriptor {
+        val thread = HandlerThread("remote-audio").apply { start() }
+        return try {
+            context.getSystemService(StorageManager::class.java).openProxyFileDescriptor(
+                ParcelFileDescriptor.MODE_READ_ONLY,
+                object : ProxyFileDescriptorCallback() {
+                    override fun onGetSize(): Long = remote.length
+
+                    override fun onRead(offset: Long, size: Int, data: ByteArray): Int = try {
+                        remote.readAt(offset, data, 0, size).coerceAtLeast(0)
+                    } catch (_: IOException) {
+                        throw ErrnoException("read", OsConstants.EIO)
+                    }
+
+                    override fun onRelease() {
+                        thread.quitSafely()
+                    }
+                },
+                Handler(thread.looper),
+            )
+        } catch (error: Throwable) {
+            thread.quitSafely()
+            throw error
+        }
+    }
+
+    fun isRemote(uri: Uri) = uri.scheme == "http" || uri.scheme == "https"
+
     fun openFd(context: Context, uri: Uri): ParcelFileDescriptor {
         val plain = uri.withoutFragment()
-        return if (plain.scheme == "file") {
+        return if (isRemote(plain)) {
+            val url = plain.toString()
+            remoteFd(context, RemoteAudio(url, webDav()?.headersFor(url).orEmpty(), streaming = true))
+        } else if (plain.scheme == "file") {
             ParcelFileDescriptor.open(File(plain.path ?: throw IOException("无效的文件路径")), ParcelFileDescriptor.MODE_READ_ONLY)
         } else {
             context.contentResolver.openFileDescriptor(plain, "r") ?: throw IOException("无法打开文件")
         }
     }
 
-    fun probe(context: Context, uri: Uri, name: String? = null): FfmpegTags? {
+    /** [remote] 是已经打开的网盘文件 */
+    fun probe(context: Context, uri: Uri, name: String? = null, remote: RemoteAudio? = null): FfmpegTags? {
         if (!FfmpegNative.available) return null
         val ext = extensionOf(name) ?: extension(context, uri)
         return runCatching {
-            openFd(context, uri).use { pfd ->
+            (if (remote != null) remoteFd(context, remote) else openFd(context, uri)).use { pfd ->
                 val raw = FfmpegNative.nativeProbe(pfd.fd, ext) ?: return@use null
                 val numbers = raw[0] as LongArray
                 val tags = (raw[3] as? ByteArray)?.let(::decodeText).orEmpty()
                     .lineSequence()
                     .mapNotNull { line -> line.indexOf('=').takeIf { it > 0 }?.let { line.substring(0, it) to line.substring(it + 1) } }
+                    // 值里原来的换行写成了 0x1E，只有歌词需要还原
+                    .map { (key, value) -> key to value.replace('\u001E', if ("lyric" in key) '\n' else ' ') }
                     .toMap()
                 FfmpegTags(
                     durationMs = numbers[0],
@@ -393,9 +439,20 @@ internal class FfmpegRoutingDataSource(
     }
 
     override fun open(dataSpec: DataSpec): Long {
-        val target = if (FfmpegAudio.handles(context, dataSpec.uri)) ffmpeg else upstream
-        active = target
-        return target.open(dataSpec)
+        if (!FfmpegAudio.handles(context, dataSpec.uri)) {
+            active = upstream
+            return upstream.open(dataSpec)
+        }
+        active = ffmpeg
+        return try {
+            ffmpeg.open(dataSpec)
+        } catch (error: IOException) {
+            // 网盘不支持分段读取之类的情况，交给播放器自己连
+            if (!FfmpegAudio.isRemote(dataSpec.uri)) throw error
+            ffmpeg.close()
+            active = upstream
+            upstream.open(dataSpec)
+        }
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int =

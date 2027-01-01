@@ -13,6 +13,7 @@ import com.olbyine.music.diagnostics.VerboseLog
 import com.olbyine.music.playback.LinkAudio
 import com.olbyine.music.playback.PlaybackConnection
 import com.olbyine.music.playback.PlaybackState
+import com.olbyine.music.data.LocalNetwork
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -94,6 +95,17 @@ class TvLinkController(
     }
 
     fun showPanel(show: Boolean) {
+        if (show && !LocalNetwork.allowed()) {
+            // 安卓 17：先得到局域网权限再找电视；没允许也打开面板，把原因写在里面
+            scope.launch {
+                val ok = LocalNetwork.ask(again = true)
+                openPanel(true)
+                if (!ok) _state.update { it.copy(error = LocalNetwork.DENIED) }
+            }
+        } else openPanel(show)
+    }
+
+    private fun openPanel(show: Boolean) {
         _state.update { it.copy(panel = show, error = if (show) it.error else null, needCode = if (show) it.needCode else null) }
         if (show) startDiscovery() else stopDiscovery()
     }
@@ -193,6 +205,7 @@ class TvLinkController(
         session?.let { end(it, sendStop = true, message = null) }
         _state.update { it.copy(connecting = device, needCode = null, error = null) }
         scope.launch {
+            val permitted = LocalNetwork.ask(again = true)
             val outcome = withContext(Dispatchers.IO) { runCatching { handshake(device, code) } }
             val hs = outcome.getOrNull()
             if (generation != connectGeneration) {
@@ -201,7 +214,7 @@ class TvLinkController(
             }
             if (hs == null) {
                 VerboseLog.w(TAG, "连接电视失败：${outcome.exceptionOrNull()?.message}")
-                _state.update { it.copy(connecting = null, error = "连不上「${device.name}」。请确认电视上的 Olbyine 已经打开，并且和手机连着同一个 Wi-Fi。") }
+                _state.update { it.copy(connecting = null, error = if (!permitted) LocalNetwork.DENIED else "连不上「${device.name}」。请确认电视上的 Olbyine 已经打开，并且和手机连着同一个 Wi-Fi。") }
                 return@launch
             }
             when (hs.reply.optString("t")) {

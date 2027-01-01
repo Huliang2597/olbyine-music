@@ -47,6 +47,7 @@ internal fun LxCustomSourceSection(onMessage: (String) -> Unit) {
     var showUrlImport by remember { mutableStateOf(false) }
     var initializing by remember { mutableStateOf<Set<String>>(emptySet()) }
     val lastCalls by app.lxRunner.lastCalls.collectAsState()
+    val notices by app.lxRunner.notices.collectAsState()
     val haptics = rememberHaptics()
 
     fun refresh() {
@@ -73,7 +74,7 @@ internal fun LxCustomSourceSection(onMessage: (String) -> Unit) {
         if (script.id in initializing) return
         initializing = initializing + script.id
         scope.launch {
-            val result = runCatching { app.lxRunner.prepare(script) }
+            val result = runCatching { app.lxRunner.prepare(script, force = true) }
             initializing = initializing - script.id
             result.fold(
                 onSuccess = { sources ->
@@ -228,6 +229,16 @@ internal fun LxCustomSourceSection(onMessage: (String) -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = if (call.ok) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
                     maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            notices[script.id]?.takeIf { !busy }?.let { notice ->
+                Text(
+                    "作者的更新提示：$notice",
+                    Modifier.padding(start = 34.dp, top = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 5,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

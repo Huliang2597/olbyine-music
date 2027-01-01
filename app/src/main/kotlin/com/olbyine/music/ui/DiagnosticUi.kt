@@ -76,7 +76,7 @@ internal fun DiagnosticPage(viewModel: MainViewModel) {
 
     SettingsGroup("") {
         Text(
-            "遇到播放或音频输出问题时，可开启记录，重现问题后保存日志以便反馈。",
+            "遇到播放、音频输出或界面卡顿问题时，可开启记录，重现问题后保存日志以便反馈。卡顿时会记下每一帧各步用了多久。",
             Modifier.fillMaxWidth().padding(16.dp),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

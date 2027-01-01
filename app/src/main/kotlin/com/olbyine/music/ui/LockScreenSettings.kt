@@ -3,7 +3,6 @@ package com.olbyine.music.ui
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -41,15 +40,13 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.ScreenLockPortrait
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.olbyine.music.playback.LockCard
 import com.olbyine.music.playback.ColorOsMediaWhitelist.Status as WlStatus
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -62,7 +59,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -103,7 +99,7 @@ internal fun ColumnScope.LockScreenSettingsPage(state: MainUiState, viewModel: M
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val design = withContext(Dispatchers.IO) { LockDesignStore.import(context, uri) }
-            Toast.makeText(context, if (design != null) "已导入“${design.name}”" else "不是有效的锁屏模板", Toast.LENGTH_SHORT).show()
+            notice(context, if (design != null) "已导入“${design.name}”" else "不是有效的锁屏模板")
         }
     }
 
@@ -123,7 +119,7 @@ internal fun ColumnScope.LockScreenSettingsPage(state: MainUiState, viewModel: M
         Spacer(Modifier.width(18.dp))
         Column(Modifier.weight(1f)) {
             Text("正在使用", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(current.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(current.title, style = MaterialTheme.typography.headlineSmall, fontWeight = titleWeight(FontWeight.Bold))
             Text(current.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             PillButton(Icons.Rounded.Fullscreen, "全屏预览") { context.startActivity(LockScreenActivity.intent(context)) }
@@ -165,6 +161,10 @@ internal fun ColumnScope.LockScreenSettingsPage(state: MainUiState, viewModel: M
             }
         }
         if (com.olbyine.music.playback.ColorOsMediaWhitelist.isColorOs()) {
+            if (remember { com.olbyine.music.playback.LyricOutputs.lockScreenLyricsSupported() }) {
+                GroupDivider()
+                LockCardRow(settings.lockScreenLyrics) { viewModel.setLockScreenLyrics(true) }
+            }
             GroupDivider()
             LsposedHookRow()
             GroupDivider()
@@ -196,7 +196,7 @@ internal fun ColumnScope.LockScreenSettingsPage(state: MainUiState, viewModel: M
 
     // ---------------- 样式：横向滑动的实时预览卡片
     Text(
-        "样式", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+        "样式", style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold),
         modifier = Modifier.padding(start = 24.dp, top = 22.dp, bottom = 2.dp),
     )
     Text(
@@ -222,7 +222,7 @@ internal fun ColumnScope.LockScreenSettingsPage(state: MainUiState, viewModel: M
     // ---------------- 律动频谱
     SettingsGroup("律动频谱") {
         Box(
-            Modifier.fillMaxWidth().padding(14.dp).height(210.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF07070B)),
+            Modifier.fillMaxWidth().padding(14.dp).height(210.dp).clip(softCorner(16.dp)).background(Color(0xFF07070B)),
         ) {
             AveeSpectrum(
                 spectrum, model.accent, model.cover, model.playback.isPlaying,
@@ -257,7 +257,7 @@ internal fun ColumnScope.LockScreenSettingsPage(state: MainUiState, viewModel: M
         SmallSwitch("峰值帽", spectrum.peaks) { v -> prefs.updateSpectrum { it.copy(peaks = v) } }
         SmallSwitch("封面跟着转", spectrum.rotate) { v -> prefs.updateSpectrum { it.copy(rotate = v) } }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = { prefs.setSpectrum(SpectrumConfig()) }) { Text("恢复默认") }
+            GlassTextButton(onClick = { prefs.setSpectrum(SpectrumConfig()) }) { Text("恢复默认") }
         }
     }
 
@@ -302,23 +302,23 @@ internal fun ColumnScope.LockScreenSettingsPage(state: MainUiState, viewModel: M
 @Composable
 internal fun TemplatePicker(model: LockModel, onDismiss: () -> Unit, purpose: String = PURPOSE_LOCK, onPick: (String) -> Unit) {
     val templates = remember(purpose) { LockDesignStore.templates(purpose).map { (id, name) -> Triple(id, name, LockDesignStore.template(id, purpose)) } }
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surface).padding(vertical = 18.dp)) {
-            Text("选一个模板开始", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 20.dp))
+    OlbyineDialog(
+        onDismissRequest = onDismiss,
+        title = "选一个模板开始",
+        confirmButton = { GlassTextButton(onDismiss) { Text("取消") } },
+    ) {
+        Column {
             Text(
                 "进设计器后还能随时换模板、改任何一层", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 12.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
             )
-            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(templates, key = { it.first }) { (id, name, design) ->
                     Column(Modifier.width(112.dp).clip(RoundedCornerShape(14.dp)).clickable { onPick(id) }.padding(4.dp)) {
                         PhoneFrame(Modifier.fillMaxWidth()) { DesignThumb(design, model) }
                         Text(name, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp, start = 2.dp))
                     }
                 }
-            }
-            Row(Modifier.fillMaxWidth().padding(end = 12.dp, top = 8.dp), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onDismiss) { Text("取消") }
             }
         }
     }
@@ -337,14 +337,14 @@ internal fun PhoneFrame(modifier: Modifier, content: @Composable () -> Unit) {
 
 @Composable
 private fun StyleCard(style: LockStyle, selected: Boolean, model: LockModel, placeholder: Boolean, onClick: () -> Unit) {
-    val ring by animateColorAsState(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent, label = "ring")
+    val ring by animateColorAsState(if (selected) controlAccent() else Color.Transparent, label = "ring")
     val lift by animateDpAsState(if (selected) 0.dp else 4.dp, label = "lift")
     Column(Modifier.width(140.dp).clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(top = lift)) {
         Box(Modifier.border(2.5.dp, ring, RoundedCornerShape(18.dp)).padding(4.dp)) {
             PhoneFrame(Modifier.fillMaxWidth()) {
                 if (placeholder) {
                     Column(Modifier.fillMaxSize().background(Color(0xFF16161A)), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Rounded.Brush, null, tint = Color.White.copy(alpha = .7f), modifier = Modifier.size(28.dp))
+                        StyledIcon(Icons.Rounded.Brush, null, tint = Color.White.copy(alpha = .7f), modifier = Modifier.size(28.dp))
                         Spacer(Modifier.height(6.dp))
                         Text("新建设计", color = Color.White.copy(alpha = .8f), fontSize = 12.sp)
                     }
@@ -355,7 +355,7 @@ private fun StyleCard(style: LockStyle, selected: Boolean, model: LockModel, pla
         }
         Text(
             style.title, style = MaterialTheme.typography.titleSmall,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            color = if (selected) controlAccent() else MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(start = 6.dp, top = 6.dp),
         )
         Text(
@@ -368,26 +368,26 @@ private fun StyleCard(style: LockStyle, selected: Boolean, model: LockModel, pla
 @Composable
 internal fun DesignRow(design: LockDesign, model: LockModel, inUse: Boolean, onUse: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
     var confirm by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().clickable(onClick = onUse).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    LibraryListRow(Modifier.fillMaxWidth().clickable(onClick = onUse), PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
         PhoneFrame(Modifier.width(54.dp)) { DesignThumb(design, model) }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(design.name, style = MaterialTheme.typography.titleSmall, color = if (inUse) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+            Text(design.name, style = libraryTitleStyle(), color = if (inUse) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
             Text(
                 if (inUse) "正在使用 · ${design.layers.size} 个图层" else "${design.layers.size} 个图层 · 点按使用",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = librarySummaryStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        IconButton(onClick = onEdit) { Icon(Icons.Rounded.Edit, "编辑") }
-        IconButton(onClick = { confirm = true }) { Icon(Icons.Rounded.Delete, "删除") }
+        GhostIconButton(Icons.Rounded.Edit, "编辑", onEdit)
+        GhostIconButton(Icons.Rounded.Delete, "删除", { confirm = true })
     }
     if (confirm) {
-        AlertDialog(
+        OlbyineDialog(
             onDismissRequest = { confirm = false },
-            title = { Text("删除“${design.name}”？") },
+            title = "删除“${design.name}”？",
             text = { Text("设计和里面导入的图片都会删掉，不能恢复。已经导出的模板文件不受影响。") },
-            confirmButton = { TextButton(onClick = { confirm = false; onDelete() }) { Text("删除") } },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
+            confirmButton = { GlassTextButton({ confirm = false; onDelete() }, destructive = true) { Text("删除") } },
+            dismissButton = { GlassTextButton(onClick = { confirm = false }) { Text("取消") } },
         )
     }
 }
@@ -407,12 +407,16 @@ internal fun DesignThumb(design: LockDesign, model: LockModel, static: Boolean =
 
 @Composable
 private fun PillButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    if (miuixStyle() || couiStyle()) {
+        VendorChip(label, true, icon = icon, subtle = true, onClick = onClick)
+        return
+    }
     Row(
-        Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary.copy(alpha = .14f)).clickable(onClick = onClick)
+        Modifier.glassPlate(MaterialTheme.colorScheme.primary.copy(alpha = .14f), shape = RoundedCornerShape(50)).clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+        StyledIcon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
         Text(label, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
     }
@@ -420,17 +424,18 @@ private fun PillButton(icon: androidx.compose.ui.graphics.vector.ImageVector, la
 
 @Composable
 private fun ChipRow(label: String, options: List<Pair<String, String>>, value: String, onPick: (String) -> Unit) {
+    if (iosLook()) return IosOptionRow(label, options, value, onPick, padding = PaddingValues(horizontal = 18.dp, vertical = 9.dp))
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)) {
         Text(label, style = MaterialTheme.typography.titleSmall)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             options.forEach { (key, text) ->
                 val on = key == value
-                Text(
+                if (vendorSettings()) VendorChip(text, on) { onPick(key) }
+                else Text(
                     text,
                     color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.clip(RoundedCornerShape(50))
-                        .background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = .08f))
+                    modifier = Modifier.glassPlate(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = .08f), shape = RoundedCornerShape(50), live = false)
                         .clickable { onPick(key) }.padding(horizontal = 14.dp, vertical = 8.dp),
                 )
             }
@@ -444,7 +449,7 @@ private fun SpectrumSlider(label: String, value: Float, range: ClosedFloatingPoi
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            Text(format(shown), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Text(format(shown), style = MaterialTheme.typography.labelLarge, color = if (iosLook()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
         }
         // 拖动时就写入，预览立刻跟着变
         OlbyineSlider(value = shown, onValueChange = { shown = it; onValue(it) }, valueRange = range, modifier = Modifier.fillMaxWidth())
@@ -453,9 +458,13 @@ private fun SpectrumSlider(label: String, value: Float, range: ClosedFloatingPoi
 
 @Composable
 private fun SmallSwitch(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
+    if (vendorSettings()) return VendorSetting(
+        label, onClick = { onChange(!value) }, role = androidx.compose.ui.semantics.Role.Switch,
+        end = { OlbyineSwitch(value, onChange) },
+    )
     Row(Modifier.fillMaxWidth().clickable { onChange(!value) }.padding(horizontal = 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-        Switch(value, onChange)
+        OlbyineSwitch(value, onChange)
     }
 }
 
@@ -465,6 +474,42 @@ private fun hzToSlider(hz: Float): Float = (ln(hz / MinHz) / ln(MaxHz / MinHz)).
 private fun sliderToHz(v: Float): Float = MinHz * Math.pow((MaxHz / MinHz).toDouble(), v.toDouble()).toFloat()
 private fun formatHz(hz: Float): String = if (hz >= 1000f) "%.1f kHz".format(hz / 1000f) else "${hz.roundToInt()} Hz"
 
+
+/** ColorOS 16、17 不用 Root 的锁屏歌词：另外装的助手有没有装、连没连上。歌词设置页和锁屏播放页都放了一行 */
+@Composable
+internal fun LockCardRow(enabled: Boolean, onEnable: () -> Unit) {
+    val context = LocalContext.current
+    val state by LockCard.state.collectAsState()
+    var helper by remember { mutableStateOf(LockCard.helper(context)) }
+    var taken by remember { mutableStateOf(LockCard.taken(context)) }
+    // 装完助手、改完权限回来时重新看一遍
+    LifecycleResumeEffect(Unit) {
+        helper = LockCard.helper(context)
+        taken = LockCard.taken(context)
+        LockCard.retry?.invoke()
+        onPauseOrDispose { }
+    }
+    val installed = helper
+    val description = when {
+        installed == null -> LockCardDescription + "。助手有酷狗音乐、QQ 音乐、网易云音乐三个版本，装一个就行" +
+            if (taken.isEmpty()) "" else "；这台手机装着${taken.joinToString("、") { it.title }}，要选别的版本"
+        !enabled -> "助手已装好（${installed.title}版）。点这里打开「锁屏岛歌词」就能用"
+        else -> when (state) {
+            LockCard.State.IDLE -> "助手已装好（${installed.title}版）。放首歌就会连上"
+            LockCard.State.CONNECTING -> "正在连接助手…"
+            LockCard.State.BLOCKED -> "系统没让助手启动。点这里打开助手，给它允许自启动、关联启动和后台运行，再切到下一首"
+            LockCard.State.NO_NOTIFICATIONS -> "助手没有通知权限，锁屏卡片发不出来。点这里打开助手，允许通知"
+            LockCard.State.SHOWING -> "已连上（${installed.title}版），锁屏卡片由助手显示。锁屏后点卡片上的歌词按钮。状态栏出现两个歌词胶囊时，关掉「状态栏歌词」"
+        }
+    }
+    LinkRow(Icons.Rounded.ScreenLockPortrait, LockCardTitle, description) {
+        when {
+            installed == null -> notice(context, "先安装助手的安装包，再回到这里", long = true)
+            !enabled -> onEnable()
+            else -> runCatching { context.startActivity(LockCard.setup(installed)) }
+        }
+    }
+}
 
 /** ColorOS：用 Root 把 Olbyine 加进系统媒体白名单，系统自带息屏 / 锁屏媒体卡 / 流体云就会显示 Olbyine 的播放控件。 */
 @Composable
@@ -478,7 +523,7 @@ private fun ColorOsWhitelistRow() {
         if (com.olbyine.music.playback.ColorOsMediaWhitelist.wanted(context)) status = com.olbyine.music.playback.ColorOsMediaWhitelist.status(context)
     }
     val description = when (val s = status) {
-        null -> if (busy) "正在处理…" else "系统息屏、锁屏媒体卡和流体云只显示白名单里的播放器。有 Root 时点这里把 Olbyine 加进去（会刷新一次系统界面，屏幕闪一下属正常）"
+        null -> if (busy) "正在处理…" else "系统息屏、锁屏媒体卡、流体云和锁屏岛歌词只给白名单里的播放器显示。有 Root 时点这里把 Olbyine 加进去（会刷新一次系统界面，屏幕闪一下属正常）。以前加过的，更新后再点一次才有锁屏岛歌词"
         WlStatus.Listed -> "已在白名单里。重启一次手机后，放首歌熄屏看看系统息屏"
         is WlStatus.Added -> "已加入白名单（名单里现在共 ${s.total} 个 App）并重启了系统界面。重启一次手机后，放首歌熄屏看看"
         WlStatus.NotListed -> "还不在白名单里，点这里加入（需要 Root）"
@@ -493,9 +538,12 @@ private fun ColorOsWhitelistRow() {
         scope.launch {
             detail = ""
             val result = com.olbyine.music.playback.ColorOsMediaWhitelist.add(context)
-            val module = if (result is WlStatus.Listed || result is WlStatus.Added) com.olbyine.music.playback.ColorOsMediaWhitelist.installModule(context) else ""
-            val diag = if (result !is WlStatus.NoRoot && result !is WlStatus.NotColorOs) com.olbyine.music.playback.ColorOsMediaWhitelist.diagnose(context) else ""
-            detail = listOf(module, diag).filter { it.isNotBlank() }.joinToString("\n")
+            val rooted = result !is WlStatus.NoRoot && result !is WlStatus.NotColorOs
+            // 歌词名单和媒体卡名单是两份，一份没加上不影响另一份
+            val lyrics = if (rooted) com.olbyine.music.playback.ColorOsMediaWhitelist.openLyrics(context) else null
+            val module = if (result is WlStatus.Listed || result is WlStatus.Added || lyrics?.opened == true) com.olbyine.music.playback.ColorOsMediaWhitelist.installModule(context) else ""
+            val diag = if (rooted) com.olbyine.music.playback.ColorOsMediaWhitelist.diagnose(context) else ""
+            detail = listOf(lyrics?.note.orEmpty(), module, diag).filter { it.isNotBlank() }.joinToString("\n")
             status = result
             busy = false
         }
@@ -503,18 +551,18 @@ private fun ColorOsWhitelistRow() {
 }
 
 
-/** ColorOS 16 的息屏音乐名单写死在系统界面代码里，只能靠 Olbyine 自带的 LSPosed 模块在运行时加进去。 */
+/** ColorOS 16、17 的息屏音乐名单写死在系统界面代码里，只能靠 Olbyine 自带的 LSPosed 模块在运行时加进去。锁屏岛的歌词入口也由它打开。 */
 @Composable
 private fun LsposedHookRow() {
     val scope = rememberCoroutineScope()
     val active = remember { com.olbyine.music.xposed.XposedStatus.active() }
     var note by remember { mutableStateOf("") }
     val description = if (active) {
-        "已激活。ColorOS 16 的系统息屏另有一份写死在代码里的音乐名单（默认只有 Spotify），这个模块会在系统界面里把 Olbyine 加进去。刚勾选作用域后点这里重启一次系统界面"
+        "已激活。ColorOS 16、17 的系统息屏另有一份写死在代码里的音乐名单（默认只有 Spotify），锁屏岛歌词也只给名单里的播放器，这个模块会在系统界面里把 Olbyine 加进去。刚勾选作用域或刚更新 Olbyine 后，点这里重启一次系统界面"
     } else {
-        "未激活。ColorOS 16 的系统息屏只认代码里写死的名单，改文件没用，需要 LSPosed：打开 LSPosed → 模块 → 启用 Olbyine，作用域勾选「系统界面」和「媒体控制服务」（还有 Olbyine 自己，用来显示激活状态），然后回来点这里重启系统界面"
+        "未激活。ColorOS 16、17 的系统息屏只认代码里写死的名单，改文件没用，需要 LSPosed（锁屏岛歌词也能用它打开）：打开 LSPosed → 模块 → 启用 Olbyine，作用域勾选「系统界面」和「媒体控制服务」（还有 Olbyine 自己，用来显示激活状态），然后回来点这里重启系统界面"
     }
-    LinkRow(Icons.Rounded.ScreenLockPortrait, "息屏音乐模块（LSPosed）", if (note.isBlank()) description else "$description\n\n$note") {
+    LinkRow(Icons.Rounded.ScreenLockPortrait, "息屏与锁屏岛模块（LSPosed）", if (note.isBlank()) description else "$description\n\n$note") {
         note = "正在重启系统界面…"
         scope.launch {
             note = if (com.olbyine.music.playback.ColorOsMediaWhitelist.restartSystemUiNow()) "系统界面已重启。放首歌熄屏看看" else "重启失败：需要 Root 权限"

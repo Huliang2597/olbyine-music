@@ -29,7 +29,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,7 +38,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
@@ -111,6 +109,7 @@ internal fun SleepTimerSheet(
             tween(OlbyineTokens.Motion.routeMs, easing = OlbyineTokens.Motion.easeInOut),
             label = "sleep-custom",
         )
+        val customShown by remember { androidx.compose.runtime.derivedStateOf { custom > 0f } }
         val slide = with(LocalDensity.current) { 28.dp.toPx() }
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             SleepDial(state)
@@ -167,7 +166,16 @@ internal fun SleepTimerSheet(
                         },
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Row(
+                    // 转轮等切过来才创建，打开这个弹窗时不多花时间
+                    if (LocalGlasmio.current) {
+                        if (customOpen || customShown) TimerWheels(
+                            hours.toIntOrNull() ?: 0,
+                            (minutes.toIntOrNull() ?: 0).coerceAtMost(59),
+                            (seconds.toIntOrNull() ?: 0).coerceAtMost(59),
+                            { h, m, s -> hours = "$h"; minutes = "$m"; seconds = "$s" },
+                            Modifier,
+                        )
+                    } else Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -194,10 +202,10 @@ internal fun SleepTimerSheet(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         )
                     }
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(if (LocalGlasmio.current) 2.dp else 6.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            if (totalSeconds > 0L) "共 ${sleepLabelText(totalSeconds)} · ${clockAfter(totalSeconds * 1000L)} 暂停" else "时 / 分 / 秒可留空",
+                            if (totalSeconds > 0L) "共 ${sleepLabelText(totalSeconds)} · ${clockAfter(totalSeconds * 1000L)} 暂停" else if (LocalGlasmio.current) "上下转动选择时长" else "时 / 分 / 秒可留空",
                             Modifier.weight(1f),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -251,7 +259,7 @@ private fun SleepDial(state: com.olbyine.music.MainViewModel.SleepTimerUiState) 
         label = "sleep-dial",
     )
     val track = colors.onSurface.copy(alpha = .08f)
-    val arc = colors.primary
+    val arc = controlAccent()
     Box(Modifier.size(168.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize().padding(6.dp)) {
             val stroke = 10.dp.toPx()
@@ -290,12 +298,12 @@ private fun SleepDial(state: com.olbyine.music.MainViewModel.SleepTimerUiState) 
                         )
                     }
                     1 -> {
-                        Icon(Icons.Rounded.MusicNote, null, Modifier.size(30.dp), tint = colors.primary)
+                        StyledIcon(Icons.Rounded.MusicNote, null, Modifier.size(30.dp), tint = arc)
                         Spacer(Modifier.height(6.dp))
                         Text("本曲播完暂停", style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
                     }
                     else -> {
-                        Icon(Icons.Rounded.Bedtime, null, Modifier.size(30.dp), tint = colors.onSurfaceVariant)
+                        StyledIcon(Icons.Rounded.Bedtime, null, Modifier.size(30.dp), tint = colors.onSurfaceVariant)
                         Spacer(Modifier.height(6.dp))
                         Text("未开启", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
                     }
@@ -317,26 +325,25 @@ private fun SleepTile(
 ) {
     val colors = MaterialTheme.colorScheme
     val background by animateColorAsState(
-        if (selected) colors.primary.copy(alpha = .16f) else colors.onSurface.copy(alpha = .05f),
+        if (selected) controlAccent().copy(alpha = .16f) else colors.onSurface.copy(alpha = .05f),
         tween(OlbyineTokens.Motion.standardMs),
         label = "sleep-tile-bg",
     )
     val outline by animateColorAsState(
-        if (selected) colors.primary.copy(alpha = .55f) else colors.onSurface.copy(alpha = 0f),
+        if (selected) controlAccent().copy(alpha = .55f) else colors.onSurface.copy(alpha = 0f),
         tween(OlbyineTokens.Motion.standardMs),
         label = "sleep-tile-outline",
     )
-    val content = if (selected) colors.primary else colors.onSurface
-    val shape = RoundedCornerShape(16.dp)
+    val content = if (selected) controlAccent() else colors.onSurface
+    val shape = softCorner(16.dp)
     val base = modifier
-        .clip(shape)
-        .background(background)
+        .glassPlate(background, shape = shape, live = false)
         .border(1.dp, outline, shape)
         .clickable(onClick = onClick)
     if (horizontal) {
         Row(base.padding(horizontal = 14.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) {
-                Icon(icon, null, Modifier.size(18.dp), tint = content)
+                StyledIcon(icon, null, Modifier.size(18.dp), tint = content)
                 Spacer(Modifier.width(10.dp))
             }
             Text(unit, style = MaterialTheme.typography.bodyMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, color = content)
@@ -351,13 +358,13 @@ private fun SleepTile(
                     color = content,
                 )
             } else if (icon != null) {
-                Icon(icon, null, Modifier.size(22.dp), tint = content)
+                StyledIcon(icon, null, Modifier.size(22.dp), tint = content)
                 Spacer(Modifier.height(4.dp))
             }
             Text(
                 unit,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (selected) colors.primary else colors.onSurfaceVariant,
+                color = if (selected) controlAccent() else colors.onSurfaceVariant,
                 maxLines = 1,
             )
         }

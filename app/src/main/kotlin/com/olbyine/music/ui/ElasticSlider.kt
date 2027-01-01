@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -65,7 +64,7 @@ internal fun OlbyineSlider(
     if (style == UiStyle.MATERIAL) {
         Row(modifier, verticalAlignment = Alignment.CenterVertically) {
             if (startIcon != null) {
-                Icon(startIcon, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+                StyledIcon(startIcon, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
                 Spacer(Modifier.width(8.dp))
             }
             Slider(
@@ -80,14 +79,34 @@ internal fun OlbyineSlider(
             )
             if (endIcon != null) {
                 Spacer(Modifier.width(8.dp))
-                Icon(endIcon, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+                StyledIcon(endIcon, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+            }
+        }
+        return
+    }
+    val miuix = miuixStyle()
+    val coui = couiStyle()
+    if ((miuix || coui || LocalGlasmio.current && !quiet) && value.isFinite() && valueRange.endInclusive > valueRange.start) {
+        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            if (startIcon != null) {
+                StyledIcon(startIcon, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+                Spacer(Modifier.width(10.dp))
+            }
+            when {
+                miuix -> MiuixValueSlider(value, onValueChange, Modifier.weight(1f), valueRange, steps, onValueChangeFinished, enabled)
+                coui -> CouiValueSlider(value, onValueChange, Modifier.weight(1f), valueRange, steps, onValueChangeFinished, enabled)
+                else -> GlasmioValueSlider(value, onValueChange, Modifier.weight(1f), valueRange, steps, onValueChangeFinished, enabled)
+            }
+            if (endIcon != null) {
+                Spacer(Modifier.width(10.dp))
+                StyledIcon(endIcon, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
             }
         }
         return
     }
     val fill = when {
         quiet -> colors.onSurface.copy(alpha = .55f)
-        style == UiStyle.IOS -> colors.onSurface
+        style == UiStyle.IOS -> if (iosLook()) controlAccent() else colors.onSurface
         else -> colors.primary
     }
     val track = colors.onSurface.copy(alpha = if (quiet) .12f else .14f)
@@ -132,7 +151,7 @@ internal fun OlbyineSlider(
 
     Row(modifier.graphicsLayer { alpha = if (enabled) 1f else .45f }, verticalAlignment = Alignment.CenterVertically) {
         if (startIcon != null) {
-            Icon(
+            StyledIcon(
                 startIcon, null,
                 Modifier.size(18.dp).graphicsLayer {
                     val pull = (-stretch / stretchLimit).coerceIn(0f, 1f)
@@ -254,7 +273,7 @@ internal fun OlbyineSlider(
         }
         if (endIcon != null) {
             Spacer(Modifier.width(10.dp))
-            Icon(
+            StyledIcon(
                 endIcon, null,
                 Modifier.size(18.dp).graphicsLayer {
                     val pull = (stretch / stretchLimit).coerceIn(0f, 1f)

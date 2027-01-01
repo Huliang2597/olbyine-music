@@ -39,7 +39,7 @@ class BackupRepository(private val context: Context) {
             .put(body)
             .apply { if (server.username.isNotBlank()) header("Authorization", Credentials.basic(server.username, password, Charsets.UTF_8)) }
             .build()
-        client.newCall(request).execute().use { response ->
+        LocalNetwork.guard(request.url.host) { client.newCall(request).execute() }.use { response ->
             when (response.code) {
                 401 -> error("用户名或密码不对")
                 403 -> error("没有写入这个文件夹的权限")
@@ -59,7 +59,7 @@ class BackupRepository(private val context: Context) {
             .get()
             .apply { if (server.username.isNotBlank()) header("Authorization", Credentials.basic(server.username, password, Charsets.UTF_8)) }
             .build()
-        client.newCall(request).execute().use { response ->
+        LocalNetwork.guard(request.url.host) { client.newCall(request).execute() }.use { response ->
             when (response.code) {
                 401 -> error("用户名或密码不对")
                 403 -> error("没有读取这个文件的权限")

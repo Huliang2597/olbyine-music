@@ -1,6 +1,5 @@
 package com.olbyine.music.ui
 
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -29,9 +28,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -43,7 +44,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -63,7 +63,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -81,8 +80,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
@@ -93,6 +90,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.olbyine.music.data.UiStyle
 
@@ -119,39 +117,6 @@ private fun sheenBrush(): Brush {
 
 internal val LocalDialogAction = compositionLocalOf { false }
 
-@Composable
-private fun DialogWindowLook(blur: Boolean, bottom: Boolean, progress: () -> Float) {
-    val view = LocalView.current
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val window = (view.parent as? DialogWindowProvider)?.window
-    val maxBlur = with(density) { 36.dp.roundToPx() }
-    val maxDim = if (blur) .22f else .42f
-    val blurEnabled = blur && LocalGlassTuning.current.blur > 0f
-    DisposableEffect(window, blurEnabled, bottom) {
-        window?.let {
-            it.setWindowAnimations(0)
-            it.setDimAmount(0f)
-            if (bottom) it.setGravity(android.view.Gravity.BOTTOM)
-            if (blurEnabled && Build.VERSION.SDK_INT >= 31) it.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-        }
-        onDispose { }
-    }
-    LaunchedEffect(window, blurEnabled) {
-        val target = window ?: return@LaunchedEffect
-        var lastRadius = -1
-        androidx.compose.runtime.snapshotFlow { progress().coerceIn(0f, 1f) }.collect { p ->
-            runCatching {
-                target.setDimAmount(maxDim * p)
-                val radius = (maxBlur * p).toInt()
-                if (blurEnabled && Build.VERSION.SDK_INT >= 31 && radius != lastRadius) {
-                    target.attributes = target.attributes.apply { blurBehindRadius = radius }
-                    lastRadius = radius
-                }
-            }
-        }
-    }
-}
-
 internal val LocalGlassDialogDismiss = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
 
 @Composable
@@ -162,22 +127,36 @@ internal fun GlassDialog(
     dismissButton: (@Composable () -> Unit)? = null,
     text: @Composable () -> Unit,
 ) {
+    MarkFrameScene("对话框")
     val style = LocalStyleSpec.current.style
     if (style == UiStyle.MATERIAL) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = onDismissRequest,
             confirmButton = confirmButton,
             dismissButton = dismissButton,
-            title = { Text(title) },
-            text = text,
+            title = {
+                if (!LocalStyleSpec.current.legacy) WindowBlurBehind(36.dp)
+                Text(title)
+            },
+            text = { GlasmioWindow { capture -> Box(capture) { text() } } },
         )
         return
     }
-    val blur = rememberWindowBlurSupported()
+    if (miuixStyle()) {
+        MiuixDialog(onDismissRequest, title, confirmButton, dismissButton, text)
+        return
+    }
+    if (couiStyle()) {
+        CouiDialog(onDismissRequest, title, confirmButton, dismissButton, text)
+        return
+    }
+    val blur = popupBlurAvailable()
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < .5f
     val reduce = LocalReduceMotion.current
     val hyper = style == UiStyle.HYPEROS
+    val glasmio = glasmioPopupBackdrop()
+    val hostView = LocalView.current
     val appear = remember { Animatable(0f) }
     var closing by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -191,8 +170,9 @@ internal fun GlassDialog(
             }
         }
     }
-    LaunchedEffect(Unit) {
-        appear.animateTo(
+    var ready by remember { mutableStateOf(false) }
+    LaunchedEffect(ready) {
+        if (ready && !closing) appear.animateTo(
             1f,
             when {
                 reduce -> tween(160)
@@ -202,15 +182,20 @@ internal fun GlassDialog(
             },
         )
     }
-    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-      TvFocusHost(LocalIsTv.current) {
-        DialogWindowLook(blur, bottom = hyper) { appear.value }
+    Dialog(onDismissRequest = dismiss, properties = StageDialogProperties) {
+      TvFocusHost(LocalIsTv.current) { GlasmioWindow { capture ->
+       DialogStage(
+           hostView, blur && glasmio == null, bottom = hyper,
+           dim = if (glasmio != null) (if (dark) .24f else .12f) else null,
+           leaving = closing,
+           onDismiss = dismiss, onReady = { ready = true }, progress = { appear.value },
+       ) {
         val corner = when (style) { UiStyle.COLOROS -> 26.dp; else -> 32.dp }
         val shape = RoundedCornerShape(corner)
         val pane = when {
-            LocalGlassTuning.current.blur <= 0f -> colors.surfaceContainer.copy(alpha = .97f)
+            !LocalPopupBlur.current -> colors.surfaceContainer.copy(alpha = .97f)
             style == UiStyle.IOS && blur -> if (dark) Color(0xFF2C2C2E).copy(alpha = .78f) else Color(0xFFF7F7F9).copy(alpha = .82f)
-            else -> colors.surfaceContainer
+            else -> paneColor(blur)
         }
         val density = androidx.compose.ui.platform.LocalDensity.current
         val rise = with(density) { 220.dp.toPx() }
@@ -218,13 +203,23 @@ internal fun GlassDialog(
         val paneScroll = rememberScrollState()
         Column(
             Modifier
+                .then(capture)
                 .padding(horizontal = if (hyper) 12.dp else 30.dp, vertical = if (hyper) 12.dp else 24.dp)
                 .then(if (hyper) Modifier.navigationBarsPadding() else Modifier)
                 .widthIn(max = if (hyper) 520.dp else 400.dp)
                 .fillMaxWidth()
-                .graphicsLayer {
+                .blockStageTaps()
+                .then(if (glasmio != null) Modifier.glasmioPanel(glasmio, hostView, 34.dp, settled = { !appear.isRunning && appear.value == 1f }) {
                     val p = appear.value
-                    alpha = p.coerceIn(0f, 1f)
+                    alpha = stageAlpha(p)
+                    if (!reduce && !closing) {
+                        val s = 1.12f - .12f * p
+                        scaleX = s
+                        scaleY = s
+                    }
+                } else Modifier.graphicsLayer {
+                    val p = appear.value
+                    alpha = stageAlpha(p)
                     if (!reduce) {
                         when (style) {
                             UiStyle.IOS -> if (!closing) {
@@ -243,7 +238,7 @@ internal fun GlassDialog(
                 }
                 .shadow(if (style == UiStyle.IOS) 0.dp else 24.dp, shape, ambientColor = Color.Black.copy(alpha = .25f), spotColor = Color.Black.copy(alpha = .25f))
                 .clip(shape)
-                .background(pane)
+                .background(pane))
                 .heightIn(max = paneMax)
                 .verticalScroll(paneScroll)
                 .padding(top = 22.dp),
@@ -294,7 +289,8 @@ internal fun GlassDialog(
             }
             }
         }
-      }
+       }
+      } }
     }
 }
 
@@ -304,6 +300,8 @@ internal fun GlassTextButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     destructive: Boolean = false,
+    /** iOS 风格下把文字换成小菊花，其它风格照常显示 [content] */
+    loading: Boolean = false,
     content: @Composable RowScope.() -> Unit,
 ) {
     val style = LocalStyleSpec.current.style
@@ -325,19 +323,24 @@ internal fun GlassTextButton(
     val haptics = rememberHaptics()
     val interaction = remember { MutableInteractionSource() }
     val press = rememberPressProgress(interaction)
-    val textAction = inDialog && style == UiStyle.COLOROS
+    val coui = couiStyle()
+    val textAction = inDialog && style == UiStyle.COLOROS && !coui
+    // iOS 里删除这类按钮是灰底红字，不是整块红
+    val iosDanger = destructive && iosLook()
     val fill = when {
         textAction -> Color.Transparent
+        iosDanger -> colors.onSurface.copy(alpha = if (dark) .14f else .075f)
         emphasis && destructive -> colors.error
-        emphasis -> colors.primary
-        style == UiStyle.HYPEROS -> colors.surfaceContainerHigh
+        emphasis -> controlAccent()
+        style == UiStyle.HYPEROS -> if (LocalOnGlass.current) colors.onSurface.copy(alpha = if (dark) .12f else .07f) else colors.surfaceContainerHigh
         else -> colors.onSurface.copy(alpha = if (dark) .14f else .075f)
     }
     val ink = when {
         textAction && destructive -> colors.error
         textAction -> if (emphasis) colors.primary else colors.onSurface
+        iosDanger -> destructiveColor()
         emphasis && destructive -> colors.onError
-        emphasis -> colors.onPrimary
+        emphasis -> onControlAccent()
         destructive -> colors.error
         style == UiStyle.IOS && !inDialog -> colors.primary
         else -> colors.onSurface
@@ -348,7 +351,65 @@ internal fun GlassTextButton(
         else -> 24.dp
     }
     val shape = RoundedCornerShape(corner)
-    val alpha by animateFloatAsState(if (enabled) 1f else .4f, tween(OlbyineTokens.Motion.quickMs), label = "text-button-enabled")
+    val spinning = loading && LocalGlasmio.current
+    val alpha by animateFloatAsState(if (enabled || spinning) 1f else .4f, tween(OlbyineTokens.Motion.quickMs), label = "text-button-enabled")
+    if (miuixStyle()) {
+        MiuixPressable(
+            onClick = onClick,
+            modifier = modifier.then(if (inDialog) Modifier.fillMaxWidth() else Modifier).graphicsLayer { this.alpha = alpha },
+            height = if (inDialog) 48.dp else 42.dp,
+            fill = fill,
+            enabled = enabled,
+            padding = if (inDialog) 12.dp else 18.dp,
+        ) {
+            CompositionLocalProvider(
+                LocalContentColor provides ink,
+                LocalTextStyle provides MaterialTheme.typography.labelLarge.copy(fontSize = if (inDialog) 16.sp else 14.sp, fontWeight = FontWeight.SemiBold),
+            ) { content() }
+        }
+        return
+    }
+    if (coui) {
+        CouiPressable(
+            onClick = onClick,
+            modifier = modifier.then(if (inDialog) Modifier.fillMaxWidth() else Modifier).graphicsLayer { this.alpha = alpha },
+            height = if (inDialog) 44.dp else 42.dp,
+            fill = fill,
+            ink = ink,
+            enabled = enabled,
+            padding = if (inDialog) 12.dp else 18.dp,
+            primary = emphasis,
+        ) {
+            CompositionLocalProvider(
+                LocalContentColor provides ink,
+                LocalTextStyle provides MaterialTheme.typography.labelLarge.copy(fontSize = if (inDialog) 16.sp else 14.sp, fontWeight = FontWeight.Medium),
+            ) { content() }
+        }
+        return
+    }
+    if (LocalGlasmio.current) {
+        val source = if (inDialog) null else controlGlassSource()
+        GlasmioPressable(
+            onClick = onClick,
+            modifier = modifier
+                .then(if (inDialog) Modifier.fillMaxWidth().height(48.dp) else Modifier.height(42.dp))
+                .graphicsLayer { this.alpha = alpha },
+            source = source,
+            enabled = enabled && !spinning,
+            accent = if (emphasis && !iosDanger && source != null) fill else null,
+            fill = fill,
+        ) {
+            CompositionLocalProvider(
+                LocalContentColor provides ink,
+                LocalTextStyle provides MaterialTheme.typography.labelLarge.copy(fontSize = if (inDialog) 16.sp else 14.sp, fontWeight = FontWeight.SemiBold),
+            ) {
+                BusyLabel(spinning, ink) {
+                    Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) { content() }
+                }
+            }
+        }
+        return
+    }
     Row(
         modifier
             .then(if (inDialog) Modifier.fillMaxWidth().then(if (textAction) Modifier.fillMaxHeight() else Modifier.height(48.dp)) else Modifier.height(42.dp))
@@ -362,7 +423,7 @@ internal fun GlassTextButton(
             .clip(shape)
             .background(fill)
             .then(
-                if (style == UiStyle.IOS && emphasis && !textAction) {
+                if (style == UiStyle.IOS && emphasis && !textAction && !iosLook()) {
                     Modifier.background(Brush.verticalGradient(0f to Color.White.copy(alpha = .18f), .55f to Color.Transparent))
                 } else Modifier,
             )
@@ -389,6 +450,18 @@ internal fun GlassTextButton(
     }
 }
 
+/** 面板松手后往下收时，触摸放给底下的页面。正在打开、手指还按着时不动 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PassTouchesWhenHiding(state: SheetState, touching: androidx.compose.runtime.State<Boolean>) {
+    val window = (LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window ?: return
+    LaunchedEffect(window, state) {
+        val hidden = androidx.compose.material3.SheetValue.Hidden
+        androidx.compose.runtime.snapshotFlow { state.targetValue }.first { it != hidden }
+        androidx.compose.runtime.snapshotFlow { state.targetValue == hidden && !touching.value }.collect(window::passTouches)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GlassBottomSheet(
@@ -398,6 +471,25 @@ internal fun GlassBottomSheet(
     protectContentScroll: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    MarkFrameScene("底部面板")
+    if (miuixStyle()) {
+        MiuixSheet(
+            onDismissRequest = onDismissRequest,
+            allowDismiss = !dismissBlocked || protectContentScroll,
+            contentModifier = if (protectContentScroll) Modifier.protectSheetContentScroll() else Modifier,
+            content = content,
+        )
+        return
+    }
+    if (couiStyle()) {
+        CouiSheet(
+            onDismissRequest = onDismissRequest,
+            allowDismiss = !dismissBlocked || protectContentScroll,
+            contentModifier = if (protectContentScroll) Modifier.protectSheetContentScroll() else Modifier,
+            content = content,
+        )
+        return
+    }
     val blocked = androidx.compose.runtime.rememberUpdatedState(dismissBlocked)
     val ownState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
@@ -427,19 +519,65 @@ internal fun GlassBottomSheet(
     }
     if (LocalStyleSpec.current.style == UiStyle.MATERIAL) {
         ModalBottomSheet(onDismissRequest = onDismissRequest, sheetState = state) {
-            Column(Modifier.heightIn(max = sheetMaxHeight()).then(contentScroll).onSizeChanged { anchored.intValue = it.height }) { content() }
+            if (!LocalStyleSpec.current.legacy) WindowBlurBehind(36.dp)
+            GlasmioWindow { capture ->
+                Column(capture.heightIn(max = sheetMaxHeight()).then(contentScroll).onSizeChanged { anchored.intValue = it.height }) { content() }
+            }
         }
         return
     }
-    val blur = rememberWindowBlurSupported()
+    val blur = popupBlurAvailable()
     val colors = MaterialTheme.colorScheme
     val shown = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val glasmio = glasmioPopupBackdrop()
+    if (glasmio != null) {
+        val sourceView = LocalView.current
+        val insets = androidx.compose.material3.BottomSheetDefaults.modalWindowInsets.only(androidx.compose.foundation.layout.WindowInsetsSides.Bottom)
+        ModalBottomSheet(
+            onDismissRequest = onDismissRequest,
+            sheetState = state,
+            shape = androidx.compose.ui.graphics.RectangleShape,
+            containerColor = Color.Transparent,
+            contentColor = colors.onSurface,
+            tonalElevation = 0.dp,
+            scrimColor = Color.Black.copy(alpha = if (colors.background.luminance() < .5f) .30f else .16f),
+            dragHandle = null,
+            // 玻璃要铺到导航条底下，避让交给面板里面的内容
+            contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        ) {
+            PassTouchesWhenHiding(state, touching)
+            GlasmioWindow { capture ->
+                Box(capture.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .glasmioSheet(glasmio, sourceView, 36.dp) { shown.floatValue }
+                            .windowInsetsPadding(insets),
+                    ) {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(width = 36.dp, height = 5.dp).clip(CircleShape).background(colors.onSurface.copy(alpha = .28f)))
+                        }
+                        Column(
+                            Modifier
+                                .heightIn(max = sheetMaxHeight() - 8.dp)
+                                .then(contentScroll)
+                                .onSizeChanged { size -> anchored.intValue = size.height }
+                                .onGloballyPositioned { shown.floatValue = it.positionInRoot().y },
+                        ) {
+                            CompositionLocalProvider(LocalOnGlass provides true) { content() }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = state,
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-        // 面板几乎不透明：窗口模糊只是衬底，下面的播放按钮、歌词不能透上来
-        containerColor = colors.surfaceContainerHigh.copy(alpha = if (!blur) .98f else if (colors.background.luminance() < .5f) .93f else .95f),
+        containerColor = if (LocalStyleSpec.current.legacy) {
+            colors.surfaceContainerHigh.copy(alpha = if (!blur) .98f else if (colors.background.luminance() < .5f) .93f else .95f)
+        } else paneColor(blur),
         contentColor = colors.onSurface,
         tonalElevation = 0.dp,
         scrimColor = Color.Black.copy(alpha = .24f),
@@ -450,9 +588,9 @@ internal fun GlassBottomSheet(
         },
     ) {
         if (blur) WindowBlurBehind(radius = 36.dp) { shown.floatValue }
+        GlasmioWindow { capture ->
         Column(
-            Modifier
-                .heightIn(max = sheetMaxHeight())
+            capture.heightIn(max = sheetMaxHeight())
                 .then(contentScroll)
                 .onSizeChanged { size -> anchored.intValue = size.height }
                 .onGloballyPositioned { coordinates ->
@@ -464,6 +602,7 @@ internal fun GlassBottomSheet(
         ) {
             androidx.compose.runtime.CompositionLocalProvider(LocalOnGlass provides true) { content() }
         }
+        }
     }
 }
 
@@ -473,19 +612,28 @@ internal fun GlassCheck(checked: Boolean, onCheckedChange: (Boolean) -> Unit, mo
         androidx.compose.material3.Checkbox(checked, onCheckedChange, modifier)
         return
     }
+    if (miuixStyle()) {
+        MiuixCheck(checked, onCheckedChange, modifier)
+        return
+    }
+    if (couiStyle()) {
+        CouiCheck(checked, onCheckedChange, modifier)
+        return
+    }
     val colors = MaterialTheme.colorScheme
     val on by animateFloatAsState(if (checked) 1f else 0f, spring(dampingRatio = .8f, stiffness = 700f), label = "glass-check")
+    val accent = controlAccent()
     Box(
         modifier
             .padding(10.dp)
             .size(22.dp)
             .clip(CircleShape)
-            .background(lerp(colors.onSurface.copy(alpha = .08f), colors.primary, on))
-            .border(1.5.dp, lerp(colors.onSurfaceVariant.copy(alpha = .5f), colors.primary, on), CircleShape)
+            .background(lerp(colors.onSurface.copy(alpha = .08f), accent, on))
+            .border(1.5.dp, lerp(colors.onSurfaceVariant.copy(alpha = .5f), accent, on), CircleShape)
             .clickable(role = Role.Checkbox) { onCheckedChange(!checked) },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
+        StyledIcon(
             Icons.Rounded.Check,
             null,
             Modifier.size(15.dp).graphicsLayer {
@@ -493,7 +641,7 @@ internal fun GlassCheck(checked: Boolean, onCheckedChange: (Boolean) -> Unit, mo
                 scaleX = .4f + .6f * on
                 scaleY = .4f + .6f * on
             },
-            tint = colors.onPrimary,
+            tint = onControlAccent(),
         )
     }
 }
@@ -508,6 +656,9 @@ internal fun GlassTextField(
     minLines: Int = 1,
     maxLines: Int = if (minLines > 1) 10 else 1,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: androidx.compose.foundation.text.KeyboardActions = androidx.compose.foundation.text.KeyboardActions.Default,
+    placeholder: String? = null,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
 ) {
     var reveal by remember { mutableStateOf(false) }
     if (LocalStyleSpec.current.style == UiStyle.MATERIAL) {
@@ -515,6 +666,9 @@ internal fun GlassTextField(
             value = value,
             onValueChange = onValueChange,
             label = { Text(label) },
+            placeholder = placeholder?.let { { Text(it, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) } },
+            leadingIcon = icon?.let { { StyledIcon(it, null) } },
+            keyboardActions = keyboardActions,
             singleLine = maxLines == 1,
             minLines = minLines,
             maxLines = maxLines,
@@ -527,10 +681,20 @@ internal fun GlassTextField(
         )
         return
     }
+    if (miuixStyle()) {
+        MiuixInput(value, onValueChange, label, modifier, password, minLines, maxLines, keyboardOptions, keyboardActions, placeholder, icon)
+        return
+    }
+    if (couiStyle()) {
+        CouiInput(value, onValueChange, label, modifier, password, minLines, maxLines, keyboardOptions, keyboardActions, placeholder, icon)
+        return
+    }
     val colors = MaterialTheme.colorScheme
     var focused by remember { mutableStateOf(false) }
-    val rim by animateColorAsState(if (focused) colors.primary else colors.onSurface.copy(alpha = .12f), tween(180), label = "field-rim")
-    val shape = RoundedCornerShape(16.dp)
+    // iOS 的输入框是一块灰底，不描边，聚焦时只有光标是蓝的
+    val ios = iosLook()
+    val rim by animateColorAsState(if (ios) Color.Transparent else if (focused) colors.primary else colors.onSurface.copy(alpha = .12f), tween(180), label = "field-rim")
+    val shape = RoundedCornerShape(if (ios) 22.dp else 16.dp)
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -539,20 +703,25 @@ internal fun GlassTextField(
         minLines = minLines,
         maxLines = maxLines,
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-        cursorBrush = SolidColor(colors.primary),
+        cursorBrush = SolidColor(controlAccent()),
         visualTransformation = if (password && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = if (password) keyboardOptions.copy(keyboardType = KeyboardType.Password) else keyboardOptions,
+        keyboardActions = keyboardActions,
         decorationBox = { inner ->
             Row(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = 58.dp)
                     .clip(shape)
-                    .background(colors.onSurface.copy(alpha = .06f))
+                    .background(colors.onSurface.copy(alpha = if (ios) .09f else .06f))
                     .border(if (focused) 1.5.dp else 1.dp, rim, shape)
                     .padding(start = 16.dp, end = if (password) 4.dp else 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (icon != null) {
+                    StyledIcon(icon, null, Modifier.size(22.dp), tint = colors.onSurfaceVariant)
+                    Spacer(Modifier.width(12.dp))
+                }
                 Column(Modifier.weight(1f).padding(vertical = 9.dp)) {
                     AnimatedVisibility(
                         visible = focused || value.isNotEmpty(),
@@ -562,13 +731,16 @@ internal fun GlassTextField(
                         Text(
                             label,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (focused) colors.primary else colors.onSurfaceVariant,
+                            color = if (focused && !ios) colors.primary else colors.onSurfaceVariant,
                             maxLines = 1,
                         )
                     }
                     Box {
                         if (value.isEmpty() && !focused) {
                             Text(label, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant.copy(alpha = .85f), maxLines = 1)
+                        }
+                        if (value.isEmpty() && focused && placeholder != null) {
+                            Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant.copy(alpha = .6f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
                         inner()
                     }

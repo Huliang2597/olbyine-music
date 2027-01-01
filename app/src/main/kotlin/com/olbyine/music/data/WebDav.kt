@@ -4,14 +4,19 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -23,7 +28,7 @@ import java.net.URLDecoder
 import java.security.KeyStore
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -47,11 +52,6 @@ data class WebDavEntry(
 
 class WebDavRepository(context: Context) {
     private val preferences = context.getSharedPreferences("webdav", Context.MODE_PRIVATE)
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
     private val _servers = MutableStateFlow(readServers())
     val servers: StateFlow<List<WebDavServer>> = _servers.asStateFlow()
 
@@ -77,6 +77,9 @@ class WebDavRepository(context: Context) {
 
     fun passwordOf(id: String): String? = password(id)
 
+    /** 这个地址是不是在某台已添加的服务器上 */
+    fun owns(url: String): Boolean = _servers.value.any { url.startsWith(it.baseUrl, ignoreCase = true) }
+
     fun headersFor(url: String): Map<String, String> {
         val server = _servers.value.firstOrNull { url.startsWith(it.baseUrl, ignoreCase = true) } ?: return emptyMap()
         val password = password(server.id) ?: return emptyMap()
@@ -92,10 +95,10 @@ class WebDavRepository(context: Context) {
         list(normalizeUrl(server.baseUrl), server.username.trim(), password ?: password(server.id).orEmpty()).size
     }
 
-    suspend fun list(server: WebDavServer, url: String = server.baseUrl): List<WebDavEntry> =
-        list(url, server.username, password(server.id).orEmpty())
+    suspend fun list(server: WebDavServer, url: String = server.baseUrl, connects: Int = 1): List<WebDavEntry> =
+        list(url, server.username, password(server.id).orEmpty(), connects)
 
-    private suspend fun list(url: String, username: String, password: String): List<WebDavEntry> = withContext(Dispatchers.IO) {
+    private suspend fun list(url: String, username: String, password: String, connects: Int = 1): List<WebDavEntry> = withContext(Dispatchers.IO) {
         val folder = if (url.endsWith("/")) url else "$url/"
         val request = Request.Builder()
             .url(folder)
@@ -103,7 +106,7 @@ class WebDavRepository(context: Context) {
             .header("Depth", "1")
             .apply { if (username.isNotBlank()) header("Authorization", Credentials.basic(username, password, Charsets.UTF_8)) }
             .build()
-        client.newCall(request).execute().use { response ->
+        RemoteHttp.call(request, connects) { response ->
             when (response.code) {
                 401 -> error("用户名或密码不对")
                 403 -> error("没有访问这个文件夹的权限")
@@ -119,34 +122,55 @@ class WebDavRepository(context: Context) {
 
     suspend fun collectAudio(server: WebDavServer, url: String, maxDepth: Int = 8, onFound: (Int) -> Unit = {}): List<WebDavAudio> {
         val result = mutableListOf<WebDavAudio>()
-        val queue = ArrayDeque<Pair<String, Int>>().apply { add(url to 0) }
-        while (queue.isNotEmpty() && result.size < MAX_FILES) {
-            val (folder, depth) = queue.removeFirst()
-            val entries = if (depth == 0) list(server, folder) else runCatching { list(server, folder) }.getOrNull() ?: continue
-            val lyrics = entries.filter { !it.directory && it.name.substringAfterLast('.', "").lowercase(Locale.ROOT) in LYRIC_EXTENSIONS }
-                .associateBy { it.name.substringBeforeLast('.').lowercase(Locale.ROOT) }
-            val folderPath = "WebDAV · ${server.name}" + decode(folder.removePrefix(server.baseUrl).trimEnd('/')).let { if (it.isBlank()) "" else "/$it" }
-            for (entry in entries) {
-                if (entry.directory) {
-                    if (depth < maxDepth && !entry.name.startsWith(".")) queue.add(entry.url to depth + 1)
-                } else if (MusicLibraryRepository.isSupportedAudio(entry.name, entry.contentType)) {
-                    result += WebDavAudio(
-                        entry = entry,
-                        folderId = "webdav:${server.id}:${folder.removePrefix(server.baseUrl)}",
-                        folderPath = folderPath,
-                        lyricUrl = lyrics[entry.name.substringBeforeLast('.').lowercase(Locale.ROOT)]?.url,
-                    )
-                }
+        val found = AtomicInteger(0)
+        val gate = Semaphore(SCAN_PARALLELISM)
+        var level = listOf(url)
+        var depth = 0
+        // 一层一层往下，同一层的文件夹同时读；结果仍按文件夹顺序排
+        while (level.isNotEmpty() && result.size < MAX_FILES) {
+            val pages = coroutineScope {
+                level.map { folder ->
+                    async(Dispatchers.IO) {
+                        gate.withPermit {
+                            val entries = if (depth == 0) list(server, folder, connects = 4) else try {
+                                list(server, folder, connects = 4)
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (_: Exception) {
+                                emptyList()
+                            }
+                            audioIn(server, folder, entries).also { onFound(found.addAndGet(it.size)) } to
+                                entries.filter { it.directory && !it.name.startsWith(".") }.map(WebDavEntry::url)
+                        }
+                    }
+                }.awaitAll()
             }
-            onFound(result.size)
+            pages.forEach { result += it.first }
+            level = if (depth < maxDepth) pages.flatMap { it.second }.distinct() else emptyList()
+            depth++
         }
         return result
+    }
+
+    private fun audioIn(server: WebDavServer, folder: String, entries: List<WebDavEntry>): List<WebDavAudio> {
+        val lyrics = entries.filter { !it.directory && it.name.substringAfterLast('.', "").lowercase(Locale.ROOT) in LYRIC_EXTENSIONS }
+            .associateBy { it.name.substringBeforeLast('.').lowercase(Locale.ROOT) }
+        val folderPath = "WebDAV · ${server.name}" + decode(folder.removePrefix(server.baseUrl).trimEnd('/')).let { if (it.isBlank()) "" else "/$it" }
+        return entries.filter { !it.directory && MusicLibraryRepository.isSupportedAudio(it.name, it.contentType) }.map { entry ->
+            WebDavAudio(
+                entry = entry,
+                folderId = "webdav:${server.id}:${folder.removePrefix(server.baseUrl)}",
+                folderPath = folderPath,
+                lyricUrl = lyrics[entry.name.substringBeforeLast('.').lowercase(Locale.ROOT)]?.url,
+            )
+        }
     }
 
     private fun parseMultistatus(xml: String, requestUrl: String): List<WebDavEntry> {
         val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }.newPullParser()
         parser.setInput(xml.reader())
         val entries = mutableListOf<WebDavEntry>()
+        val dates = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
         var href: String? = null
         var name: String? = null
         var directory = false
@@ -178,7 +202,7 @@ class WebDavRepository(context: Context) {
                         "getcontentlength" -> size = value.toLongOrNull() ?: size
                         "getcontenttype" -> if (value.isNotBlank()) type = value
                         "getlastmodified" -> modified = runCatching {
-                            java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).parse(value)?.time ?: 0L
+                            dates.parse(value)?.time ?: 0L
                         }.getOrDefault(0L)
                         "propstat" -> inPropstat = false
                         "response" -> {
@@ -253,6 +277,7 @@ class WebDavRepository(context: Context) {
         private const val KEY_PASSWORD = "password_"
         private const val KEY_ALIAS = "olbyine_webdav"
         private const val MAX_FILES = 20_000
+        private const val SCAN_PARALLELISM = 6
         private val LYRIC_EXTENSIONS = setOf("lrc", "elrc", "yrc", "ttml")
         private const val PROPFIND_BODY = """<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getcontenttype/><d:getlastmodified/></d:prop></d:propfind>"""

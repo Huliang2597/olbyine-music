@@ -17,7 +17,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.VerticalAlignTop
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,7 +28,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,14 +58,14 @@ internal fun ListenTogetherQueueContent(controller: ListenTogetherController, st
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GlassTextButton(onClick = { history = false }) { Text("正在听", fontWeight = if (!history) FontWeight.Bold else FontWeight.Normal, color = if (!history) colors.primary else colors.onSurfaceVariant) }
-            GlassTextButton(onClick = { history = true }) { Text("听过的", fontWeight = if (history) FontWeight.Bold else FontWeight.Normal, color = if (history) colors.primary else colors.onSurfaceVariant) }
+            GlassTextButton(onClick = { history = false }) { Text("正在听", fontWeight = if (!history) FontWeight.Bold else FontWeight.Normal, color = if (!history) controlAccent() else colors.onSurfaceVariant) }
+            GlassTextButton(onClick = { history = true }) { Text("听过的", fontWeight = if (history) FontWeight.Bold else FontWeight.Normal, color = if (history) controlAccent() else colors.onSurfaceVariant) }
         }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (!history) {
                 item("now-header") {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("大家正在听", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("大家正在听", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = titleWeight(FontWeight.SemiBold))
                         PillButton("推荐歌曲", { controller.showPanel("recommend") }, style = PillStyle.TONAL, enabled = ready, height = 36.dp)
                     }
                 }
@@ -77,14 +75,14 @@ internal fun ListenTogetherQueueContent(controller: ListenTogetherController, st
                     if (current != null) {
                         val track = (currentTrack ?: state.currentRoomTrack)?.takeIf { it.id == "ncm:${current.songId}" }
                         val entry = known ?: MultiRoomQueueEntry(current, track?.title ?: "正在读取房间歌曲…", track?.artist.orEmpty(), track?.artworkUrl.orEmpty(), "", false, false, null)
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.onSurface.copy(alpha = .045f)).padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(Modifier.fillMaxWidth().clip(softCorner(16.dp)).background(colors.onSurface.copy(alpha = .045f)).padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             ListenTogetherQueueSong(entry, recommenderName(current, known?.recommender.orEmpty(), state), Modifier.weight(1f))
                             GhostIconButton(Icons.Rounded.ThumbUp, "赞当前歌曲，${room.playback.likeCount}", controller::like, size = 42.dp, iconSize = 21.dp, enabled = ready)
                         }
                     } else Text("房间暂时没有正在播放的歌曲", style = MaterialTheme.typography.bodySmall)
                 }
                 item("waiting-header") {
-                    Text("即将播放 · ${maxOf(room.playback?.waitSongCount ?: 0, waiting.size)}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+                    Text("即将播放 · ${maxOf(room.playback?.waitSongCount ?: 0, waiting.size)}", style = MaterialTheme.typography.titleSmall, fontWeight = titleWeight(FontWeight.SemiBold), modifier = Modifier.padding(top = 6.dp))
                 }
             }
             if (state.error != null) item("error") {
@@ -103,7 +101,7 @@ internal fun ListenTogetherQueueContent(controller: ListenTogetherController, st
             }
             if (loading) item("loading") {
                 Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    OlbyineSpinner(Modifier.size(16.dp), strokeWidth = 2.dp)
                     Text("正在读取${if (history) "听歌记录" else "待播列表"}…", style = MaterialTheme.typography.bodySmall)
                 }
             }

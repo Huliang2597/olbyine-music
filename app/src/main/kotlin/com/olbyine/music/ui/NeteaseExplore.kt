@@ -2,6 +2,10 @@
 
 package com.olbyine.music.ui
 
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.material.icons.rounded.Leaderboard
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.DynamicFeed
@@ -73,7 +77,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.isTraversalGroup
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -213,7 +216,7 @@ private sealed interface LoadPhase {
 
 @Composable
 internal fun NeteaseCoverCard(playlist: NeteasePlaylistSummary, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(6.dp)) {
+    LibraryCard(modifier.clip(softCorner(18.dp)).clickable(onClick = onClick), corner = 18.dp) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             UrlImage(
                 playlist.coverUrl?.let { "$it?param=1024y1024" },
@@ -229,10 +232,10 @@ internal fun NeteaseCoverCard(playlist: NeteasePlaylistSummary, onClick: () -> U
                 )
             }
         }
-        Text(playlist.name, Modifier.padding(start = 2.dp, top = 7.dp), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(playlist.name, Modifier.padding(start = 2.dp, top = 7.dp), style = libraryTitleStyle(), maxLines = 2, overflow = TextOverflow.Ellipsis)
         val sub = listOf(playlist.note, playlist.creator).firstOrNull { it.isNotBlank() }
         if (sub != null) {
-            Text(sub, Modifier.padding(start = 2.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sub, Modifier.padding(start = 2.dp), style = librarySummaryStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -266,10 +269,31 @@ internal fun NeteaseDiscover(client: NeteaseClient, signedIn: Boolean, bottomPad
         }
     }
     LaunchedEffect(category) { loadMore() }
+    val refresh: () -> Unit = {
+        if (signedIn) retryRecommended()
+        if (!squareLoading) {
+            squareLoading = true
+            squareError = null
+            scope.launch {
+                try {
+                    val page = client.categoryPlaylists(category, 0)
+                    square.clear()
+                    square += page.distinctBy { it.id }
+                    squareEnd = page.isEmpty()
+                } catch (error: Throwable) {
+                    if (error is CancellationException) throw error
+                    squareError = error.message ?: "加载失败"
+                }
+                squareLoading = false
+            }
+        }
+    }
     val hotCategories = remember(categories.value) {
         listOf("全部") + categories.value.orEmpty().flatMap { it.second }.take(14)
     }
+    PullRefresh(recommended.loading || squareLoading, refresh, LocalNcmHomeTop.current) {
     LazyVerticalGrid(
+        overscrollEffect = pageOverscroll(),
         columns = GridCells.Adaptive(140.dp),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = LocalNcmHomeTop.current, bottom = bottomPadding + 24.dp),
@@ -325,10 +349,11 @@ internal fun NeteaseDiscover(client: NeteaseClient, signedIn: Boolean, bottomPad
             item(span = { GridItemSpan(maxLineSpan) }, key = "square-state") { LoadingOrError(squareLoading, squareError, loadMore) }
         }
     }
+    }
     if (showAllCategories) {
         GlassBottomSheet(onDismissRequest = { showAllCategories = false }) {
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 560.dp).padding(horizontal = 20.dp)) {
-                item { Text("歌单分类", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) }
+            LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp).padding(horizontal = 20.dp)) {
+                item { Text("歌单分类", style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold)) }
                 categories.value.orEmpty().forEach { (group, names) ->
                     item(key = group) {
                         Overline(group, Modifier.padding(top = 16.dp, bottom = 8.dp))
@@ -349,14 +374,14 @@ private fun FlowChips(names: List<String>, selected: String, onSelect: (String) 
     ) {
         names.forEach { name ->
             val on = name == selected
-            Text(
+            if (miuixStyle() || couiStyle()) VendorChip(name, on) { onSelect(name) }
+            else Text(
                 name,
-                Modifier.clip(CircleShape)
-                    .background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = .07f))
+                Modifier.glassPlate(if (on) controlAccent() else MaterialTheme.colorScheme.onSurface.copy(alpha = .07f), shape = CircleShape, live = false)
                     .clickable { onSelect(name) }
                     .padding(horizontal = 14.dp, vertical = 7.dp),
                 style = MaterialTheme.typography.labelLarge,
-                color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                color = if (on) onControlAccent() else MaterialTheme.colorScheme.onSurface,
             )
         }
     }
@@ -366,7 +391,7 @@ private fun FlowChips(names: List<String>, selected: String, onSelect: (String) 
 private fun DailyCard(onClick: () -> Unit) {
     val day = remember { SimpleDateFormat("dd", Locale.CHINA).format(Date()) }
     Row(
-        Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(24.dp))
+        Modifier.fillMaxWidth().padding(top = 6.dp).clip(softCorner(24.dp))
             .background(Brush.linearGradient(listOf(NeteaseRed, Color(0xFFB0213A))))
             .clickable(onClick = onClick)
             .padding(18.dp),
@@ -377,7 +402,7 @@ private fun DailyCard(onClick: () -> Unit) {
         }
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
-            Text("每日推荐", style = MaterialTheme.typography.titleLarge, color = Color.White, fontWeight = FontWeight.SemiBold)
+            Text("每日推荐", style = MaterialTheme.typography.titleLarge, color = Color.White, fontWeight = titleWeight(FontWeight.SemiBold))
             Text("根据你的口味，每天 6:00 更新", style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = .85f))
         }
     }
@@ -387,7 +412,9 @@ private fun DailyCard(onClick: () -> Unit) {
 internal fun NeteaseCharts(client: NeteaseClient, bottomPadding: Dp, onOpen: (NeteasePlaylistSummary) -> Unit) {
     val (charts, retry) = rememberLoad(Unit) { client.charts() }
     val list = charts.value.orEmpty()
+    PullRefresh(charts.loading, retry, LocalNcmHomeTop.current) {
     LazyVerticalGrid(
+        overscrollEffect = pageOverscroll(),
         columns = GridCells.Adaptive(140.dp),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = LocalNcmHomeTop.current, bottom = bottomPadding + 24.dp),
@@ -403,6 +430,7 @@ internal fun NeteaseCharts(client: NeteaseClient, bottomPadding: Dp, onOpen: (Ne
             item(span = { GridItemSpan(maxLineSpan) }, key = "more") { Overline("精选榜与全球榜", itemMotion().padding(start = 6.dp, top = 14.dp)) }
             itemsIndexed(list.drop(4), key = { _, it -> "m${it.id}" }) { _, chart -> NeteaseCoverCard(chart, { onOpen(chart) }, itemMotion()) }
         }
+    }
     }
 }
 
@@ -473,36 +501,42 @@ internal fun NeteaseSearch(
     // 搜索框和分类标签浮在列表上面，列表滚到它们下面时逐级变模糊（和首页顶栏一样），不再在标签下沿一刀切
     val homeTop = LocalNcmHomeTop.current
     val headerShown = LocalNcmHeaderShown.current
-    val listSource = rememberBackdropSource()
+    val couiHeader = rememberCouiPageSource()
+    val listSource = if (couiHeader == null) rememberBackdropSource() else null
+    OfferBarSource(listSource, depth = 2)
     var controlsPx by remember { mutableStateOf(0) }
     val controlsHeight = with(androidx.compose.ui.platform.LocalDensity.current) { controlsPx.toDp() }
     val listTop = homeTop + controlsHeight
+    val listTopPx = with(androidx.compose.ui.platform.LocalDensity.current) { listTop.toPx() }
     val showSuggest = input.isNotBlank() && input.trim() != keyword && suggestions.isNotEmpty()
     val showResults = !(showSuggest || keyword.isBlank())
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < .5f
     val blurTint = colors.background.copy(alpha = if (LocalPageBackdrop.current) (if (dark) .52f else .58f) else (if (dark) .80f else .84f))
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().backdropSource(listSource)) {
+    val scrollEdge = scrollEdgeBar()
+    val underHeader = rememberUnderHeader("$showResults/$type/$keyword")
+    BounceUnder(underHeader.bounce) {
+    Column(Modifier.fillMaxSize().then(if (scrollEdge) Modifier.nestedScroll(underHeader.connection) else Modifier)
+        .glassLayer(listSource).couiDockSource(couiHeader).sharedRaster(listSource, couiHeader != null)) {
         if (showSuggest || keyword.isBlank()) {
             if (showSuggest) {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, top = listTop, end = 10.dp, bottom = bottomPadding + 24.dp)) {
+                LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), contentPadding = keyboardPadding(start = 10.dp, top = listTop, end = 10.dp, bottom = bottomPadding + 24.dp)) {
                     items(suggestions, key = { "sg$it" }) { suggestion ->
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { submit(suggestion) }
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        LibraryListRow(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { submit(suggestion) },
+                            PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                         ) {
                             StyledIcon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.width(12.dp))
-                            Text(suggestion, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            Text(suggestion, style = libraryTitleStyle(), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
                     }
                 }
                 return@Column
             }
             val words = hot.value.orEmpty()
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = listTop, bottom = bottomPadding + 24.dp)) {
+            LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), contentPadding = keyboardPadding(top = listTop, bottom = bottomPadding + 24.dp)) {
                 if (recent.isNotEmpty()) {
                     item(key = "recent-title") {
                         Row(
@@ -512,7 +546,11 @@ internal fun NeteaseSearch(
                             StyledIcon(Icons.Rounded.History, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.width(6.dp))
                             Text("搜索历史", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                            Text(
+                            if (vendorSettings()) GlassTextButton(onClick = {
+                                history.clear()
+                                recent = emptyList()
+                            }) { Text("清空") }
+                            else Text(
                                 "清空",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -540,9 +578,14 @@ internal fun NeteaseSearch(
             }
             return@Column
         }
+        val resultState = androidx.compose.runtime.key(type, keyword) { androidx.compose.foundation.lazy.rememberLazyListState() }
+        val currentAt = if (type == SearchType.SONG && currentTrackId != null) songs.indexOfFirst { NeteaseSong.trackId(it.id) == currentTrackId } else -1
+        LocatableList(resultState, currentAt, bottomPadding) {
         LazyColumn(
-            Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 10.dp, top = listTop, end = 10.dp, bottom = bottomPadding + 24.dp),
+            overscrollEffect = pageOverscroll(),
+            modifier = Modifier.fillMaxSize(),
+            state = resultState,
+            contentPadding = keyboardPadding(start = 10.dp, top = listTop, end = 10.dp, bottom = bottomPadding + 24.dp),
         ) {
             when (type) {
                 SearchType.SONG -> itemsIndexed(songs, key = { index, it -> "s$index:${it.id}" }) { index, song ->
@@ -550,34 +593,34 @@ internal fun NeteaseSearch(
                     MotionItem { NeteaseSongRow(song, currentTrackId == NeteaseSong.trackId(song.id)) { onPlay(songs.toList(), index) } }
                 }
                 SearchType.ARTIST -> itemsIndexed(artists, key = { index, it -> "a$index:${it.id}" }) { _, artist ->
-                    Row(
+                    LibraryListRow(
                         itemMotion().fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable {
                             onOpen(NeteasePlaylistSummary(artist.id, artist.name + " · 热门歌曲", artist.pictureUrl, 50, artist.name, false, false, kind = NeteaseCollectionKind.ARTIST))
-                        }.padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        },
+                        PaddingValues(8.dp),
                     ) {
                         UrlImage(artist.pictureUrl, Modifier.size(52.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest))
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(artist.name, style = MaterialTheme.typography.titleSmall)
-                            Text("${artist.albumCount} 张专辑", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(artist.name, style = libraryTitleStyle())
+                            Text("${artist.albumCount} 张专辑", style = librarySummaryStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
                 else -> itemsIndexed(collections, key = { index, it -> "c$index:${it.id}" }) { index, collection ->
                     if (index >= collections.size - 6) LaunchedEffect(collections.size) { loadMore() }
-                    Row(
-                        itemMotion().fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onOpen(collection) }.padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    LibraryListRow(
+                        itemMotion().fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onOpen(collection) },
+                        PaddingValues(8.dp),
                     ) {
                         UrlImage(collection.coverUrl?.let { "$it?param=200y200" }, Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest))
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(collection.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(collection.name, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 listOfNotNull("${collection.trackCount} 首", collection.creator.takeIf { it.isNotBlank() }, collection.note.takeIf { it.isNotBlank() },
                                     collection.playCount.takeIf { it > 0 }?.let { "播放 " + playCountLabel(it) }).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall,
+                                style = librarySummaryStyle(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -596,8 +639,22 @@ internal fun NeteaseSearch(
                 }
             }
         }
+        }
     }
-    if (controlsPx > 0) {
+    }
+    if (controlsPx > 0 && couiHeader != null) {
+        CouiTopFrost(
+            couiHeader, Modifier.fillMaxWidth().height(listTop + 28.dp),
+            reveal = headerShown,
+        )
+    } else if (controlsPx > 0 && listSource != null && scrollEdge) {
+        val reveal = rememberHeaderReveal(underHeader.covered)
+        ScrollEdge(
+            listSource, listTop, WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
+            progress = { reveal() * headerShown() },
+            shift = { -listTopPx * (1f - headerShown()) },
+        )
+    } else if (controlsPx > 0 && listSource != null) {
         // 从屏幕顶端一直盖到搜索栏下方 28dp：和首页顶栏的模糊连成一整片，顶栏下沿不再有一道接缝；
         // 顶栏收起时跟着一起收
         Box(
@@ -606,6 +663,7 @@ internal fun NeteaseSearch(
                 .gradualBlur(listSource, BlurEdge.TOP, strength = 22.dp, layers = 5, tint = blurTint, solid = listTop * .7f, reveal = headerShown),
         )
     }
+    GlassFrom(listSource) {
     Column(
         Modifier.fillMaxWidth().padding(top = homeTop).onSizeChanged { controlsPx = it.height }
             .graphicsLayer {
@@ -622,8 +680,12 @@ internal fun NeteaseSearch(
             Spacer(Modifier.width(8.dp))
             PillButton("搜索", { submit(input) }, enabled = input.isNotBlank(), height = 42.dp)
         }
-        if (showResults) PillTabs(SearchType.entries.map { it to it.label }, type, { type = it }, Modifier.padding(vertical = 10.dp))
+        if (showResults) SearchScopes(
+            SearchType.entries.map { it to it.label }, type, { type = it },
+            Modifier.padding(vertical = if (couiHeader != null) 2.dp else 10.dp), couiBackdrop = couiHeader,
+        )
         else Spacer(Modifier.height(4.dp))
+    }
     }
     }
 }
@@ -643,12 +705,11 @@ internal fun NeteaseSongRow(song: NeteaseSong, current: Boolean, number: Int? = 
         label = "row-title",
     )
     var copyMenu by remember { mutableStateOf(false) }
-    Row(
+    LibraryListRow(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
             .background(highlight)
-            .combinedClickable(onClick = onClick, onLongClick = { copyMenu = true })
-            .padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .combinedClickable(onClick = onClick, onLongClick = { copyMenu = true }),
+        PaddingValues(start = 8.dp, top = 6.dp, bottom = 6.dp),
     ) {
         SongCopyMenu(
             expanded = copyMenu,
@@ -677,7 +738,7 @@ internal fun NeteaseSongRow(song: NeteaseSong, current: Boolean, number: Int? = 
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(song.title, style = MaterialTheme.typography.titleSmall, color = titleInk,
+            Text(song.title, style = libraryTitleStyle(), color = titleInk,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (song.unavailable && !LocalLxNeteaseFallback.current) {
@@ -691,7 +752,7 @@ internal fun NeteaseSongRow(song: NeteaseSong, current: Boolean, number: Int? = 
                     }
                     Spacer(Modifier.width(5.dp))
                 }
-                Text(listOf(song.artist, song.album).filter(String::isNotBlank).joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                Text(listOf(song.artist, song.album).filter(String::isNotBlank).joinToString(" · "), style = librarySummaryStyle(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -816,12 +877,12 @@ internal fun NeteaseCommentsSheet(client: NeteaseClient, threadId: String, title
                 }
                 Column(Modifier.padding(start = if (parent == null) 8.dp else 0.dp)) {
                     SwapContent(if (parent != null) "回复 · ${parent.replyCount}" else "评论" + if (total > 0) " · $total" else "") { heading ->
-                        Text(heading, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Text(heading, style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold))
                     }
                     Text(title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+            LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
                 if (parent != null) {
                     item(key = "parent") { CommentRow(parent, onUser = onUser, onReply = { replyTo = it }, onReplies = null, modifier = itemMotion(), liked = likedOverrides[parent.id] ?: parent.liked, onLike = toggleLike) }
                     item(key = "parent-line") { Overline("全部回复", itemMotion().padding(start = 6.dp, top = 8.dp, bottom = 4.dp)) }
@@ -916,8 +977,8 @@ internal fun NeteaseCommentsSheet(client: NeteaseClient, threadId: String, title
                         }
                     },
                     size = 46.dp,
-                    container = MaterialTheme.colorScheme.primary,
-                    tint = MaterialTheme.colorScheme.onPrimary,
+                    container = controlAccent(),
+                    tint = onControlAccent(),
                     enabled = client.signedIn && draft.isNotBlank() && !sending,
                 )
             }
@@ -1016,7 +1077,8 @@ internal fun NeteaseMessages(client: NeteaseClient, signedIn: Boolean, bottomPad
     val (threads, retry) = rememberLoad(Unit) { client.messageThreads() }
     var opened by remember { mutableStateOf(setOf<Long>()) }
     val list = threads.value.orEmpty().map { if (it.userId in opened) it.copy(unread = 0) else it }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = LocalNcmHomeTop.current, bottom = bottomPadding + 24.dp)) {
+    PullRefresh(threads.loading, retry, LocalNcmHomeTop.current) {
+    LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = LocalNcmHomeTop.current, bottom = bottomPadding + 24.dp)) {
         if (list.isEmpty()) {
             if (threads.loading) skeletonRows(7, avatar = true)
             else item(key = "state") {
@@ -1027,13 +1089,13 @@ internal fun NeteaseMessages(client: NeteaseClient, signedIn: Boolean, bottomPad
         items(list, key = { it.userId }) { item ->
             val openProfile = LocalNeteaseProfile.current
             val (presence, _) = rememberLoad(item.userId) { client.cachedUserStatus(item.userId) }
-            Row(
+            LibraryListRow(
                 itemMotion().fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable {
                     opened = opened + item.userId
                     client.markThreadRead(item.userId, item.time)
                     openChat?.invoke(item)
-                }.padding(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                },
+                PaddingValues(8.dp),
             ) {
                 Box {
                     UrlImage(item.avatarUrl, Modifier.size(50.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest)
@@ -1051,7 +1113,7 @@ internal fun NeteaseMessages(client: NeteaseClient, signedIn: Boolean, bottomPad
                         Text(
                             NeteaseRemarks.display(item.userId, item.nickname),
                             Modifier.weight(1f, fill = false),
-                            style = MaterialTheme.typography.titleSmall,
+                            style = libraryTitleStyle(),
                             fontWeight = if (item.unread > 0) FontWeight.SemiBold else null,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1068,7 +1130,7 @@ internal fun NeteaseMessages(client: NeteaseClient, signedIn: Boolean, bottomPad
                     }
                     Text(
                         item.lastMessage,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = librarySummaryStyle(),
                         color = if (item.unread > 0) MaterialTheme.colorScheme.onSurface.copy(alpha = .82f) else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1079,7 +1141,8 @@ internal fun NeteaseMessages(client: NeteaseClient, signedIn: Boolean, bottomPad
                     Text(dateFormat.format(Date(item.time)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (item.unread > 0) {
                         Spacer(Modifier.height(4.dp))
-                        Text(
+                        if (LocalGlasmio.current) UnreadBadge(item.unread, NeteaseRed)
+                        else Text(
                             if (item.unread > 99) "99+" else item.unread.toString(),
                             Modifier.clip(CircleShape).background(NeteaseRed.copy(alpha = .14f)).padding(horizontal = 7.dp, vertical = 1.dp),
                             fontSize = 11.sp,
@@ -1090,6 +1153,7 @@ internal fun NeteaseMessages(client: NeteaseClient, signedIn: Boolean, bottomPad
                 }
             }
         }
+    }
     }
 }
 

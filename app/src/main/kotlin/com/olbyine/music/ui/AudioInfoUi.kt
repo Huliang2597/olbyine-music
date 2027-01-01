@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -47,7 +46,6 @@ import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,7 +57,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -191,7 +188,11 @@ internal fun AudioInfoDialog(track: Track, extras: AudioInfoExtras?, onDismiss: 
         mixerRate > 0 && outRate > 0 && mixerRate != outRate &&
         system?.device?.rates?.let { it.isNotEmpty() && outRate !in it } != false
 
+    val dsdChain = chain.dsd?.takeIf { dsd }
     val verdict: Pair<Tone, String> = when {
+        dsdChain?.direct == true && streaming ->
+            Tone.CLEAN to "DSD 直通（${driver.dsd ?: "DSD"}）：文件里的每一个 DSD 位原样送到 DAC，没有转成 PCM"
+        dsdChain?.obstacle != null -> Tone.WARN to "DSD 已转成 PCM 输出：${dsdChain.obstacle}"
         bitPerfect -> Tone.CLEAN to "位完美：文件里的每个采样原样送到 DAC，中间没有任何改动"
         streaming -> Tone.CLEAN to "USB 独占直通：跳过系统混音器，由本应用的驱动直接把声音送给 DAC"
         extras?.usbStatus == UsbBitPerfectStatus.NATIVE_RATE -> Tone.CLEAN to "USB 原采样率输出：系统按歌曲采样率工作，不做重采样"
@@ -217,7 +218,7 @@ internal fun AudioInfoDialog(track: Track, extras: AudioInfoExtras?, onDismiss: 
         confirmButton = { GlassTextButton(onClick = onDismiss) { Text("关闭") } },
     ) {
         val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.7f).dp
-        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).pageVerticalScroll(rememberScrollState())) {
             Hero(track, codec, tier, lossless, dsd, fileRate, bits, verdict)
             Spacer(Modifier.height(12.dp))
             StatGrid(
@@ -232,7 +233,7 @@ internal fun AudioInfoDialog(track: Track, extras: AudioInfoExtras?, onDismiss: 
             )
             Spacer(Modifier.height(18.dp))
             Row(verticalAlignment = Alignment.Bottom) {
-                Text("音频链路", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("音频链路", style = MaterialTheme.typography.titleSmall, fontWeight = titleWeight(FontWeight.SemiBold))
                 Spacer(Modifier.width(8.dp))
                 Text(
                     "从文件到耳朵的每一步",
@@ -251,7 +252,7 @@ internal fun AudioInfoDialog(track: Track, extras: AudioInfoExtras?, onDismiss: 
 @Composable
 private fun Hero(track: Track, codec: String, tier: String, lossless: Boolean, dsd: Boolean, rate: Int, bits: Int, verdict: Pair<Tone, String>) {
     val colors = MaterialTheme.colorScheme
-    Text(track.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(track.title, style = MaterialTheme.typography.titleSmall, fontWeight = titleWeight(FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
     Text(track.artist, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     Spacer(Modifier.height(12.dp))
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -286,12 +287,12 @@ private fun Hero(track: Track, codec: String, tier: String, lossless: Boolean, d
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(softCorner(12.dp))
             .background(tone.copy(alpha = .11f))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
+        StyledIcon(
             when (verdict.first) {
                 Tone.CLEAN -> Icons.Rounded.CheckCircle
                 Tone.NEUTRAL -> Icons.Rounded.Info
@@ -313,7 +314,7 @@ private fun StatGrid(items: List<Pair<String, String>>) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(softCorner(14.dp))
             .background(colors.onSurface.copy(alpha = .05f))
             .padding(horizontal = 14.dp, vertical = 4.dp),
     ) {
@@ -401,7 +402,7 @@ private fun StageRow(stage: ChainStage, index: Int, last: Boolean, flow: State<F
                 .background(tone.copy(alpha = .15f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(stage.icon, null, Modifier.size(16.dp), tint = tone)
+            StyledIcon(stage.icon, null, Modifier.size(16.dp), tint = tone)
         }
         Column(Modifier.weight(1f).padding(start = 12.dp, bottom = if (last) 0.dp else 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -473,7 +474,12 @@ private fun sourceStage(
     val kind = when {
         uri.startsWith("ncm://") -> "网易云音乐"
         uri.startsWith("sc://") -> "SoundCloud"
-        uri.startsWith("kw://") -> "酷我音乐"
+        uri.startsWith("kw://") -> when (com.olbyine.music.data.LxTrackRouting.favoriteId(track.id, uri)?.let(com.olbyine.music.data.LxSongRef::sourceOf)) {
+            "kg" -> "酷狗音乐"
+            "tx" -> "QQ 音乐"
+            "mg" -> "咪咕音乐"
+            else -> "酷我音乐"
+        }
         track.id.startsWith("nd:") -> "网络曲库"
         uri.startsWith("http://") || uri.startsWith("https://") -> "网络串流"
         ext == "iso" -> "SACD ISO 分轨"
@@ -545,19 +551,28 @@ private fun decodeStage(chain: AudioChainState, live: AudioFormatInfo?, ext: Str
     } else {
         headline = when {
             ext == "ape" -> "内置 APE 解码器"
+            ext == "iso" && chain.dsd?.direct == true -> "内置 SACD 读取（DST 还原成 DSD），不转换"
             ext == "iso" -> "内置 SACD 解码（DST / DSD → PCM）"
+            chain.dsd?.direct == true -> "内置 DSD 读取，不转换"
             dsd -> "内置 DSD → PCM 转换"
             live?.mime == "audio/raw" || ext in setOf("wav", "wave", "aif", "aiff") -> "PCM 直读，无需解码"
             else -> "等待解码器启动…"
         }
         tag = if (ext == "ape" || dsd) "内置" else null
         if (ext == "ape") facts += "算法" to "Monkey's Audio（移植自 FFmpeg）"
-        if (dsd) {
+        val chainDsd = chain.dsd
+        if (dsd && chainDsd?.direct == true) {
+            facts += "转换" to "无，1 位数据原样送出"
+            facts += "采样率" to "DSD${chainDsd.rate / 44_100} · ${mhz(chainDsd.rate)}"
+        } else if (dsd) {
             facts += "转换" to "两级 FIR 抽取"
-            if (fileRate > 0 && pcmRate > 0) facts += "采样率" to "${mhz(fileRate)} → ${hz(pcmRate)}"
+            val from = chainDsd?.rate ?: fileRate
+            val to = if (chainDsd != null) com.olbyine.music.playback.DsdToPcm.OUT_RATE else pcmRate
+            if (from > 0 && to > 0) facts += "采样率" to "${mhz(from)} → ${hz(to)}"
+            chainDsd?.obstacle?.let { facts += "没有直通" to it }
         }
     }
-    live?.pcmBits?.takeIf { it > 0 && live.mime == "audio/raw" }?.let { facts += "解码输出" to "PCM $it 位" }
+    live?.pcmBits?.takeIf { it > 0 && live.mime == "audio/raw" && chain.dsd == null }?.let { facts += "解码输出" to "PCM $it 位" }
     if ((live?.encoderDelay ?: 0) > 0 || (live?.encoderPadding ?: 0) > 0) {
         facts += "无缝信息" to "前 ${live?.encoderDelay ?: 0} / 后 ${live?.encoderPadding ?: 0} 样本"
     }
@@ -567,7 +582,7 @@ private fun decodeStage(chain: AudioChainState, live: AudioFormatInfo?, ext: Str
 private fun processStage(chain: AudioChainState, extras: AudioInfoExtras?, streaming: Boolean, effects: AudioEffects.Snapshot): ChainStage {
     val facts = mutableListOf<Pair<String, String>>()
     val changes = mutableListOf<String>()
-    facts += "内部精度" to if (chain.floatPipeline) "32 位浮点" else "16 位整数"
+    facts += "内部精度" to if (chain.dsd?.direct == true) "1 位 DSD，不做运算" else if (chain.floatPipeline) "32 位浮点" else "16 位整数"
     if (effects.eqEnabled) {
         val shaped = effects.bands.count { it != 0f }
         when {
@@ -618,11 +633,12 @@ private fun processStage(chain: AudioChainState, extras: AudioInfoExtras?, strea
 
 private fun outputStage(chain: AudioChainState, driver: UsbDriverState, stats: UsbLiveStats?, streaming: Boolean, pcmRate: Int): ChainStage {
     val facts = mutableListOf<Pair<String, String>>()
-    if (chain.sampleRate > 0) facts += "采样率" to hz(chain.sampleRate)
+    val dsdDirect = streaming && chain.dsd?.direct == true
+    if (chain.sampleRate > 0) facts += "采样率" to if (dsdDirect) mhz(chain.sampleRate) else hz(chain.sampleRate)
     if (chain.channels > 0) facts += "声道" to channelName(chain.channels)
     if (streaming) {
         driver.format?.takeIf { it.isNotBlank() }?.let { facts += "传输格式" to it }
-        facts += "音量" to if (driver.hardwareVolume) "DAC 硬件 ${driver.volume}/100" else "软件 ${driver.volume}%"
+        facts += "音量" to if (driver.hardwareVolume) "DAC 硬件 ${driver.volume}/${driver.volumeSteps}" else "软件 ${driver.volume}/${driver.volumeSteps}"
         stats?.let { s ->
             facts += "缓冲" to "${s.bufferedMs} / ${s.capacityMs} ms"
             if (s.measuredRate > 0) facts += "实测速率" to String.format(Locale.US, "%.1f Hz", s.measuredRate)
@@ -636,8 +652,10 @@ private fun outputStage(chain: AudioChainState, driver: UsbDriverState, stats: U
         if (chain.tunneling) facts += "隧道模式" to "开启"
         facts += "欠载" to "${chain.underruns} 次"
     }
-    val resampled = pcmRate > 0 && chain.sampleRate > 0 && chain.sampleRate != pcmRate
+    // DSD 转 PCM 时采样率当然会变，那是格式转换，不算重采样
+    val resampled = chain.dsd == null && pcmRate > 0 && chain.sampleRate > 0 && chain.sampleRate != pcmRate
     val headline = when {
+        dsdDirect -> "USB 独占直通 · ${driver.dsd ?: "DSD"}"
         streaming -> "USB 独占直通 · ${chain.encoding.ifBlank { "PCM" }}"
         chain.sampleRate <= 0 -> "等待输出…"
         else -> "AudioTrack · ${chain.encoding.ifBlank { "PCM" }}"
@@ -653,6 +671,7 @@ private fun outputStage(chain: AudioChainState, driver: UsbDriverState, stats: U
             else -> Tone.NEUTRAL
         },
         tag = when {
+            dsdDirect -> driver.dsd ?: "DSD"
             streaming && driver.bitPerfect -> "BIT-PERFECT"
             resampled -> "已重采样"
             chain.underruns > 0 && !streaming -> "有卡顿"

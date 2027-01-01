@@ -54,7 +54,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -164,7 +163,8 @@ internal fun NavidromeScreen(
 
 @Composable
 private fun NdHeader() {
-    Row(Modifier.statusBarsPadding().padding(start = 20.dp, top = 18.dp, end = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (miuixStyle() || couiStyle()) ScreenHeader("Navidrome") { LocalStreamingSwitch.current?.invoke() }
+    else Row(Modifier.statusBarsPadding().padding(start = 20.dp, top = 18.dp, end = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("Navidrome", Modifier.weight(1f), style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onBackground, maxLines = 1)
         LocalStreamingSwitch.current?.invoke()
     }
@@ -237,7 +237,7 @@ private fun NdHome(bottomPadding: Dp) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            GhostIconButton(Icons.AutoMirrored.Rounded.Logout, "断开服务器", { nd.client.signOut() }, size = 36.dp, iconSize = 18.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            GhostIconButton(Icons.AutoMirrored.Rounded.Logout, "断开服务器", { nd.client.signOut() }, size = 36.dp, iconSize = 18.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant, glass = true)
         }
         PillTabs(NdTab.entries.map { it to it.label }, tab, { tab = it }, Modifier.padding(vertical = 6.dp))
         AnimatedContent(
@@ -263,9 +263,11 @@ private fun NdAlbums(bottomPadding: Dp) {
     val nd = LocalNd.current ?: return
     var sort by rememberSaveable { mutableStateOf("newest") }
     val (state, retry) = rememberLoad(sort) { nd.client.albums(sort, size = 120) }
+    PullRefresh(state.loading, retry) {
     LazyVerticalGrid(
-        GridCells.Adaptive(150.dp),
-        Modifier.fillMaxSize(),
+        overscrollEffect = pageOverscroll(),
+        columns = GridCells.Adaptive(150.dp),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = bottomPadding + 24.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -280,18 +282,19 @@ private fun NdAlbums(bottomPadding: Dp) {
             items(albums, key = { it.id }) { album -> NdAlbumCard(album, Modifier.animateItem()) }
         }
     }
+    }
 }
 
 @Composable
 private fun NdAlbumCard(album: NdAlbum, modifier: Modifier = Modifier) {
     val nd = LocalNd.current ?: return
-    Column(modifier.clip(RoundedCornerShape(16.dp)).clickable { nd.open(NdRoute.AlbumPage(album)) }.padding(4.dp)) {
+    LibraryCard(modifier.clip(softCorner(16.dp)).clickable { nd.open(NdRoute.AlbumPage(album)) }, corner = 16.dp, inset = 4.dp) {
         NdCover(nd.client.coverUrl(album.coverArt, 400), Modifier.fillMaxWidth().aspectRatio(1f), Icons.Rounded.Album)
         Spacer(Modifier.height(8.dp))
-        Text(album.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(album.name, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
             listOfNotNull(album.artist.ifBlank { null }, album.year.takeIf { it > 0 }?.toString()).joinToString(" · "),
-            style = MaterialTheme.typography.bodySmall,
+            style = librarySummaryStyle(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -312,25 +315,27 @@ private fun NdCover(url: String?, modifier: Modifier, fallback: androidx.compose
 private fun NdArtists(bottomPadding: Dp) {
     val nd = LocalNd.current ?: return
     val (state, retry) = rememberLoad(Unit) { nd.client.artists() }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
+    PullRefresh(state.loading, retry) {
+    LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
         val list = state.value
         if (list == null) item(key = "state") { LoadingOrError(state.loading, state.error, retry) }
         else items(list, key = { it.id }) { artist -> NdArtistRow(artist, Modifier.animateItem()) }
+    }
     }
 }
 
 @Composable
 private fun NdArtistRow(artist: NdArtist, modifier: Modifier = Modifier) {
     val nd = LocalNd.current ?: return
-    Row(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { nd.open(NdRoute.ArtistPage(artist)) }.padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    LibraryListRow(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { nd.open(NdRoute.ArtistPage(artist)) },
+        PaddingValues(8.dp),
     ) {
         NdCover(nd.client.coverUrl(artist.coverArt, 200), Modifier.size(48.dp), Icons.Rounded.Person, corner = 24.dp)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(artist.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (artist.albumCount > 0) Text("${artist.albumCount} 张专辑", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(artist.name, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (artist.albumCount > 0) Text("${artist.albumCount} 张专辑", style = librarySummaryStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -339,34 +344,39 @@ private fun NdArtistRow(artist: NdArtist, modifier: Modifier = Modifier) {
 private fun NdPlaylists(bottomPadding: Dp) {
     val nd = LocalNd.current ?: return
     val (state, retry) = rememberLoad(Unit) { nd.client.playlists() }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
+    PullRefresh(state.loading, retry) {
+    LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
         val list = state.value
         if (list == null) item(key = "state") { LoadingOrError(state.loading, state.error, retry) }
         else if (list.isEmpty()) item(key = "empty") { EmptyState(Icons.AutoMirrored.Rounded.QueueMusic, "服务器上还没有歌单") }
         else items(list, key = { it.id }) { playlist ->
-            Row(
-                Modifier.animateItem().fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { nd.open(NdRoute.PlaylistPage(playlist)) }.padding(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            LibraryListRow(
+                Modifier.animateItem().fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { nd.open(NdRoute.PlaylistPage(playlist)) },
+                PaddingValues(8.dp),
             ) {
                 NdCover(nd.client.coverUrl(playlist.coverArt, 200), Modifier.size(52.dp), Icons.AutoMirrored.Rounded.QueueMusic, corner = 12.dp)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(playlist.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(playlist.name, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         listOfNotNull("${playlist.songCount} 首", playlist.owner.ifBlank { null }).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = librarySummaryStyle(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
         }
     }
+    }
 }
 
 @Composable
 private fun NdSongsList(bottomPadding: Dp, key: Any, load: suspend () -> List<NdSong>) {
     val (state, retry) = rememberLoad(key) { load() }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    PullRefresh(state.loading, retry) {
+    LocatableList(listState, ndCurrentAt(state.value, 1), bottomPadding) {
+    LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
         val songs = state.value
         if (songs == null) item(key = "state") { LoadingOrError(state.loading, state.error, retry) }
         else if (songs.isEmpty()) item(key = "empty") { EmptyState(Icons.AutoMirrored.Rounded.QueueMusic, "这里还没有歌曲") }
@@ -374,6 +384,18 @@ private fun NdSongsList(bottomPadding: Dp, key: Any, load: suspend () -> List<Nd
             item(key = "play") { NdPlayButtons(songs) }
             itemsIndexed(songs, key = { index, song -> "${song.id}:$index" }) { index, _ -> NdSongRow(songs, index, Modifier.animateItem()) }
         }
+    }
+    }
+    }
+}
+
+/** 正在播放的歌在列表第几项，[lead] 是歌曲前面的项数 */
+@Composable
+private fun ndCurrentAt(songs: List<NdSong>?, lead: Int): Int {
+    val playing = LocalNd.current?.currentTrackId
+    return remember(songs, playing, lead) {
+        val at = songs?.indexOfFirst { "nd:${it.id}" == playing } ?: -1
+        if (at < 0) -1 else at + lead
     }
 }
 
@@ -393,12 +415,11 @@ private fun NdSongRow(songs: List<NdSong>, index: Int, modifier: Modifier = Modi
     val current = nd.currentTrackId == "nd:${song.id}"
     val haptics = rememberHaptics()
     val accent = MaterialTheme.colorScheme.primary
-    Row(
+    LibraryListRow(
         modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
             .background(if (current) accent.copy(alpha = .09f) else Color.Transparent)
-            .clickable { haptics.click(HapticArea.PLAYBACK); nd.onPlay(songs, index, false) }
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .clickable { haptics.click(HapticArea.PLAYBACK); nd.onPlay(songs, index, false) },
+        PaddingValues(horizontal = 8.dp, vertical = 6.dp),
     ) {
         if (showCover) {
             Box(Modifier.size(48.dp)) {
@@ -417,11 +438,11 @@ private fun NdSongRow(songs: List<NdSong>, index: Int, modifier: Modifier = Modi
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(song.title, style = MaterialTheme.typography.titleSmall, color = if (current) accent else MaterialTheme.colorScheme.onSurface,
+            Text(song.title, style = libraryTitleStyle(), color = if (current) accent else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 listOfNotNull(song.artist.ifBlank { null }, song.album.ifBlank { null }.takeIf { showCover }, song.suffix.uppercase().ifBlank { null }).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
+                style = librarySummaryStyle(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -438,7 +459,12 @@ private fun NdSearch(bottomPadding: Dp) {
     var submitted by rememberSaveable { mutableStateOf("") }
     LaunchedSearch(query) { submitted = it }
     val (state, retry) = rememberLoad(submitted) { if (submitted.isBlank()) null else nd.client.search(submitted) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val found = state.value
+    // 搜索框、艺人和专辑两段（各带一个标题）、歌曲标题都排在歌曲前面
+    val lead = if (found == null) 0 else 2 + (if (found.artists.isEmpty()) 0 else found.artists.size + 1) + (if (found.albums.isEmpty()) 0 else found.albums.size + 1)
+    LocatableList(listState, ndCurrentAt(found?.songs, lead), bottomPadding) {
+    LazyColumn(overscrollEffect = pageOverscroll(), modifier = Modifier.fillMaxSize(), state = listState, contentPadding = keyboardPadding(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp)) {
         item(key = "field") { OlbyineSearchField(query, { query = it }, "搜索歌曲、专辑、艺人", Modifier.padding(6.dp)) }
         val result = state.value
         if (submitted.isNotBlank() && result == null) item(key = "state") { LoadingOrError(state.loading, state.error, retry) }
@@ -450,15 +476,15 @@ private fun NdSearch(bottomPadding: Dp) {
             if (result.albums.isNotEmpty()) {
                 item(key = "albums-title") { NdSection("专辑") }
                 items(result.albums, key = { "al:" + it.id }) { album ->
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { nd.open(NdRoute.AlbumPage(album)) }.padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    LibraryListRow(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { nd.open(NdRoute.AlbumPage(album)) },
+                        PaddingValues(8.dp),
                     ) {
                         NdCover(nd.client.coverUrl(album.coverArt, 200), Modifier.size(52.dp), Icons.Rounded.Album, corner = 12.dp)
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(album.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(album.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            Text(album.name, style = libraryTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(album.artist, style = librarySummaryStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                         }
                     }
                 }
@@ -472,6 +498,7 @@ private fun NdSearch(bottomPadding: Dp) {
             }
         }
     }
+    }
 }
 
 @Composable
@@ -484,7 +511,8 @@ private fun LaunchedSearch(query: String, onSubmit: (String) -> Unit) {
 
 @Composable
 private fun NdSection(title: String) {
-    Text(title, Modifier.padding(start = 10.dp, top = 16.dp, bottom = 6.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    if (vendorSettings()) return Overline(title, Modifier.padding(start = 10.dp, top = 16.dp, bottom = 6.dp))
+    Text(title, Modifier.padding(start = 10.dp, top = 16.dp, bottom = 6.dp), style = MaterialTheme.typography.titleMedium, fontWeight = titleWeight(FontWeight.SemiBold))
 }
 
 @Composable
@@ -536,8 +564,10 @@ private fun NdAlbumPage(
     }
     Column(Modifier.fillMaxSize()) {
         NdPageTop(shown.name, shown.artist, onBack)
+        LocatableList(listState, ndCurrentAt(songs, 2), bottomPadding) {
         LazyColumn(
-            Modifier.fillMaxSize(),
+            overscrollEffect = pageOverscroll(),
+            modifier = Modifier.fillMaxSize(),
             state = listState,
             contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = bottomPadding + 24.dp),
         ) {
@@ -546,7 +576,7 @@ private fun NdAlbumPage(
                     NdCover(nd.client.coverUrl(shown.coverArt, 600), Modifier.size(132.dp), Icons.Rounded.Album, corner = 18.dp)
                     Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(shown.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(shown.name, style = MaterialTheme.typography.titleLarge, fontWeight = titleWeight(FontWeight.SemiBold), maxLines = 3, overflow = TextOverflow.Ellipsis)
                         Text(shown.artist, Modifier.clip(CircleShape).clickable {
                             shown.artistId?.let { nd.open(NdRoute.ArtistPage(NdArtist(it, shown.artist, 0, null))) }
                         }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1)
@@ -564,6 +594,7 @@ private fun NdAlbumPage(
                 itemsIndexed(songs, key = { index, song -> "${song.id}:$index" }) { index, _ -> NdSongRow(songs, index, showCover = false) }
             }
         }
+        }
     }
 }
 
@@ -575,8 +606,9 @@ private fun NdArtistPage(artist: NdArtist, bottomPadding: Dp, onBack: () -> Unit
         NdPageTop(artist.name, state.value?.second?.size?.let { "$it 张专辑" }, onBack)
         val albums = state.value?.second
         LazyVerticalGrid(
-            GridCells.Adaptive(150.dp),
-            Modifier.fillMaxSize(),
+            overscrollEffect = pageOverscroll(),
+            columns = GridCells.Adaptive(150.dp),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = bottomPadding + 24.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
